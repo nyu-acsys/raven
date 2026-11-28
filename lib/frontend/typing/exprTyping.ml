@@ -416,25 +416,6 @@ and check_var (qual_ident : qual_ident) (args_list : expr list)
               Rewriter.return args_list
             else check_args (Expr.to_loc expr) is_ghost_scope callable_decl args_list
           in
-          let* _ =
-            (* If this is an auto lemma, check that it is well-formed *)
-            if
-              callable.call_decl.call_decl_is_auto
-              && match callable_decl.call_decl_kind with Lemma -> true | _ -> false
-            then begin
-              let+ _ =
-                Rewriter.List.iter
-                  (callable.call_decl.call_decl_precond
-                 @ callable.call_decl.call_decl_postcond) ~f:(fun spec ->
-                    let+ is_pure = lift (ProgUtils.is_expr_pure spec.spec_form) in
-                    if not is_pure then
-                      impure_auto_lemma_spec_error callable.call_decl.call_decl_loc
-                        callable.call_decl.call_decl_name)
-              in
-              ()
-            end
-            else Rewriter.return ()
-          in
           (* The reified signature has concrete reps; candidate returns may be virtual. *)
           let given_typ = Callable.return_type callable_decl in
           let expr = Expr.App (Var qual_ident, args_list, expr_attr) in

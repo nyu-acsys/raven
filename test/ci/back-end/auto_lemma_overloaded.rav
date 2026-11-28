@@ -1,0 +1,9 @@
+// An auto lemma's contract may use overloaded library functions, and its body may call it.
+module Lists[A: Library.Type] {
+  auto lemma length_append(first: List[A], second: List[A])
+    ensures List.len(List.++(first, second)) == List.len(first) + List.len(second)
+    decreases first
+  {
+    if (first is nil) { } else { length_append(first.tl, second); }
+  }
+}
