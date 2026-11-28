@@ -94,9 +94,9 @@ let variable_of (vd : Type.var_decl) (expr : Expr.t) =
 
 (** The argument for the omitted implicit parameter [v], given [renaming] of the callee's
     supplied parameters, if the held instances determine it where witness computation
-    cannot: [v] is, in the precondition, only an explicit argument of predicates, each of
-    whose instances held agree with the atom on the other arguments, and all of them give
-    the same value. *)
+    cannot: [v] is, in the precondition's resources, only an explicit argument of
+    predicates, each of whose instances held agree with the atom on the other arguments,
+    and all of them give the same value. *)
 let candidate held renaming ~omitted (precond : Stmt.spec list) (v : Type.var_decl) =
   let open Rewriter.Syntax in
   let mentions arg (o : Type.var_decl) = Set.mem (Expr.local_vars arg) o.var_name in
@@ -104,6 +104,8 @@ let candidate held renaming ~omitted (precond : Stmt.spec list) (v : Type.var_de
     List.concat_map precond ~f:(fun spec ->
         conjuncts (Expr.alpha_renaming spec.Stmt.spec_form renaming))
     |> List.filter ~f:(fun form -> mentions form v)
+    (* A pure conjunct is no source of witnesses: only resources compete. *)
+    |> List.filter ~f:(fun form -> not (Type.equal (Expr.to_type form) Type.bool))
   in
   let+ atoms = Rewriter.List.map forms ~f:atom in
   (* The values that the held instances give for [v] through one atom, if it is one. *)
@@ -115,22 +117,32 @@ let candidate held renaming ~omitted (precond : Stmt.spec list) (v : Type.var_de
         with
         | [ position ]
           when position < explicit && variable_of v (List.nth_exn args position) ->
-            let others = List.filteri args ~f:(fun i _ -> i <> position) in
-            if List.exists others ~f:(fun arg -> List.exists omitted ~f:(mentions arg))
+            (* Other omitted parameters, as whole arguments, match anything: they are
+               filled next, from the same instance. *)
+            let wildcard arg = List.exists omitted ~f:(fun o -> variable_of o arg) in
+            let compared =
+              List.filteri args ~f:(fun i arg -> i <> position && not (wildcard arg))
+              |> List.map ~f:Expr.to_string
+            in
+            if
+              List.exists args ~f:(fun arg ->
+                  (not (wildcard arg)) && List.exists omitted ~f:(mentions arg))
             then None
             else
-              let spellings = List.map others ~f:Expr.to_string in
               Some
                 (List.filter_map held ~f:(fun h ->
-                     let held_others =
-                       List.filteri h.spellings ~f:(fun i _ -> i <> position)
-                     in
                      if
-                       String.equal h.pred pred
-                       && List.length h.args = List.length args
-                       && List.equal String.equal held_others spellings
-                     then Some (List.nth_exn h.args position)
-                     else None))
+                       (not (String.equal h.pred pred))
+                       || List.length h.args <> List.length args
+                     then None
+                     else
+                       let held_compared =
+                         List.filteri h.spellings ~f:(fun i _ ->
+                             i <> position && not (wildcard (List.nth_exn args i)))
+                       in
+                       Option.some_if
+                         (List.equal String.equal held_compared compared)
+                         (List.nth_exn h.args position)))
         | _ -> None)
   in
   match Option.all (List.map atoms ~f:values) with
