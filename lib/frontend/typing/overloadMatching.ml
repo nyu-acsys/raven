@@ -390,35 +390,61 @@ let match_functions ~(m : Module.t) ~parent_ident ctx mod_def parent_mod_def
           end
       | _ -> Rewriter.return (matches, remapping))
 
+(** [path], a name relative to the module's members [instructions], through the aliases
+    among them that are not checked yet. *)
+let rec local_alias instructions path =
+  match path with
+  | [] -> None
+  | name :: rest ->
+      List.find_map instructions ~f:(function
+        | Module.SymbolDef
+            (ModInst
+               {
+                 mod_inst_name;
+                 mod_inst_def = Some (Alias target | Apply (target, []));
+                 mod_inst_is_sealed = false;
+                 mod_inst_is_checked = false;
+                 mod_inst_is_interface = false;
+                 _;
+               })
+          when Ident.equal name mod_inst_name ->
+            Some (QualIdent.from_list (QualIdent.to_list target @ rest))
+        | Module.SymbolDef (ModDef definition)
+          when Ident.equal name definition.mod_decl.mod_decl_name
+               && (not definition.mod_decl.mod_decl_is_sealed)
+               && Option.is_none definition.mod_decl.mod_decl_sealed_target
+               && (not definition.mod_decl.mod_decl_is_interface)
+               && Module.is_structure definition.mod_decl ->
+            local_alias definition.mod_def rest
+        | _ -> None)
+
+(** [typ] with the module's own unchecked aliases replaced by their targets, so that an
+    application over an alias of an outer module can be instantiated already. *)
+let through_local_aliases ctx typ =
+  let open Rewriter.Syntax in
+  let prefix = QualIdent.to_list ctx.mod_qual_ident in
+  let+ replacements =
+    Rewriter.List.map
+      (Set.to_list (Type.scope_symbols typ))
+      ~f:(fun qi ->
+        let path = QualIdent.to_list qi in
+        if not (List.is_prefix path ~prefix ~equal:Ident.equal) then Rewriter.return None
+        else
+          match local_alias ctx.own_instrs (List.drop path (List.length prefix)) with
+          | None -> Rewriter.return None
+          | Some target ->
+              let+ resolved = Rewriter.resolve_opt target in
+              Some (qi, Option.value resolved ~default:target))
+  in
+  let replacements =
+    Map.of_alist_reduce (module QualIdent) (List.filter_opt replacements) ~f:Fn.const
+  in
+  CandidateTypes.rewrite_type typ ~f:(fun qi ->
+      Map.find replacements qi |> Option.value ~default:qi)
+
 (** Follow concrete overrides without changing the identity of named module arguments. *)
 let inherited_module_instance ctx instances (instance : Module.module_inst) =
   let open Rewriter.Syntax in
-  let rec local_alias instructions path =
-    match path with
-    | [] -> None
-    | name :: rest ->
-        List.find_map instructions ~f:(function
-          | Module.SymbolDef
-              (ModInst
-                 {
-                   mod_inst_name;
-                   mod_inst_def = Some (Alias target);
-                   mod_inst_is_sealed = false;
-                   mod_inst_is_checked = false;
-                   mod_inst_is_interface = false;
-                   _;
-                 })
-            when Ident.equal name mod_inst_name ->
-              Some (QualIdent.from_list (QualIdent.to_list target @ rest))
-          | Module.SymbolDef (ModDef definition)
-            when Ident.equal name definition.mod_decl.mod_decl_name
-                 && (not definition.mod_decl.mod_decl_is_sealed)
-                 && Option.is_none definition.mod_decl.mod_decl_sealed_target
-                 && (not definition.mod_decl.mod_decl_is_interface)
-                 && Module.is_structure definition.mod_decl ->
-              local_alias definition.mod_def rest
-          | _ -> None)
-  in
   let argument qi =
     let qi = rename_instance instances qi in
     let prefix = QualIdent.to_list ctx.mod_qual_ident in
@@ -469,6 +495,13 @@ let match_instances ctx =
     ~f:(fun instances -> function
       | Module.SymbolDef (ModInst mi) ->
           let* application = inherited_application ctx instances mi in
+          let* application =
+            match application with
+            | None -> Rewriter.return None
+            | Some application ->
+                let+ application = through_local_aliases ctx application in
+                Some application
+          in
           let application =
             Option.bind application ~f:(fun application ->
                 if mentions_unchecked_instance ctx application then None

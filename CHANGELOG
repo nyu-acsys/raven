@@ -13,6 +13,7 @@ All notable changes to this project will be documented in this file.
 
 - Inline predicates that a module argument defines expand in the contracts of the module's instances.
 - Auto lemmas may use overloaded library functions, such as `List.len`, in their contracts.
+- A module aliasing a functor parameter shares the functor's instances of the types its interface instantiates.
 
 ## [1.7.0] - 2026-11-26
 

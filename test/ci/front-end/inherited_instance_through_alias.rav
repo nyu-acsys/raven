@@ -1,0 +1,27 @@
+// An interface's implicit instance `List[A0.Carrier]`, inherited by a module whose `A0`
+// aliases a functor parameter, is the functor's own instance of that application.
+interface Value {
+  rep type Carrier
+}
+
+interface Callbacks {
+  module A0 : Value
+  proc call(xs: List[A0.Carrier])
+}
+
+module Worker[C: Callbacks] {
+  module A0 : Value = C.A0
+  proc iter(xs: List[A0.Carrier]) { }
+}
+
+module Client[A0: Value] {
+  module Closure : Callbacks {
+    module A0 = Client.A0
+    proc call(xs: List[A0.Carrier]) { }
+  }
+  module Instance = Worker[Closure]
+
+  proc client(values: List[A0.Carrier]) {
+    Instance.iter(values);
+  }
+}
