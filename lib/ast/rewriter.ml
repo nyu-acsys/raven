@@ -1745,6 +1745,12 @@ module Stmt = struct
             Basic
               (VarDef { var_decl; var_init = new_init; var_is_free = var_def.var_is_free });
         }
+    | Stmt.Basic (Use use) ->
+        let* use_declarations =
+          List.map use.use_declarations ~f:(VarDecl.rewrite_types ~f)
+        in
+        let stmt = { stmt with stmt_desc = Basic (Use { use with use_declarations }) } in
+        rewrite_expressions_top ~f:(Expr.rewrite_types ~f) ~c:(rewrite_types ~f) stmt
     | Stmt.Basic (BasicStmtExt (stmt_ext, stmt_args)) ->
         let* ext_hooks = current_ext_hooks in
         let* stmt_ext = ext_hooks.basic_stmt_ext_rewrite_types ~f stmt_ext in
@@ -1827,6 +1833,20 @@ module Stmt = struct
             let use_name = f use_desc.use_name in
 
             let* use_args = List.map use_desc.use_args ~f:(Expr.rewrite_qual_idents ~f) in
+            let use_initializations =
+              Base.List.map use_desc.use_initializations ~f:(fun name ->
+                  QualIdent.to_ident (f (QualIdent.from_ident name)))
+            in
+            let* use_declarations =
+              List.map use_desc.use_declarations ~f:(fun declaration ->
+                  let+ var_type = Type.rewrite_qual_idents ~f declaration.var_type in
+                  {
+                    declaration with
+                    var_name =
+                      QualIdent.to_ident (f (QualIdent.from_ident declaration.var_name));
+                    var_type;
+                  })
+            in
             let+ use_witnesses_or_binds =
               match use_desc.use_kind with
               | Fold ->
@@ -1843,7 +1863,16 @@ module Stmt = struct
             {
               stmt with
               stmt_desc =
-                Basic (Use { use_desc with use_name; use_args; use_witnesses_or_binds });
+                Basic
+                  (Use
+                     {
+                       use_desc with
+                       use_name;
+                       use_args;
+                       use_witnesses_or_binds;
+                       use_declarations;
+                       use_initializations;
+                     });
             }
         | New new_desc ->
             let new_lhs = f new_desc.new_lhs in

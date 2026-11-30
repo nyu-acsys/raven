@@ -11,22 +11,21 @@ module TokenRA : Library.ResourceAlgebra {
     val id: T = identity
 
     func comp(a: T, b: T) returns (ret: T) {
-        a == id ?
-            b :
-        (b == id ?
-            a :
-        (valid(a) && valid(b) ?            
-        (a is tokens && b is tokens && ((a.authCount == 0 && a.authPerm == 0.0) || (b.authCount == 0 && b.authPerm == 0.0)) && 
-        valid(tokens(a.authCount + b.authCount, a.authPerm + b.authPerm, a.fragCount + b.fragCount, a.fragPerm + b.fragPerm)) ?
-            tokens(a.authCount + b.authCount, a.authPerm + b.authPerm, a.fragCount + b.fragCount, a.fragPerm + b.fragPerm) :
-        (a is noToken && b is noToken && valid(noToken(a.frag + b.frag)) ?
-            noToken(a.frag + b.frag) :
-            top
-        )
-        ) :
-        top
-        
-        ))
+        match a {
+          case identity => b
+          case _ =>
+            match b {
+              case identity => a
+              case _ => valid(a) && valid(b) ?
+                (a is tokens && b is tokens && ((a.authCount == 0 && a.authPerm == 0.0) || (b.authCount == 0 && b.authPerm == 0.0)) &&
+                valid(tokens(a.authCount + b.authCount, a.authPerm + b.authPerm, a.fragCount + b.fragCount, a.fragPerm + b.fragPerm)) ?
+                    tokens(a.authCount + b.authCount, a.authPerm + b.authPerm, a.fragCount + b.fragCount, a.fragPerm + b.fragPerm) :
+                (a is noToken && b is noToken && valid(noToken(a.frag + b.frag)) ?
+                    noToken(a.frag + b.frag) :
+                    top
+                )) : top
+            }
+        }
     }
 
     func valid(a: T) returns (ret: Bool) {
@@ -86,7 +85,7 @@ module Tokens[SharedPred: ShareablePredicate] {
 
     ghost field v: TokenRA
 
-    pred noTokens(x: Ref, q: Real) {
+    inline pred noTokens(x: Ref, q: Real) {
         own(x.v, TokenRA.noToken(q))
     }
 
@@ -130,7 +129,7 @@ module Tokens[SharedPred: ShareablePredicate] {
         requires token(x)
         ensures false
     {
-        unfold noTokens(x, q);
+
         unfold token(x); 
     }
 
@@ -140,7 +139,7 @@ module Tokens[SharedPred: ShareablePredicate] {
         ensures false
     {
         unfold tokenCounter(x, n);
-        unfold noTokens(x, q);
+
     }
 
     lemma token_mutate_incr(x: Ref, n: Int)
@@ -177,14 +176,14 @@ module Tokens[SharedPred: ShareablePredicate] {
         unfold token(x)[q' := q];
         SharedPred.merge(x, 1.0-q, q');
         fpu(x.v, TokenRA.tokens(1, q, 1, q'), TokenRA.noToken(1.0));
-        fold noTokens(x, 1.0);
+
     }
 
     lemma token_mutate_generate(x: Ref)
         requires noTokens(x, 1.0) && SharedPred.p_chunk(x, 1.0)
         ensures tokenCounter(x, 1) && token(x)
     {
-        unfold noTokens(x, 1.0);
+
         fpu(x.v, TokenRA.noToken(1.0), TokenRA.tokens(1, 0.5, 1, 0.5));
         SharedPred.split(x, 1.0);
         fold token(x)[q := 0.5];
@@ -222,18 +221,18 @@ module Tokens[SharedPred: ShareablePredicate] {
         requires noTokens(x, q)
         ensures noTokens(x, q / 2.0) && noTokens(x, q / 2.0)
     {
-        unfold noTokens(x, q);
-        fold noTokens(x, q / 2.0);
-        fold noTokens(x, q / 2.0);
+
+
+
     }
 
     lemma noTokens_merge(x: Ref, q1: Real, q2: Real)
         requires noTokens(x, q1) && noTokens(x, q2)
         ensures noTokens(x, q1+q2)
     {
-        unfold noTokens(x, q1);
-        unfold noTokens(x, q2);
-        fold noTokens(x, q1+q2);
+
+
+
     }
 
 }

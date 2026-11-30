@@ -2158,9 +2158,15 @@ module Stmt = struct
     use_name : qual_ident;
     use_args : expr list;
     use_witnesses_or_binds : (ident * expr) list;
+    use_declarations : Type.var_decl list;
+        (** Surface declarations, lifted into callable locals during type checking. *)
+    use_initializations : ident list;
     use_spec_error : (qual_ident -> Loc.t -> Error.t) list;
         (** What a [fold] reports if the body does not hold; empty for the default. *)
   }
+
+  let use_binding_is_init use name =
+    List.mem use.use_initializations name ~equal:Ident.equal
 
   type auaction_kind =
     | BindAU of qual_ident
@@ -2413,7 +2419,18 @@ module Stmt = struct
             | witnesses ->
                 fprintf ppf "[%a]"
                   (Util.Print.pr_list_comma (fun ppf (i, e) ->
-                       fprintf ppf "%a := %a" Ident.pr i Expr.pr e))
+                       let declaration =
+                         List.find use_desc.use_declarations ~f:(fun declaration ->
+                             Ident.equal declaration.Type.var_name i)
+                       in
+                       Option.iter declaration ~f:(fun declaration ->
+                           fprintf ppf "ghost %s "
+                             (if declaration.var_const then "val" else "var"));
+                       Ident.pr ppf i;
+                       Option.iter declaration ~f:(fun declaration ->
+                           if not (Type.equal declaration.var_type Type.any) then
+                             fprintf ppf ": %a" Type.pr declaration.var_type);
+                       fprintf ppf " := %a" Expr.pr e))
                   witnesses
           in
           fprintf ppf "@[<2>%s %a(@[%a@])%a@]"
@@ -2833,6 +2850,10 @@ module Stmt = struct
               accesses
           | Return e -> Expr.symbols ~acc:accesses e
           | Use use_desc ->
+              let accesses =
+                List.fold use_desc.use_declarations ~init:accesses
+                  ~f:(fun acc declaration -> Type.symbols ~acc declaration.Type.var_type)
+              in
               let accesses = scan_expr_list accesses use_desc.use_args in
               let accesses =
                 match use_desc.use_kind with
@@ -2843,7 +2864,8 @@ module Stmt = struct
                 | Unfold ->
                     List.fold_left use_desc.use_witnesses_or_binds ~init:accesses
                       ~f:(fun accesses (i_e, wtns) ->
-                        Set.add accesses (QualIdent.from_ident i_e))
+                        if use_binding_is_init use_desc i_e then accesses
+                        else Set.add accesses (QualIdent.from_ident i_e))
               in
               accesses
           | AUAction _ -> accesses
@@ -2934,8 +2956,9 @@ module Stmt = struct
                 List.filter_map call_desc.call_lhs ~f:(fun qi ->
                     if List.is_empty qi.qual_path then Some qi.qual_base else None)
           | Return _ -> []
-          | Use { use_kind = Unfold; use_witnesses_or_binds; _ } ->
-              List.map ~f:fst use_witnesses_or_binds
+          | Use ({ use_kind = Unfold; use_witnesses_or_binds; _ } as use) ->
+              List.filter_map use_witnesses_or_binds ~f:(fun (name, _) ->
+                  if use_binding_is_init use name then None else Some name)
           | Use _ -> []
           | AUAction _ -> []
           | Fpu fpu_desc -> (
@@ -2973,7 +2996,6 @@ module Stmt = struct
       | Block b -> List.concat_map b.block_body ~f:(fun s -> stmt_locals_init s)
       | Basic s1 ->
           begin match s1 with
-          (* only checking Havoc's is enough; all other _is_init stmts are preceeded by a Havoc. *)
           | Havoc hvc ->
               if QualIdent.is_local hvc.havoc_var then
                 if not hvc.havoc_is_init then [] else [ QualIdent.to_ident hvc.havoc_var ]
@@ -2981,6 +3003,9 @@ module Stmt = struct
                 Error.internal_error s.stmt_loc
                   "Only local variables should be havoc-ed; caught in \
                    stmt_local_vars_initialized"
+          | Use use -> use.use_initializations
+          | Assign assignment when assignment.assign_is_init ->
+              List.map assignment.assign_lhs ~f:QualIdent.unqualify
           | _ -> []
           end
       | Loop l ->

@@ -1,0 +1,5 @@
+pred p() { exists witness: Int :: witness == 7 }
+
+lemma reject() {
+  fold p()[ghost val captured := witness]
+}

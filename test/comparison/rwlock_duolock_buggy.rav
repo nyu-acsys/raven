@@ -59,7 +59,7 @@ module RWLockDuoLock[SharedPred: ShareablePredicate] {
     fold LkAResource.resource(l);
     var lkA_ref := LkA.create(l);
     
-    fold noTokens(l, 1.0);
+
     fold LkBResource.resource((l, lkA_ref));
         
     var lkB_ref := LkB.create((l, lkA_ref));

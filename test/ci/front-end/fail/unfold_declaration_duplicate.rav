@@ -1,0 +1,6 @@
+pred p() { exists first: Int, second: Int :: first == 7 && second == 8 }
+
+lemma reject() {
+  fold p()[first := 7, second := 8]
+  unfold p()[ghost val captured := first, ghost val captured := second]
+}

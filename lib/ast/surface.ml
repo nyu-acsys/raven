@@ -369,7 +369,7 @@ module Stmt = struct
   (** [fold p(args)] or [unfold p(args)], with witnesses or bindings [x := e] of the
       predicate's existentials. *)
   let use (kind : Stmt.use_kind) (name : QualIdent.t) ?(witnesses = [])
-      (args : Expr.t list) : Stmt.stmt_desc =
+      ?(declarations = []) (args : Expr.t list) : Stmt.stmt_desc =
     Basic
       (Use
          {
@@ -377,8 +377,22 @@ module Stmt = struct
            use_name = name;
            use_args = args;
            use_witnesses_or_binds = witnesses;
+           use_declarations = declarations;
+           use_initializations =
+             List.map declarations ~f:(fun declaration ->
+                 declaration.AstDef.Type.var_name);
            use_spec_error = [];
          })
+
+  let use_bindings kind name bindings args =
+    let declarations = List.filter_map bindings ~f:fst in
+    begin match (kind, declarations) with
+    | Stmt.Fold, declaration :: _ ->
+        Error.syntax_error declaration.AstDef.Type.var_loc
+          "A binding declaration is only allowed in unfold statements"
+    | _ -> ()
+    end;
+    use kind name ~witnesses:(List.map bindings ~f:snd) ~declarations args
 
   let if_ ~(then_loc : Loc.t) ~(else_loc : Loc.t) (test : Expr.t) (then_ : t list)
       (else_ : t list) : Stmt.stmt_desc =

@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- Unfold bindings can declare ghost locals with inferred types and immutable or mutable bindings.
+
 ### Changed
 
 - Calls infer an implicit ghost argument from the one held predicate instance that fits it.

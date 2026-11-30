@@ -407,8 +407,8 @@ module BarrierClient[N: NumThreads] {
 
         fold A.resource(l);
         fold P1.p_chunk(l, 1.0)[n1 := 0, n2 := 0];
-        fold BR.Tk1.noTokens(l, 1.0);
-        fold BR.Tk2.noTokens(l, 1.0);
+
+
         var lb := BR.make_barrier(l);
 
         client_run(l, lb, N.threads);

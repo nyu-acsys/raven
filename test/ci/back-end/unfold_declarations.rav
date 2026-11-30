@@ -1,0 +1,99 @@
+pred triple() {
+  exists first: Int, second: Bool, third: Int ::
+    first == 7 && second && third == 9
+}
+
+lemma mixed_bindings() {
+  fold triple()[first := 7, second := true, third := 9]
+  ghost var existing: Int
+  unfold triple()[ghost val first := first, ghost var second: Bool := second, existing := third]
+  assert first == 7 && second && existing == 9
+  second := false
+  assert !second && first == 7
+  fold triple()[first := first, second := true, third := existing]
+}
+
+pred number(expected: Int) {
+  exists value: Int :: value == expected
+}
+
+lemma successive_values() {
+  fold number(4)[value := 4]
+  unfold number(4)[ghost val first: Int := value]
+  fold number(8)[value := 8]
+  unfold number(8)[ghost val second := value]
+  assert first == 4 && second == 8
+}
+
+lemma argument_shadowing() {
+  ghost val value := 7
+  fold number(value)[value := value]
+  if (true) {
+    unfold number(value)[ghost val value := value]
+    assert value == 7
+  }
+  assert value == 7
+}
+
+field contents: Int
+
+inv cell(r: Ref) {
+  exists value: Int :: own(r.contents, value)
+}
+
+proc read_cell(r: Ref) returns (result: Int)
+  requires cell(r)
+  ensures cell(r)
+{
+  unfold cell(r)[ghost val observed := value]
+  result := r.contents
+  assert result == observed
+  fold cell(r)[value := observed]
+}
+
+module Box[A: Library.Type] {
+  field contents: A.T
+
+  pred stored(r: Ref) {
+    exists value: A.T :: own(r.contents, value)
+  }
+
+  lemma inspect(r: Ref)
+    requires stored(r)
+    ensures stored(r)
+  {
+    unfold stored(r)[ghost val observed := value]
+    ghost val typed: A.T := observed
+    assert own(r.contents, typed)
+    fold stored(r)[value := typed]
+  }
+}
+
+module Integers = Box[Int]
+
+lemma instantiated(r: Ref)
+  requires Integers.stored(r)
+  ensures Integers.stored(r)
+{
+  unfold Integers.stored(r)[ghost val observed := value]
+  ghost val typed: Int := observed
+  fold Integers.stored(r)[value := typed]
+}
+
+lemma coerced_binding() {
+  fold number(7)[value := 7]
+  unfold number(7)[ghost val observed: Real := value]
+  assert observed == 7.0
+}
+
+lemma loop_bindings() {
+  ghost var i := 0
+  while (i < 2)
+    invariant 0 <= i && i <= 2
+  {
+    fold number(i)[value := i]
+    unfold number(i)[ghost val observed: Real := value]
+    assert observed == i
+    i := i + 1
+  }
+}

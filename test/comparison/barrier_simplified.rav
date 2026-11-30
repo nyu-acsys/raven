@@ -1,0 +1,280 @@
+// A phase-based proof of the same barrier algorithm as barrier.rav.
+include "tokens.rav"
+
+import Library.Atomics._
+
+interface NumThreads {
+  val threads: Int
+
+  auto axiom threads_gt_zero()
+    ensures threads > 0
+}
+
+interface AbstractPredicates {
+  module P1 : ShareablePredicate
+  module P2 : ShareablePredicate
+
+  pred resource(x: Ref)
+
+  axiom p1_to_p2(x: Ref)
+    requires P1.p_chunk(x, 1.0)
+    requires resource(x)
+    ensures P2.p_chunk(x, 1.0)
+    ensures resource(x)
+    opens resource(x)
+
+  axiom p2_to_p1(x: Ref)
+    requires P2.p_chunk(x, 1.0)
+    requires resource(x)
+    ensures P1.p_chunk(x, 1.0)
+    ensures resource(x)
+    opens resource(x)
+}
+
+module Barrier[N: NumThreads, A: AbstractPredicates] {
+
+  import N.threads
+  import N.threads_gt_zero
+  import A.P1
+  import A.P2
+  import A._
+  import Library.DisjSet
+
+  module Tk1 = Tokens[P1]
+  module Tk2 = Tokens[P2]
+
+  field ctr: Int
+  ghost field tickets: DisjSet[Int]
+  ghost field frac: Int
+
+  func abs(n: Int) returns (res: Int) {
+    n >= 0 ? n : -n
+  }
+
+  func tickets_geq(n: Int) returns (res: DisjSet[Int]) {
+    DisjSet.set({ i: Int :: i > n })
+  }
+
+  func ticket(n: Int) returns (res: DisjSet[Int]) {
+    DisjSet.set({ n+1 })
+  }
+
+  // A reserved departure exchanges its ticket for half of frac, pinning ctr
+  // until the following write. At zero, the phase selects the next direction.
+  type Phase = data {
+    case arriving
+    case departing
+    case reserved
+  }
+
+  inline pred phase(l: Ref, r: Ref, z: Int, mode: Phase) {
+    z == 0 ?
+      own(l.tickets, ticket(0)) && own(l.frac, 0, 0.5) &&
+      (mode == arriving ? Tk2.noTokens(r, 1.0) && Tk1.tokenCounter(r, threads) :
+       mode == departing && Tk1.noTokens(r, 1.0) && Tk2.tokenCounter(r, threads)) :
+    abs(z) == threads ?
+      Tk1.noTokens(r, 1.0) && Tk2.noTokens(r, 1.0) && P1.p_chunk(r, 1.0) &&
+      own(l.tickets, ticket(threads)) &&
+      (mode == reserved ? own(l.tickets, ticket(0)) : mode == arriving && own(l.frac, z, 0.5)) :
+    0 < z ?
+      z < threads &&
+      (mode == arriving ? own(l.tickets, ticket(z)) && own(l.frac, z, 0.5) &&
+        Tk2.noTokens(r, 1.0) && Tk1.tokenCounter(r, threads-z) :
+       (mode == reserved ? own(l.tickets, ticket(z)) : mode == departing && own(l.frac, z, 0.5)) &&
+        own(l.tickets, ticket(0)) && Tk1.noTokens(r, 1.0) && Tk2.tokenCounter(r, threads-z)) :
+      -threads < z &&
+      (mode == arriving ? own(l.tickets, ticket(-z)) && own(l.frac, z, 0.5) &&
+        Tk1.noTokens(r, 1.0) && Tk2.tokenCounter(r, threads+z) :
+       (mode == reserved ? own(l.tickets, ticket(-z)) : mode == departing && own(l.frac, z, 0.5)) &&
+        own(l.tickets, ticket(0)) && Tk2.noTokens(r, 1.0) && Tk1.tokenCounter(r, threads+z))
+  }
+
+  inv is_barrier(l: Ref, r: Ref) {
+    exists z: Int, mode: Phase ::
+      own(l.ctr, z) && own(l.tickets, tickets_geq(abs(z)+1)) &&
+      own(l.frac, z, 0.5) && resource(r) && phase(l, r, z, mode)
+  }
+
+  proc make_barrier(r: Ref)
+    returns (l: Ref)
+    requires resource(r) && P1.p_chunk(r, 1.0) && Tk1.noTokens(r, 1.0) && Tk2.noTokens(r, 1.0)
+    ensures is_barrier(l, r) && Tk1.token_iter(r, threads)
+  {
+    l := new(
+      ctr: 0,
+      tickets: tickets_geq(-1),
+      frac: 0
+    )
+
+    Tk1.token_mutate_generate_n(r, threads)
+
+    fold is_barrier(l, r)[mode := arriving]
+    return l
+  }
+
+  proc peek(l: Ref, r: Ref)
+    returns (z: Int)
+    requires is_barrier(l, r)
+    ensures -threads <= z && z <= threads
+  {
+    unfold is_barrier(l, r)[ghost val mode := mode]
+    z := l.ctr
+    fold is_barrier(l, r)[z := z, mode := mode]
+  }
+
+  proc sync_up_enter(l: Ref, r: Ref)
+    returns (z: Int)
+    requires is_barrier(l, r) && Tk1.token(r)
+    ensures 0 <= z && own(l.tickets, ticket(z))
+  {
+    z := peek(l, r)
+
+    if (0 <= z) {
+      unfold is_barrier(l, r)[ghost val current := z, ghost val mode := mode]
+      var b: Bool := cas(l.ctr, z, z+1)
+
+      {!
+        if (b) {
+          unfold Tk1.token(r)
+          fold Tk1.token(r)
+          fpu(l.frac, z, z+1)
+          if (threads == z+1) {
+            Tk1.token_mutate_decr_last(r)
+          } else {
+            Tk1.token_mutate_decr(r, threads - z)
+          }
+        }
+      !}
+      fold is_barrier(l, r)[z := b ? z+1 : current, mode := b ? arriving : mode]
+
+      if (b) {
+        return z
+      } else {
+        z := sync_up_enter(l, r)
+        return z
+      }
+    } else {
+      z := sync_up_enter(l, r)
+      return z
+    }
+  }
+
+  proc sync_up_exit(l: Ref, r: Ref, v: Int)
+    requires is_barrier(l, r)
+    requires 0 <= v && own(l.tickets, ticket(v))
+    ensures Tk2.token(r)
+    opens is_barrier(l, r), A.resource(r)
+  {
+    var w: Int := v == 0 ? threads : v
+
+    unfold is_barrier(l, r)[ghost val mode := mode]
+    var z: Int := l.ctr
+    fold is_barrier(l, r)[z := z, mode := z == w ? reserved : mode]
+
+    if (z == w) {
+      unfold is_barrier(l, r)[ghost val z0 := z, ghost val claimed := mode]
+      assert z0 == z && claimed == reserved
+      l.ctr := z-1
+
+      {!
+        if (v == 0) {
+          p1_to_p2(r)
+          Tk2.token_mutate_generate(r)
+        } else {
+          Tk2.token_mutate_incr(r, threads - z)
+        }
+        fpu(l.frac, z, z-1)
+      !}
+      fold is_barrier(l, r)[z := z-1, mode := departing]
+
+    } else {
+      sync_up_exit(l, r, v)
+    }
+  }
+
+  proc sync_up(l: Ref, r: Ref)
+    requires is_barrier(l, r) && Tk1.token(r)
+    ensures Tk2.token(r)
+    opens is_barrier(l, r), A.resource(r)
+  {
+    var z: Int := sync_up_enter(l, r)
+    sync_up_exit(l, r, z)
+  }
+
+  proc sync_down_enter(l: Ref, r: Ref)
+    returns (z: Int)
+    requires is_barrier(l, r) && Tk2.token(r)
+    ensures 0 <= z && own(l.tickets, ticket(z))
+    opens is_barrier(l, r), A.resource(r)
+  {
+    z := peek(l, r)
+
+    if (z <= 0) {
+      unfold is_barrier(l, r)[ghost val current := z, ghost val mode := mode]
+      var b: Bool := cas(l.ctr, z, z-1)
+
+      {!
+        if (b) {
+          unfold Tk2.token(r)
+          fold Tk2.token(r)
+          fpu(l.frac, z, z-1)
+          if (-threads == z-1) {
+            Tk2.token_mutate_decr_last(r)
+            p2_to_p1(r)
+          } else {
+            Tk2.token_mutate_decr(r, threads + z)
+          }
+        }
+      !}
+      fold is_barrier(l, r)[z := b ? z-1 : current, mode := b ? arriving : mode]
+
+      if (b) {
+        return -z
+      } else {
+        z := sync_down_enter(l, r)
+        return z
+      }
+    } else {
+      z := sync_down_enter(l, r)
+      return z
+    }
+  }
+
+  proc sync_down_exit(l: Ref, r: Ref, v: Int)
+    requires is_barrier(l, r)
+    requires 0 <= v && own(l.tickets, ticket(v))
+    ensures Tk1.token(r)
+  {
+    var w: Int := v == 0 ? -threads : -v
+
+    unfold is_barrier(l, r)[ghost val mode := mode]
+    var z: Int := l.ctr
+    fold is_barrier(l, r)[z := z, mode := z == w ? reserved : mode]
+
+    if (z == w) {
+      unfold is_barrier(l, r)[ghost val z0 := z, ghost val claimed := mode]
+      l.ctr := z+1
+
+      {!
+        if (v == 0) {
+          Tk1.token_mutate_generate(r)
+        } else {
+          Tk1.token_mutate_incr(r, threads + z)
+        }
+        fpu(l.frac, z, z+1)
+      !}
+      fold is_barrier(l, r)[z := z+1, mode := z == -1 ? arriving : departing]
+    } else {
+      sync_down_exit(l, r, v)
+    }
+  }
+
+  proc sync_down(l: Ref, r: Ref)
+    requires is_barrier(l, r) && Tk2.token(r)
+    ensures Tk1.token(r)
+    opens is_barrier(l, r), A.resource(r)
+  {
+    var z: Int := sync_down_enter(l, r)
+    sync_down_exit(l, r, z)
+  }
+}

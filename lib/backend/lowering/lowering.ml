@@ -631,7 +631,9 @@ and rewrite_use (unfolded : unfolded list) (stmt : Stmt.t) (use_desc : Stmt.use_
               let inhale_stmt =
                 let usr_binds_havocs =
                   List.map use_desc.use_witnesses_or_binds ~f:(fun (i, e) ->
-                      Stmt.mk_havoc ~loc (QualIdent.from_ident i))
+                      Stmt.mk_havoc ~loc
+                        ~is_init:(Stmt.use_binding_is_init use_desc i)
+                        (QualIdent.from_ident i))
                   @ List.map fallback_vars ~f:(fun (_, vd) ->
                       Stmt.mk_havoc ~loc (QualIdent.from_ident vd.var_name))
                 in

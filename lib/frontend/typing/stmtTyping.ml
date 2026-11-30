@@ -907,6 +907,16 @@ and check_use (use_desc : Stmt.use_desc) (call_decl : Callable.call_decl)
     | _ -> expected_predicate_error stmt_loc use_name
   in
 
+  let () =
+    if
+      Poly.(use_desc.use_kind = Fold)
+      && not
+           (List.is_empty use_desc.use_declarations
+           && List.is_empty use_desc.use_initializations)
+    then
+      Error.type_error stmt_loc
+        "A binding declaration is only allowed in unfold statements"
+  in
   let exists_vars =
     Option.value pred_def ~default:(Expr.mk_unit Loc.dummy) |> Expr.existential_vars_type
   in
@@ -930,6 +940,43 @@ and check_use (use_desc : Stmt.use_desc) (call_decl : Callable.call_decl)
 
   let* use_args = ExprTyping.check_args stmt_loc true pred_decl use_args in
 
+  let () =
+    if Poly.(use_desc.use_kind = Unfold) then
+      ignore
+        (List.fold use_desc.use_witnesses_or_binds
+           ~init:(Set.empty (module Ident))
+           ~f:(fun seen (name, _) ->
+             if Set.mem seen name then
+               Error.type_error (Ident.to_loc name) "Duplicate unfold binding target";
+             Set.add seen name))
+  in
+  let* disam_tbl =
+    Rewriter.List.fold_left use_desc.use_declarations ~init:disam_tbl
+      ~f:(fun disam_tbl declaration ->
+        let* source_type =
+          match
+            List.Assoc.find use_desc.use_witnesses_or_binds declaration.Type.var_name
+              ~equal:Ident.equal
+          with
+          | Some (App (Var witness, [], _)) when QualIdent.is_local witness ->
+              find_type (QualIdent.unqualify witness)
+          | Some expression -> expected_local_identifier_error (Expr.to_loc expression)
+          | None -> Error.internal_error declaration.var_loc "Missing unfold initializer"
+        in
+        let declaration =
+          if Type.equal declaration.var_type Type.any then
+            { declaration with var_type = Type.set_ghost true source_type }
+          else declaration
+        in
+        let definition =
+          Stmt.{ var_decl = declaration; var_init = None; var_is_free = NotFree }
+        in
+        let+ _, disam_tbl =
+          check_var_def definition call_decl declaration.var_loc disam_tbl
+            (Stmt.VarDef definition) ~is_ghost_scope:true
+        in
+        disam_tbl)
+  in
   let+ use_witnesses_or_binds =
     Rewriter.List.map use_desc.use_witnesses_or_binds ~f:(fun (i, e) ->
         match use_desc.use_kind with
@@ -943,22 +990,34 @@ and check_use (use_desc : Stmt.use_desc) (call_decl : Callable.call_decl)
             match e with
             | App (Var qual_ident, [], _) when QualIdent.is_local qual_ident ->
                 let* ty = find_type (QualIdent.unqualify qual_ident) in
-                let* ie =
-                  disambiguate_and_check_expr
-                    (Expr.mk_var
-                       ~typ:(Type.mk_any (Ident.to_loc i))
-                       (QualIdent.from_ident i))
-                    (Type.set_ghost true Type.any)
-                    disam_tbl
+                let* name, declaration =
+                  get_assign_lhs ~is_ghost_scope:true ~is_ghost_cmd:true disam_tbl
+                    ~is_init:(Stmt.use_binding_is_init use_desc i)
+                    (QualIdent.from_ident i)
                 in
-                let+ ie =
-                  ExprTyping.check_assignment_target ie (Type.set_ghost true ty)
+                let+ _ =
+                  ExprTyping.check_assignment_target
+                    (Expr.set_loc (Expr.from_var_decl declaration) (Ident.to_loc i))
+                    (Type.set_ghost true ty)
                 in
-                (Expr.to_ident ie, e)
+                (QualIdent.unqualify name, e)
             | _ -> expected_local_identifier_error (Expr.to_loc e)))
   in
-
-  (Stmt.Use { use_desc with use_name; use_args; use_witnesses_or_binds }, disam_tbl)
+  let use_initializations =
+    List.filter_map (List.zip_exn use_desc.use_witnesses_or_binds use_witnesses_or_binds)
+      ~f:(fun ((original, _), (name, _)) ->
+        if Stmt.use_binding_is_init use_desc original then Some name else None)
+  in
+  ( Stmt.Use
+      {
+        use_desc with
+        use_name;
+        use_args;
+        use_witnesses_or_binds;
+        use_declarations = [];
+        use_initializations;
+      },
+    disam_tbl )
 
 (** An allocation. *)
 and check_new (new_desc : Stmt.new_desc) (stmt_loc : location)
@@ -1194,12 +1253,23 @@ let coerce_outputs ~loc basic_stmt =
                 | None -> Error.internal_error loc "Missing predicate witness type"
               in
               let+ output, assignment =
-                destination ~is_init:false (QualIdent.from_ident name)
-                  (Type.set_ghost true typ)
+                destination
+                  ~is_init:(Stmt.use_binding_is_init use name)
+                  (QualIdent.from_ident name) (Type.set_ghost true typ)
               in
               ((QualIdent.unqualify output, value), assignment))
         in
-        ( Stmt.Use { use with use_witnesses_or_binds = List.map outputs ~f:fst },
+        ( Stmt.Use
+            {
+              use with
+              use_witnesses_or_binds = List.map outputs ~f:fst;
+              use_initializations =
+                List.filter_map (List.zip_exn use.use_witnesses_or_binds outputs)
+                  ~f:(fun ((original, _), ((output, _), assignment)) ->
+                    if Stmt.use_binding_is_init use original || Option.is_some assignment
+                    then Some output
+                    else None);
+            },
           List.filter_map outputs ~f:snd )
     | AUAction { auaction_kind = OpenAU action } when not (List.is_empty action.lhs) ->
         let* callable = Rewriter.find_and_reify_callable action.proc_qi in

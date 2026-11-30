@@ -606,7 +606,7 @@ stmt_wo_trailing_substmt:
 }
 | use_kind = USE; id = qual_ident; LPAREN; es = separated_list(COMMA, expr); RPAREN;
   LBRACKET wtns = separated_list(COMMA, existential_witness_or_bind) RBRACKET SEMICOLON {
-  [Surface.Stmt.use use_kind (Expr.to_qual_ident id) ~witnesses:wtns es]
+  [Surface.Stmt.use_bindings use_kind (Expr.to_qual_ident id) wtns es]
 }
 | f = stmt_ext { f }
 ;
@@ -614,7 +614,12 @@ stmt_wo_trailing_substmt:
   
 existential_witness_or_bind:
 | x = plain_ident COLONEQ e = expr {
-  (x, e)
+  (None, (x, e))
+}
+| GHOST; const = VAR; declaration = bound_var_opt_type; COLONEQ; e = expr {
+  let declaration = { declaration with Type.var_const = const; var_ghost = true;
+    var_type = Type.set_ghost true declaration.Type.var_type } in
+  (Some declaration, (declaration.Type.var_name, e))
 }
 
 %public spec_goal:

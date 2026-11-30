@@ -53,7 +53,7 @@ interface RWTicketLockUnbounded[SharedPred: ShareablePredicate] {
         var lk_ref := Lk.create(l);
         l.lk := lk_ref;
         SharedPred.allocate(l);
-        fold noTokens(l, 1.0);
+
         Tk.noTokens_split(l, 1.0);
 
         fold readers_inv(l, lk_ref)[z := 0, b := false];

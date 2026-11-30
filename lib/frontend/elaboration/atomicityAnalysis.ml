@@ -1143,6 +1143,8 @@ let abort_check ~loc (call_decl : Callable.call_decl) (call_desc : Stmt.call_des
                          use_name = pred.pred_name;
                          use_args = pred.pred_args;
                          use_witnesses_or_binds = pred.pred_witnesses;
+                         use_declarations = [];
+                         use_initializations = [];
                          use_spec_error =
                            [
                              Stmt.mk_const_spec_error
@@ -1187,6 +1189,8 @@ let abort_check ~loc (call_decl : Callable.call_decl) (call_desc : Stmt.call_des
                          use_name = inv.inv_resource_name;
                          use_args;
                          use_witnesses_or_binds = [];
+                         use_declarations = [];
+                         use_initializations = [];
                          use_spec_error =
                            [
                              Stmt.mk_const_spec_error
