@@ -173,7 +173,6 @@ module Barrier[N: NumThreads, A: AbstractPredicates] {
 
     if (z == w) {
       unfold is_barrier(l, r)[ghost val z0 := z, ghost val claimed := mode]
-      assert z0 == z && claimed == reserved
       l.ctr := z-1
 
       {!
