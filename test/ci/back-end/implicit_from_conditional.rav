@@ -1,0 +1,51 @@
+// Instances held only under a condition supply implicit arguments when no instance held
+// unconditionally fits.
+interface Callback {
+  rep type Env
+  pred step(e: Env, n: Int)
+
+  proc call(e: Env, implicit ghost n: Int)
+    requires step(e, n)
+    ensures step(e, n + 1)
+
+  proc try_call(e: Env, implicit ghost n: Int) returns (done: Bool)
+    requires step(e, n)
+    ensures done ? step(e, n + 1) : true
+
+  proc raising_call(e: Env, implicit ghost n: Int) returns (raised: Option[Int])
+    requires step(e, n)
+    ensures match raised { case none => step(e, n + 1) case _ => true }
+
+  proc maybe(e: Env, implicit ghost n: Int) returns (done: Bool)
+    ensures done ==> step(e, n)
+}
+
+module Uses[C: Callback] {
+  proc conditional(e: C.Env, implicit ghost n: Int)
+    requires C.step(e, n)
+  {
+    var done: Bool := C.try_call(e);
+    if (done) {
+      C.call(e);
+    }
+  }
+
+  // The normal outcome of a call that may raise, past its early return.
+  proc outcome(e: C.Env, implicit ghost n: Int) returns (raised: Option[Int])
+    requires C.step(e, n)
+  {
+    raised := C.raising_call(e);
+    if (!(raised == (Option.none: Option[Int]))) {
+      return raised;
+    }
+    C.call(e);
+  }
+
+  // An instance held unconditionally comes first.
+  proc unconditional_first(e: C.Env, implicit ghost n: Int)
+    requires C.step(e, n)
+  {
+    var done: Bool := C.maybe(e, n + 5);
+    C.call(e);
+  }
+}

@@ -84,6 +84,33 @@ proc bumpTwice(c: Ref, implicit ghost n: Int)
   bump(c) // n + 1, from the first call's postcondition
 }
 
+// An instance held only under a condition counts when no instance held
+// unconditionally fits. `tryBump` bumps below 10 and otherwise gives up
+// `counted`.
+proc tryBump(c: Ref, implicit ghost n: Int) returns (ok: Bool)
+  requires counted(c, n)
+  ensures ok ? counted(c, n + 1) : true
+{
+  unfold counted(c, n)
+  var x := c.count
+  if (x < 10) {
+    c.count := x + 1
+    fold counted(c, n + 1)
+    ok := true
+  } else {
+    ok := false
+  }
+}
+
+proc bumpTwiceBelow(c: Ref, implicit ghost n: Int)
+  requires counted(c, n)
+{
+  var ok := tryBump(c)
+  if (ok) {
+    bump(c) // n + 1, from tryBump's postcondition, which holds where ok does
+  }
+}
+
 // --- Triggers: more than one term, more than one set ------------------------
 //
 // A trigger can list more than one term, separated by commas: `{low(x),

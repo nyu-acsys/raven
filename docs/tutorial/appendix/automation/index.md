@@ -76,6 +76,28 @@ up or a variable they mention changes. If exactly one held instance of `counted`
 call's other arguments, its argument is the call's. This is the call with that argument written
 out, so it is checked like any other; with two such instances, write the argument yourself.
 
+A postcondition can also give an instance only under a condition. In `automation.rav`,
+`tryBump(c)` bumps the count only while it is below 10, and otherwise gives up `counted`:
+
+```raven
+proc tryBump(c: Ref, implicit ghost n: Int) returns (ok: Bool)
+  requires counted(c, n)
+  ensures ok ? counted(c, n + 1) : true
+
+proc bumpTwiceBelow(c: Ref, implicit ghost n: Int)
+  requires counted(c, n)
+{
+  var ok := tryBump(c)
+  if (ok) {
+    bump(c) // n + 1, from tryBump's postcondition, which holds where ok does
+  }
+}
+```
+
+Raven uses such an instance only when no instance held unconditionally fits, and it doesn't check
+the condition when it picks the argument: the call is checked as usual, so it fails where the
+condition may not hold.
+
 ## Witness computation {#sec:witness-computation}
 
 When you `fold` a predicate or invariant whose body existentially quantifies over some variables

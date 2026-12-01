@@ -6,11 +6,12 @@
     of the one held instance that agrees with an atom [p(..., v, ...)] of the callee's
     precondition on its other arguments. This is the call with that argument written
     explicitly: the precondition is checked for it as for any other argument. Instances
-    are held from the procedure's preconditions, inhales, folds and the postconditions of
-    calls, until an exhale, unfold or call precondition consumes them or an assignment
-    changes a variable they mention; they are tracked through blocks and branches, but not
-    into or out of loops and extension statements, like the instances that unfolds open
-    (see [Lowering.track_unfolds]). *)
+    held only under a conditional or implication count when no other instance fits.
+    Instances are held from the procedure's preconditions, inhales, folds and the
+    postconditions of calls, until an exhale, unfold or call precondition consumes them or
+    an assignment changes a variable they mention; they are tracked through blocks and
+    branches, but not into or out of loops and extension statements, like the instances
+    that unfolds open (see [Lowering.track_unfolds]). *)
 
 open Base
 open Ast
@@ -20,21 +21,24 @@ type held = {
   args : Expr.t list;
   spellings : string list;  (** The arguments, as compared. *)
   mentions : (Ident.t, Ident.comparator_witness) Set.t;
+      (** The variables of the arguments and of the conditions it is held under. *)
+  guarded : bool;  (** Whether it is held only under a condition. *)
 }
 
 let same left right =
   String.equal left.pred right.pred
   && List.equal String.equal left.spellings right.spellings
 
-let make_held pred args =
+let make_held ?(guards = []) pred args =
   {
     pred;
     args;
     spellings = List.map args ~f:Expr.to_string;
     mentions =
-      List.fold args
+      List.fold (args @ guards)
         ~init:(Set.empty (module Ident))
         ~f:(fun mentions arg -> Set.union mentions (Expr.local_vars arg));
+    guarded = not (List.is_empty guards);
   }
 
 (** The conjuncts of [expr] outside any binder, conditional or implication. *)
@@ -42,6 +46,17 @@ let rec conjuncts (expr : Expr.t) =
   match expr with
   | App (And, args, _) -> List.concat_map args ~f:conjuncts
   | _ -> [ expr ]
+
+(** The conjuncts of [expr] outside any binder, with the conditions of the conditionals
+    and implications they are under. *)
+let rec guarded_conjuncts ?(guards = []) (expr : Expr.t) =
+  match expr with
+  | App (And, args, _) -> List.concat_map args ~f:(guarded_conjuncts ~guards)
+  | App (Ite, [ c; a; b ], _) ->
+      guarded_conjuncts ~guards:(c :: guards) a
+      @ guarded_conjuncts ~guards:(c :: guards) b
+  | App (Impl, [ c; b ], _) -> guarded_conjuncts ~guards:(c :: guards) b
+  | _ -> [ (guards, expr) ]
 
 (** The predicate or invariant that [expr] is an instance of, resolved, with its arguments
     and the number of its explicit parameters, which the implicit ones follow. *)
@@ -61,19 +76,33 @@ let atom (expr : Expr.t) : (string * Expr.t list * int) option Rewriter.t =
           | _ -> None)
   | _ -> Rewriter.return None
 
-(** The instances that [specs] hold, after [renaming]. *)
-let instances renaming (specs : Stmt.spec list) =
+(** The instances that [specs] hold, after [renaming], if not consumed: those under
+    conditionals and implications only if [guarded]. *)
+let instances ?(guarded = false) renaming (specs : Stmt.spec list) =
   let open Rewriter.Syntax in
-  let+ atoms =
-    Rewriter.List.map
-      (List.concat_map specs ~f:(fun spec ->
-           conjuncts (Expr.alpha_renaming spec.Stmt.spec_form renaming)))
-      ~f:atom
+  let forms =
+    List.concat_map specs ~f:(fun spec ->
+        let form = Expr.alpha_renaming spec.Stmt.spec_form renaming in
+        if guarded then guarded_conjuncts form
+        else List.map (conjuncts form) ~f:(fun form -> ([], form)))
   in
-  List.filter_map atoms ~f:(Option.map ~f:(fun (pred, args, _) -> make_held pred args))
+  let+ atoms =
+    Rewriter.List.map forms ~f:(fun (guards, form) ->
+        let+ atom = atom form in
+        Option.map atom ~f:(fun (pred, args, _) -> make_held ~guards pred args))
+  in
+  List.filter_opt atoms
 
+(** [held] and [gained]; an instance held under a condition does not replace one with the
+    same arguments held unconditionally. *)
 let gain gained held =
-  gained @ List.filter held ~f:(fun h -> not (List.exists gained ~f:(same h)))
+  let gained =
+    List.filter gained ~f:(fun g ->
+        not (g.guarded && List.exists held ~f:(fun h -> (not h.guarded) && same g h)))
+  in
+  gained
+  @ List.filter held ~f:(fun h ->
+      not (List.exists gained ~f:(fun g -> same g h && (h.guarded || not g.guarded))))
 
 (** [held] without one instance of each of [consumed]. *)
 let consume consumed held =
@@ -96,7 +125,7 @@ let variable_of (vd : Type.var_decl) (expr : Expr.t) =
     supplied parameters, if the held instances determine it where witness computation
     cannot: [v] is, in the precondition's resources, only an explicit argument of
     predicates, each of whose instances held agree with the atom on the other arguments,
-    and all of them give the same value. *)
+    and all of them give the same value. [`None_fits] if no instance agrees. *)
 let candidate held renaming ~omitted (precond : Stmt.spec list) (v : Type.var_decl) =
   let open Rewriter.Syntax in
   let mentions arg (o : Type.var_decl) = Set.mem (Expr.local_vars arg) o.var_name in
@@ -146,7 +175,7 @@ let candidate held renaming ~omitted (precond : Stmt.spec list) (v : Type.var_de
         | _ -> None)
   in
   match Option.all (List.map atoms ~f:values) with
-  | None | Some [] -> None
+  | None | Some [] -> `Undetermined
   | Some (first :: rest) ->
       let spelled values = List.map values ~f:Expr.to_string in
       let agreed =
@@ -158,8 +187,9 @@ let candidate held renaming ~omitted (precond : Stmt.spec list) (v : Type.var_de
         List.dedup_and_sort agreed ~compare:(fun a b ->
             String.compare (Expr.to_string a) (Expr.to_string b))
       with
-      | [ argument ] -> Some argument
-      | _ -> None
+      | [ argument ] -> `Found argument
+      | [] -> `None_fits
+      | _ -> `Ambiguous
       end
 
 (** [call_desc] with the omitted implicit arguments that [held] determines, and the
@@ -189,8 +219,21 @@ let call held (stmt : Stmt.t) (call_desc : Stmt.call_desc) =
       let rec fill renaming found = function
         | [] -> Rewriter.return (renaming, List.rev found)
         | (v : Type.var_decl) :: rest when v.var_implicit -> (
-            let* argument =
+            let find held =
               candidate held renaming ~omitted:(v :: rest) call_decl.call_decl_precond v
+            in
+            (* Instances held only under a condition count when no other one fits. *)
+            let* argument =
+              let* unconditional = find (List.filter held ~f:(fun h -> not h.guarded)) in
+              match unconditional with
+              | `Found argument -> Rewriter.return (Some argument)
+              | `Ambiguous | `Undetermined -> Rewriter.return None
+              | `None_fits ->
+                  let+ conditional = find (List.filter held ~f:(fun h -> h.guarded)) in
+                  begin match conditional with
+                  | `Found argument -> Some argument
+                  | `Ambiguous | `Undetermined | `None_fits -> None
+                  end
             in
             match argument with
             | Some argument ->
@@ -224,7 +267,7 @@ let call held (stmt : Stmt.t) (call_desc : Stmt.call_desc) =
           let dropped =
             List.drop call_decl.call_decl_returns (List.length call_desc.call_lhs)
           in
-          let+ gained = instances renaming call_decl.call_decl_postcond in
+          let+ gained = instances ~guarded:true renaming call_decl.call_decl_postcond in
           let gained =
             List.filter gained ~f:(fun h ->
                 not
@@ -289,7 +332,7 @@ let rec track (held : held list) (stmt : Stmt.t) : (Stmt.t * held list) Rewriter
       in
       Rewriter.return (stmt, held)
   | Basic (Spec (Inhale, spec)) ->
-      let+ gained = instances empty_renaming [ spec ] in
+      let+ gained = instances ~guarded:true empty_renaming [ spec ] in
       (stmt, gain gained held)
   | Basic (Spec (Exhale, spec)) ->
       let+ consumed = instances empty_renaming [ spec ] in
@@ -308,7 +351,9 @@ let rec track (held : held list) (stmt : Stmt.t) : (Stmt.t * held list) Rewriter
     and the instances held along the way determine them. *)
 let rewrite_callable (callable : Callable.t) : Callable.t Rewriter.t =
   let open Rewriter.Syntax in
-  let* held = instances empty_renaming callable.call_decl.call_decl_precond in
+  let* held =
+    instances ~guarded:true empty_renaming callable.call_decl.call_decl_precond
+  in
   Rewriter.Callable.rewrite_stmts callable ~f:(fun body ->
       let+ body, _ = track held body in
       body)
