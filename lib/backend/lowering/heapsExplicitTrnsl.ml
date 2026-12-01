@@ -786,10 +786,12 @@ let exhale_iterated_invariant ~loc ~comment ~spec_error
        (Expr.mk_impl ~loc (Expr.mk_and ~loc conds)
           (Expr.mk_app ~loc ~typ:Type.bool (Expr.Var compare) [ held; chunk ])))
 
-(* `forall v :: heap[v] == id`: [heap] is the unit [id] everywhere. *)
-let empty_heap (heap : var_decl) (v : var_decl) (id : expr) : expr =
-  let entry = Expr.mk_maplookup (Expr.from_var_decl heap) (Expr.from_var_decl v) in
-  Expr.mk_binder Forall [ v ] (Expr.mk_eq entry id)
+let assume_empty_heap ~loc (heap : var_decl) (id : expr) =
+  let key =
+    Type.mk_var_decl (Ident.fresh loc Expr.map_literal_key) (Type.map_dom heap.var_type)
+  in
+  let empty = Expr.mk_binder ~loc ~typ:heap.var_type Compr [ key ] id in
+  Stmt.mk_assume_expr ~loc (Expr.mk_eq ~loc (Expr.from_var_decl heap) empty)
 
 (* The utils module of a heap of [ra] chunks indexed by [in_arg_typ]: an instance of
    [Library.HeapUtils], or of [Library.FracHeapUtils] for a fractional field. *)
@@ -1066,22 +1068,6 @@ let introduce_heaps_in_stmts ~loc ~fields_list ~preds_list ~au_preds_list body :
         let loc = Stmt.to_loc body in
         let* field_utils_id = ProgUtils.get_field_utils_id field_name in
 
-        let assume_expr1 =
-          let l_var =
-            Type.
-              {
-                var_name = Ident.fresh loc "l";
-                var_loc = loc;
-                var_type = Type.ref;
-                var_const = false;
-                var_ghost = false;
-                var_implicit = false;
-              }
-          in
-
-          empty_heap heap_var_decl l_var field_utils_id
-        in
-
         let _ = Ident.fresh loc (field_heap_name2 field_name).ident_name in
 
         let (heap_var_decl2 : var_decl) =
@@ -1095,26 +1081,11 @@ let introduce_heaps_in_stmts ~loc ~fields_list ~preds_list ~au_preds_list body :
           }
         in
 
-        let assume_expr2 =
-          let l_var =
-            {
-              Type.var_name = Ident.fresh loc "l";
-              var_loc = loc;
-              var_type = Type.ref;
-              var_const = false;
-              var_ghost = false;
-              var_implicit = false;
-            }
-          in
-
-          empty_heap heap_var_decl2 l_var field_utils_id
-        in
-
         Rewriter.return
           ( { Stmt.var_decl = heap_var_decl; var_init = None; var_is_free = NotFree },
             { Stmt.var_decl = heap_var_decl2; var_init = None; var_is_free = NotFree },
-            Stmt.mk_assume_expr ~loc assume_expr1,
-            Stmt.mk_assume_expr ~loc assume_expr2 ))
+            assume_empty_heap ~loc heap_var_decl field_utils_id,
+            assume_empty_heap ~loc heap_var_decl2 field_utils_id ))
   in
 
   let* pred_heap_var_defs =
@@ -1145,21 +1116,6 @@ let introduce_heaps_in_stmts ~loc ~fields_list ~preds_list ~au_preds_list body :
         let loc = Stmt.to_loc body in
         let* pred_utils_id = ProgUtils.get_pred_utils_id loc pred_name in
 
-        let assume_expr1 =
-          let in_var =
-            {
-              Type.var_name = Ident.fresh loc "in";
-              var_loc = loc;
-              var_type = Type.mk_prod loc pred_in_types;
-              var_const = false;
-              var_ghost = false;
-              var_implicit = false;
-            }
-          in
-
-          empty_heap heap_var_decl in_var pred_utils_id
-        in
-
         let _ = Ident.fresh loc (pred_heap_name2 pred_name).ident_name in
 
         let (heap_var_decl2 : var_decl) =
@@ -1175,26 +1131,12 @@ let introduce_heaps_in_stmts ~loc ~fields_list ~preds_list ~au_preds_list body :
         in
 
         let loc = Stmt.to_loc body in
-        let assume_expr2 =
-          let in_var =
-            {
-              Type.var_name = Ident.fresh loc "in";
-              var_loc = loc;
-              var_type = Type.mk_prod loc pred_in_types;
-              var_const = false;
-              var_ghost = false;
-              var_implicit = false;
-            }
-          in
-
-          empty_heap heap_var_decl2 in_var pred_utils_id
-        in
 
         Rewriter.return
           ( { Stmt.var_decl = heap_var_decl; var_init = None; var_is_free = NotFree },
             { Stmt.var_decl = heap_var_decl2; var_init = None; var_is_free = NotFree },
-            Stmt.mk_assume_expr ~loc assume_expr1,
-            Stmt.mk_assume_expr ~loc assume_expr2 ))
+            assume_empty_heap ~loc heap_var_decl pred_utils_id,
+            assume_empty_heap ~loc heap_var_decl2 pred_utils_id ))
   in
 
   let* au_heap_var_defs =
@@ -1219,21 +1161,6 @@ let introduce_heaps_in_stmts ~loc ~fields_list ~preds_list ~au_preds_list body :
 
         let* au_utils_id = ProgUtils.get_au_utils_id loc call_name in
 
-        let assume_expr1 =
-          let in_var =
-            {
-              Type.var_name = Ident.fresh loc "tok";
-              var_loc = loc;
-              var_type = Type.atomic_token call_name |> Type.set_ghost true;
-              var_const = false;
-              var_ghost = true;
-              var_implicit = false;
-            }
-          in
-
-          empty_heap heap_var_decl in_var au_utils_id
-        in
-
         let _ = Ident.fresh loc (au_heap_name2 call_name).ident_name in
 
         let (heap_var_decl2 : var_decl) =
@@ -1247,26 +1174,11 @@ let introduce_heaps_in_stmts ~loc ~fields_list ~preds_list ~au_preds_list body :
           }
         in
 
-        let assume_expr2 =
-          let in_var =
-            {
-              Type.var_name = Ident.fresh loc "in";
-              var_loc = loc;
-              var_type = Type.atomic_token call_name;
-              var_const = false;
-              var_ghost = true;
-              var_implicit = false;
-            }
-          in
-
-          empty_heap heap_var_decl2 in_var au_utils_id
-        in
-
         Rewriter.return
           ( { Stmt.var_decl = heap_var_decl; var_init = None; var_is_free = NotFree },
             { Stmt.var_decl = heap_var_decl2; var_init = None; var_is_free = NotFree },
-            Stmt.mk_assume_expr ~loc assume_expr1,
-            Stmt.mk_assume_expr ~loc assume_expr2 ))
+            assume_empty_heap ~loc heap_var_decl au_utils_id,
+            assume_empty_heap ~loc heap_var_decl2 au_utils_id ))
   in
 
   let* init_assumes =
@@ -1960,16 +1872,16 @@ module ScalarResource = struct
     comp : qual_ident;
     frame : qual_ident;
     compare : qual_ident;
-    valid : qual_ident;
-    valid_inhale : qual_ident;
+    valid_chunk : qual_ident;
+    null_identity : expr option;
     error : string;
   }
 
   let decode (expr : expr) : t option Rewriter.t =
     let open Rewriter.Syntax in
     let loc = Expr.to_loc expr in
-    let make ?(cancellative = false) encoding heap_name scratch_name key chunk comp frame
-        compare valid valid_inhale error =
+    let make ?(cancellative = false) ?null_identity encoding heap_name scratch_name key
+        chunk comp frame compare ra error =
       let heap_expr name =
         let* symbol = Rewriter.find (QualIdent.from_ident name) in
         let+ var_decl = Rewriter.Symbol.reify_var_decl symbol in
@@ -1988,8 +1900,8 @@ module ScalarResource = struct
           comp;
           frame;
           compare;
-          valid;
-          valid_inhale;
+          valid_chunk = ProgUtils.get_ra_valid_fn_qual_ident ra;
+          null_identity;
           error;
         }
     in
@@ -1999,10 +1911,15 @@ module ScalarResource = struct
         let* comp = ProgUtils.get_field_utils_comp name in
         let* frame = ProgUtils.get_field_utils_frame name in
         let* compare = ProgUtils.get_field_utils_heapchunk_compare name in
-        let* valid = ProgUtils.get_field_utils_valid name in
-        let* valid_inhale = ProgUtils.get_field_utils_valid_inhale name in
         let* field = Rewriter.find_and_reify_field name in
         let ra = ProgUtils.field_get_ra_qual_iden field in
+        let* printers = Rewriter.current_printers in
+        let* null_identity =
+          if ProgUtils.is_field_def_real_heap ~printers field then
+            let+ id = ProgUtils.get_field_utils_id name in
+            Some id
+          else Rewriter.return None
+        in
         let* symbol = Rewriter.find ra in
         let origin, _, _ = symbol in
         let implements interface =
@@ -2040,8 +1957,9 @@ module ScalarResource = struct
                 }
           | _ -> if lattice then Lattice else Generic
         in
-        make ~cancellative encoding (field_heap_name name) (field_heap_name2 name) key
-          chunk comp frame compare valid valid_inhale "This own predicate may not hold"
+        make ~cancellative ?null_identity encoding (field_heap_name name)
+          (field_heap_name2 name) key chunk comp frame compare ra
+          "This own predicate may not hold"
     | App (((AUPred name | AUPredCommit name) as constr), key :: args, _) ->
         let* name = Rewriter.resolve name in
         let* rep = ProgUtils.get_au_utils_rep_type name in
@@ -2059,10 +1977,9 @@ module ScalarResource = struct
         let* comp = ProgUtils.get_au_utils_comp loc name in
         let* frame = ProgUtils.get_au_utils_frame name in
         let* compare = ProgUtils.get_au_utils_heapchunk_compare name in
-        let* valid = ProgUtils.get_au_utils_valid name in
-        let* valid_inhale = ProgUtils.get_au_utils_valid_inhale name in
+        let* ra = ProgUtils.au_get_ra_qual_iden name in
         make Generic (au_heap_name name) (au_heap_name2 name) key chunk comp frame compare
-          valid valid_inhale "This atomic update predicate may not hold"
+          ra "This atomic update predicate may not hold"
     | App (Var name, args, _) ->
         let* symbol = Rewriter.find name in
         begin match Rewriter.Symbol.orig_symbol symbol with
@@ -2083,8 +2000,6 @@ module ScalarResource = struct
             let* comp = ProgUtils.get_pred_utils_comp name in
             let* frame = ProgUtils.get_pred_utils_frame name in
             let* compare = ProgUtils.get_pred_utils_heapchunk_compare name in
-            let* valid = ProgUtils.get_pred_utils_valid name in
-            let* valid_inhale = ProgUtils.get_pred_utils_valid_inhale loc name in
             let* ra = ProgUtils.pred_get_ra_qual_iden name in
             let* encoding =
               match (c.call_decl.call_decl_kind, outs) with
@@ -2120,7 +2035,7 @@ module ScalarResource = struct
               | _ -> Rewriter.return Generic
             in
             make encoding (pred_heap_name name) (pred_heap_name2 name) key chunk comp
-              frame compare valid valid_inhale "This predicate may not hold"
+              frame compare ra "This predicate may not hold"
         | _ -> Rewriter.return None
         end
     | _ -> Rewriter.return None
@@ -2218,19 +2133,40 @@ module ScalarResource = struct
             ],
           construct ~loc c c.value total )
 
-  let assign_entry ~loc r guard chunk =
-    Stmt.mk_assign ~loc
-      [ Expr.to_qual_ident r.heap ]
-      (Expr.mk_ite ~loc guard (Expr.mk_mapupdate ~loc r.heap r.key chunk) r.heap)
-
-  let update ~loc r guard op =
-    let chunk =
-      Expr.mk_app ~loc
-        ~typ:(Type.map_codom (Expr.to_type r.heap))
-        (Var op)
-        [ Expr.mk_maplookup ~loc r.heap r.key; r.chunk ]
-    in
+  let update ~loc r guard chunk =
     Expr.mk_ite ~loc guard (Expr.mk_mapupdate ~loc r.heap r.key chunk) r.heap
+
+  let assign_entry ~loc r guard chunk =
+    Stmt.mk_assign ~loc [ Expr.to_qual_ident r.heap ] (update ~loc r guard chunk)
+
+  (* The heap is valid before each transfer. Only the changed entry needs a check. *)
+  let update_validity ~loc r guard chunk =
+    Expr.mk_impl ~loc guard (apply ~loc r.valid_chunk [ chunk ])
+
+  let assume_valid_inhale ?cmnt ?spec_source ~loc r update =
+    let chunk_check =
+      Option.map update ~f:(fun (guard, chunk) -> update_validity ~loc r guard chunk)
+    in
+    let null_check =
+      Option.map r.null_identity ~f:(fun id ->
+          let null = Expr.mk_null ~loc () in
+          let before = Expr.mk_maplookup ~loc r.heap null in
+          let after =
+            match update with
+            | None -> before
+            | Some (guard, chunk) ->
+                let writes_null =
+                  Expr.mk_and ~loc [ guard; Expr.mk_eq ~loc r.key null ]
+                in
+                Expr.mk_ite ~loc writes_null chunk before
+          in
+          Expr.mk_eq ~loc after id)
+    in
+    match Option.to_list chunk_check @ Option.to_list null_check with
+    | [] -> []
+    | check :: rest ->
+        Stmt.mk_assume_expr ~loc ?cmnt ?spec_source check
+        :: List.map rest ~f:(Stmt.mk_assume_expr ~loc ?spec_source)
 
   let errors r expr spec_error =
     spec_error
@@ -2238,30 +2174,31 @@ module ScalarResource = struct
 
   let translate_generic ?cmnt ?(spec_error = []) ?spec_source ~loc kind conds expr r =
     let guard = Expr.mk_and ~loc conds in
-    let op, validity =
-      match kind with Inhale -> (r.comp, r.valid_inhale) | Exhale -> (r.frame, r.valid)
-    in
+    let op = match kind with Inhale -> r.comp | Exhale -> r.frame in
+    let entry = Expr.mk_maplookup ~loc r.heap r.key in
+    let chunk = Expr.mk_app ~loc ~typ:(Expr.to_type entry) (Var op) [ entry; r.chunk ] in
     let comment =
       Option.value cmnt ~default:"" ^ "\n"
       ^ (match kind with Inhale -> "inhale: " | Exhale -> "exhale: ")
       ^ Expr.to_string expr
     in
-    let check = apply ~loc validity [ r.heap ] in
-    let check_stmt =
+    let checks =
       match kind with
-      | Inhale -> Stmt.mk_assume_expr ~loc ?spec_source check
+      | Inhale -> assume_valid_inhale ~loc ?spec_source r (Some (guard, chunk))
       | Exhale ->
-          Stmt.mk_assert_expr ~loc ?spec_source ~spec_error:(errors r expr spec_error)
-            check
+          [
+            Stmt.mk_assert_expr ~loc ?spec_source ~spec_error:(errors r expr spec_error)
+              (update_validity ~loc r guard chunk);
+          ]
     in
     Stmt.mk_block_stmt ~loc
-      [
-        Stmt.mk_havoc ~loc (Expr.to_qual_ident r.scratch);
-        Stmt.mk_assume_expr ~loc ~cmnt:comment
-          (Expr.mk_eq ~loc r.scratch (update ~loc r guard op));
-        Stmt.mk_assign ~loc [ Expr.to_qual_ident r.heap ] r.scratch;
-        check_stmt;
-      ]
+      ([
+         Stmt.mk_havoc ~loc (Expr.to_qual_ident r.scratch);
+         Stmt.mk_assume_expr ~loc ~cmnt:comment
+           (Expr.mk_eq ~loc r.scratch (update ~loc r guard chunk));
+       ]
+      @ checks
+      @ [ Stmt.mk_assign ~loc [ Expr.to_qual_ident r.heap ] r.scratch ])
 
   let translate ?cmnt ?(spec_error = []) ?spec_source ~loc kind conds expr r =
     match r.encoding with
@@ -2284,11 +2221,8 @@ module ScalarResource = struct
           | Inhale ->
               let check, chunk = composition ~loc r entry in
               Stmt.mk_assume_expr ~loc ?cmnt ?spec_source (Expr.mk_impl ~loc guard check)
-              :: updates chunk
-              @ [
-                  Stmt.mk_assume_expr ~loc ?spec_source
-                    (apply ~loc r.valid_inhale [ r.heap ]);
-                ]
+              :: (assume_valid_inhale ~loc ?spec_source r (Some (guard, chunk))
+                 @ updates chunk)
         in
         Stmt.mk_block_stmt ~loc statements
 
@@ -2315,18 +2249,13 @@ module ScalarResource = struct
     let loc = inhale.stmt_loc in
     let lookup = Expr.mk_maplookup ~loc r.heap r.key in
     let condition, composed = composition ~loc r lookup in
-    let intermediate =
-      Expr.mk_ite ~loc guard (Expr.mk_mapupdate ~loc r.heap r.key composed) r.heap
-    in
     let assumptions =
-      [
-        Stmt.mk_assume_expr ~loc ?spec_source:spec.spec_source
-          ~cmnt:"Fused inhale/exhale: composition check"
-          (Expr.mk_impl ~loc guard condition);
-        Stmt.mk_assume_expr ~loc ?spec_source:spec.spec_source
-          ~cmnt:"Fused inhale/exhale: inhale validity"
-          (apply ~loc r.valid_inhale [ intermediate ]);
-      ]
+      Stmt.mk_assume_expr ~loc ?spec_source:spec.spec_source
+        ~cmnt:"Fused inhale/exhale: composition check"
+        (Expr.mk_impl ~loc guard condition)
+      :: assume_valid_inhale ~loc ?spec_source:spec.spec_source
+           ~cmnt:"Fused inhale/exhale: inhale validity" r
+           (Some (guard, composed))
     in
     (* weak_frameCompInv discharges consumption after a valid composition. *)
     let updates =
@@ -2371,10 +2300,14 @@ module ScalarResource = struct
               ?spec_source:pre.spec_source ~cmnt:"Fused exhale/inhale: consumption check"
               check
           in
+          let loc = inhale.stmt_loc in
+          let validity =
+            assume_valid_inhale ~loc ?spec_source:post.spec_source
+              ~cmnt:"Fused exhale/inhale: inhale validity" s
+          in
           let update_stmts =
-            if Expr.alpha_equal r.chunk s.chunk then []
+            if Expr.alpha_equal r.chunk s.chunk then validity None
             else
-              let loc = inhale.stmt_loc in
               let rest = remainder ~loc r lookup in
               let condition, chunk =
                 match (r.encoding, s.encoding) with
@@ -2409,19 +2342,16 @@ module ScalarResource = struct
                 ]
               in
               match (r.encoding, s.encoding) with
-              | Persistent _, Persistent _ -> assumptions
-              | _ -> assumptions @ [ assign_entry ~loc r guard_in chunk ]
-          in
-          let assume_stmt =
-            Stmt.mk_assume_expr ~loc:inhale.stmt_loc ?spec_source:post.spec_source
-              ~cmnt:"Fused exhale/inhale: inhale validity"
-              (apply ~loc:inhale.stmt_loc s.valid_inhale [ s.heap ])
+              | Persistent _, Persistent _ -> assumptions @ validity None
+              | _ ->
+                  assumptions
+                  @ validity (Some (guard_in, chunk))
+                  @ [ assign_entry ~loc r guard_in chunk ]
           in
           Rewriter.return
             (Some
                (fun between ->
-                 Stmt.mk_block_stmt ~loc
-                   ((check_stmt :: between) @ update_stmts @ [ assume_stmt ])))
+                 Stmt.mk_block_stmt ~loc ((check_stmt :: between) @ update_stmts)))
     | _ -> Rewriter.return None
 end
 

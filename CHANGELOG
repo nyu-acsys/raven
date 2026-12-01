@@ -12,6 +12,7 @@ All notable changes to this project will be documented in this file.
 
 - Calls infer an implicit ghost argument from the one held predicate instance that fits it.
 - Calls may leave out a procedure's or lemma's trailing implicit returns, which its postcondition binds.
+- Scalar resource transfers check validity at the updated heap entry, and heap initialization uses SMT constant arrays.
 
 ### Fixed
 
