@@ -43,6 +43,11 @@
  (modules alpha_renaming)
  (libraries raven base))
 
+(test
+ (name editor_annotations)
+ (modules editor_annotations)
+ (libraries raven base))
+
 (executable
  (name print_roundtrip)
  (modules print_roundtrip)

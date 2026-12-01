@@ -4,6 +4,7 @@ open Base
 open Ast
 open TypingMonad
 module OverloadResolution = OverloadResolution
+module EditorAnnotations = EditorAnnotations
 
 let check_module ?(tbl = SymbolTbl.create ()) ?ext_hooks ?cli_config ?diagnostics
     (m : Module.t) =
