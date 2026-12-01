@@ -89,21 +89,35 @@ module SmtSession = struct
 
   let best_effort f = ignore (Result.try_with f)
 
+  (** Whether [error] of [waitpid] says the process is reaped already: on Windows, its
+      handle is then gone. *)
+  let reaped_already = function
+    | Unix.Unix_error (Unix.ECHILD, _, _) -> true
+    | Unix.Unix_error (Unix.EBADF, _, _) -> Stdlib.Sys.win32
+    | _ -> false
+
   let rec wait_for_exit pid deadline =
     match Result.try_with (fun () -> Unix.waitpid [ Unix.WNOHANG ] pid) with
     | Ok (waited, _) when waited <> 0 -> true
-    | Error (Unix.Unix_error (Unix.ECHILD, _, _)) -> true
+    | Error error when reaped_already error -> true
     | _ ->
         if Float.(Unix.gettimeofday () >= deadline) then false
         else begin
-          best_effort (fun () -> ignore (Unix.select [] [] [] 0.01));
+          best_effort (fun () -> Unix.sleepf 0.01);
           wait_for_exit pid deadline
         end
+
+  (* A killed process ends, so its exit is awaited rather than a deadline. *)
+  let rec wait_for_killed pid =
+    match Result.try_with (fun () -> Unix.waitpid [] pid) with
+    | Ok _ -> true
+    | Error (Unix.Unix_error (Unix.EINTR, _, _)) -> wait_for_killed pid
+    | Error error -> reaped_already error
 
   let reap_solver pid =
     if not (wait_for_exit pid (Unix.gettimeofday () +. 0.2)) then begin
       best_effort (fun () -> Unix.kill pid Stdlib.Sys.sigkill);
-      if not (wait_for_exit pid (Unix.gettimeofday () +. 1.)) then
+      if not (wait_for_killed pid) then
         Logs.warn (fun m -> m "Could not reap the Z3 process during session cleanup")
     end
 

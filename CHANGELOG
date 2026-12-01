@@ -21,6 +21,7 @@ All notable changes to this project will be documented in this file.
 - A module aliasing a functor parameter shares the functor's instances of the types its interface instantiates.
 - Editor annotations of inherited contracts no longer crash on clauses whose parts lie outside their text.
 - Module arguments match guarded grants whose cases name constructors of types instantiated from the interface's.
+- Session cleanup waits for a killed Z3 process instead of warning when it is slow to exit, as on Windows.
 
 ## [1.7.0] - 2026-11-26
 
