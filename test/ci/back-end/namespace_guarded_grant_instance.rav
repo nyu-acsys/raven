@@ -1,0 +1,27 @@
+// A guarded grant whose case names a constructor of a type built from the interface's
+// abstract type matches the implementation's case over the instance's type.
+interface I {
+  type T
+  rep type E
+  pred p(e: E, l: List[T])
+
+  proc c(e: E, l: List[T])
+    ensures match l { case nil => true case ::(_, r) => p(e, r) }
+}
+
+module M[X: I] {
+  proc use(e: X.E, l: List[X.T]) {
+    X.c(e, l);
+  }
+}
+
+module A : I {
+  type T = Int
+  rep type E = Ref
+  inline pred p(e: E, l: List[T]) { true }
+
+  proc c(e: E, l: List[T]) {
+  }
+}
+
+module Inst : M = M[A]

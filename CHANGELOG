@@ -20,6 +20,7 @@ All notable changes to this project will be documented in this file.
 - Auto lemmas may use overloaded library functions, such as `List.len`, in their contracts.
 - A module aliasing a functor parameter shares the functor's instances of the types its interface instantiates.
 - Editor annotations of inherited contracts no longer crash on clauses whose parts lie outside their text.
+- Module arguments match guarded grants whose cases name constructors of types instantiated from the interface's.
 
 ## [1.7.0] - 2026-11-26
 
