@@ -1089,7 +1089,8 @@ let rec rewrite_add_pred_implicit_args (expr : Expr.t) : Expr.t Rewriter.t =
 let rec rewrite_frac_field_types (symbol : Module.symbol) : Module.symbol Rewriter.t =
   let open Rewriter.Syntax in
   match symbol with
-  | ModDef _ | ModInst _ | TypeDef _ | ConstrDef _ | DestrDef _ | VarDef _ | CallDef _ ->
+  | ModDef _ | ModInst _ | TypeDef _ | ConstrDef _ | DestrDef _ | VarDef _ | MaskDef _
+  | CallDef _ ->
       Rewriter.return symbol
   (* A manifest field shares the target's resource algebra: it takes the
      target's type as already rewritten rather than being wrapped in a Frac of

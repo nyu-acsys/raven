@@ -104,7 +104,7 @@ let inline_modifier ~loc (kind : Callable.call_kind) (is_inline : bool) : bool =
 %token <bool> MODULE
 %token <string> STRINGVAL
 %token TYPE IMPORT INCLUDE
-%token RETURNS REQUIRES ENSURES INVARIANT OPENS WITHIN DEPENDS
+%token RETURNS REQUIRES ENSURES INVARIANT OPENS WITHIN DEPENDS MASK
 %token EOF
 
 %nonassoc IFF
@@ -237,6 +237,7 @@ member_def_maybe_free:
 
 member_def:
 | def = field_def { Module.FieldDef def }
+| def = mask_def { Module.MaskDef def }
 | def = module_def { def }
 | def = type_def { Module.TypeDef def }
 | def = var_def { Module.VarDef def }
@@ -261,6 +262,15 @@ field_def:
     Surface.Module.field_alias ~loc:(Loc.make $symbolstartpos $endpos) ~ghost:g
       ~type_loc:(Loc.make $startpos(target) $endpos(target)) x (Expr.to_qual_ident target)
   }
+
+(* A mask member: a budget component each implementation defines, by a mask or, if
+   omitted, by default. *)
+mask_def:
+| MASK; id = plain_ident; LPAREN; params = separated_list(COMMA, bound_var); RPAREN;
+  body = option(delimited(LBRACE, separated_list(COMMA, opens_entry), RBRACE)) {
+  { Module.mask_name = id; mask_formals = params; mask_body = body;
+    mask_loc = Loc.make $symbolstartpos $endpos }
+}
 
 type_def:
 | def = type_decl; t = option(preceded(EQ, type_def_expr)) {
@@ -901,6 +911,7 @@ mod_ident:
 | UNDERSCORE { Ident.make (Loc.make $symbolstartpos $endpos) "_" 0 }
 | WITHIN { Ident.make (Loc.make $symbolstartpos $endpos) "within" 0 }
 | DEPENDS { Ident.make (Loc.make $symbolstartpos $endpos) "depends" 0 }
+| MASK { Ident.make (Loc.make $symbolstartpos $endpos) "mask" 0 }
 
 %public decl_name:
 | x = plain_ident { x }

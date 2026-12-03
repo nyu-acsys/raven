@@ -643,6 +643,24 @@ let check_implements_symbol ?(manifest_subst = Map.empty (module QualIdent))
         | _ -> Rewriter.return ())
   | VarDef var_def, VarDef orig_var_def ->
       check_implements_var var_def orig_var_def interface_ident symbol loc ident
+  (* A mask member keeps its interface's parameters, and its interface's definition if it
+     has one; otherwise its definition, or the default, is the implementation's. *)
+  | MaskDef { mask_body = Some _; _ }, MaskDef { mask_body = Some _; _ }
+    when not (Symbol.is_free symbol) ->
+      mask_redefined_error loc ident interface_ident
+  | MaskDef { mask_body = None; _ }, MaskDef { mask_body = Some _; _ } ->
+      mask_redeclared_abstract_error loc ident interface_ident
+  | MaskDef mask_def, MaskDef orig_mask_def -> (
+      match List.zip mask_def.mask_formals orig_mask_def.mask_formals with
+      | Unequal_lengths ->
+          parameter_count_mismatch_error loc (Symbol.kind symbol) ident ident
+            interface_ident
+      | Ok pairs ->
+          Rewriter.List.iter pairs ~f:(fun (formal, orig_formal) ->
+              let+ equal = same_type formal.Type.var_type orig_formal.Type.var_type in
+              if not equal then
+                formal_parameter_mismatch_error loc formal.var_name (Symbol.kind symbol)
+                  ident orig_formal.var_name ident interface_ident))
   | CallDef call_def, CallDef orig_call_def ->
       check_implements_callable call_def orig_call_def interface_ident symbol orig_symbol
         loc ident ~manifest_subst
@@ -727,6 +745,13 @@ let rec mentioned_names ?(bodies = true) (symbol : Module.symbol) : Set.M(QualId
           ~f:(fun acc var_decl -> Type.scope_symbols ~acc var_decl.var_type)
       in
       Option.fold call_decl.call_decl_alias ~init:acc ~f:Set.add
+  | MaskDef { mask_formals; mask_body; _ } ->
+      let acc =
+        List.fold mask_formals ~init:empty ~f:(fun acc var_decl ->
+            Type.scope_symbols ~acc var_decl.var_type)
+      in
+      List.fold (Option.value mask_body ~default:[]) ~init:acc ~f:(fun acc (head, _) ->
+          Set.add acc (Callable.mask_head_name head))
   | ModInst inst -> inst_names empty inst
   | ModDef md ->
       let own =

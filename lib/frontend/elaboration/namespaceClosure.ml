@@ -400,6 +400,14 @@ let freeze ?(refresh = false) ?(requirements = Map.empty (module QualIdent)) dra
                 callables,
                 (instance.mod_inst_name, NamespaceContract.reference contract) :: modules
               )
+          | Module.SymbolDef (MaskDef mask) ->
+              let name = QualIdent.append owner mask.mask_name in
+              let namespaces =
+                match Map.find draft.NamespaceInference.namespaces name with
+                | None -> namespaces
+                | Some declaration -> declaration :: namespaces
+              in
+              Rewriter.return (namespaces, callables, modules)
           | SymbolDef (TypeDef _ | FieldDef _ | VarDef _ | ConstrDef _ | DestrDef _)
           | Import _ ->
               Rewriter.return (namespaces, callables, modules))

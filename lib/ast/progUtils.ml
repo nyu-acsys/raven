@@ -1249,8 +1249,9 @@ let non_rep_abstract_member ~(rep_ident : ident option) (symbol : AstDef.Module.
               _;
             } ->
             true
+        (* An implementation may leave a mask member to its default. *)
         | ModDef _ | ModInst _ | TypeDef _ | ConstrDef _ | DestrDef _ | FieldDef _
-        | VarDef _ | CallDef _ ->
+        | MaskDef _ | VarDef _ | CallDef _ ->
             false
       in
       Base.Option.some_if required

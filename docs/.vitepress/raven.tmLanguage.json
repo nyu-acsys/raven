@@ -39,14 +39,24 @@
 	"repository": {
 		"keywords": {
 			"patterns": [{
+				"comment": "Statements that introduce assumptions Raven does not check, which may be unsound.",
+				"name": "invalid.illegal",
+				"match": "\\b(assume|inhale)\\b"
+			},
+			{
 				"name": "keyword.control.raven",
-				"match": "\\b(if|while|else|return|havoc|assert|assume|inhale|exhale|fold|unfold|case|data|exists|forall|new|with|spawn|match)\\b"
+				"match": "\\b(if|while|else|return|havoc|assert|exhale|fold|unfold|case|data|exists|forall|new|with|spawn|match)\\b"
 			}]
 		},
 		"symbols": {
 			"patterns": [{
 				"name": "storage.type.raven",
 				"match": "\\b(axiom|module|interface|type|lemma|func|proc|pred|inv|field|var|val|import|include)\\b"
+			},
+			{
+				"comment": "A contextual keyword declaring a mask member, which remains usable as a name.",
+				"name": "storage.type.raven",
+				"match": "\\bmask\\b(?=\\s+[A-Za-z_])"
 			}]
 		},
 		"modifiers": {

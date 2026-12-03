@@ -588,6 +588,8 @@ let declare_and_check_dep (tbl : SymbolTbl.t) (g : Dependencies.Graph.t)
          datatype so it's discovered even when nothing else names the type. Nothing
          further to do for the constructor/destructor symbol itself here. *)
     | ConstrDef _ | DestrDef _ -> Rewriter.return ()
+    (* A mask member has no logical meaning; masks are checked before lowering. *)
+    | MaskDef _ -> Rewriter.return ()
     | _ ->
         Error.unsupported_error Loc.dummy
           ("Unsupported symbol: " ^ Symbol.to_string symbol)

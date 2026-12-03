@@ -200,6 +200,9 @@ let advance st (tok : Parser.token) =
        by the *match's* brace rather than the body's, turning each arm-ending newline
        into a semicolon and leaving a trailing one before the closing brace. *)
     | FUNC _ -> [Group]
+    (* A mask member's definition is a list of entries. As a contextual keyword, `mask` declares
+       one only among a module's members. *)
+    | MASK when (match st.scopes with Module_list :: _ -> true | _ -> false) -> [Group]
     | DATA -> Group :: st.next_brace_kinds
     (* A `match` that starts a statement is a `match` statement, whose arms are blocks. *)
     | MATCH ->
@@ -266,7 +269,7 @@ let advance st (tok : Parser.token) =
   in
   let last_token_can_end_stmt =
     match tok with
-    | IDENT _ | UNDERSCORE | WITHIN | DEPENDS | MODIDENT _ | CONSTVAL _ | CONSTTYPE _ | ATOMICTOKEN
+    | IDENT _ | UNDERSCORE | WITHIN | DEPENDS | MASK | MODIDENT _ | CONSTVAL _ | CONSTTYPE _ | ATOMICTOKEN
     | STRINGVAL _ | HASH _
     | RPAREN | RBRACKET | RBRACEPIPE | RBRACKETPIPE | ENUM_CLOSE _ | RENUMBRACE
     (* Unlike every other keyword here, `return` can legally end a statement

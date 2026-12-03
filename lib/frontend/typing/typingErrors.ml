@@ -402,7 +402,7 @@ let depends_on_definition_error loc =
 let opens_not_resource_error loc ~keyword kind qual_ident =
   Error.type_error loc
     (Printf.sprintf
-       !"Expected a predicate or invariant in this %s clause, but found %s \
+       !"Expected a predicate, invariant or mask member in this %s clause, but found %s \
          %{QualIdent#user}"
        keyword kind qual_ident)
 
@@ -704,6 +704,19 @@ let type_redeclared_abstract_error loc ident interface_ident =
     (Printf.sprintf
        !"Type %{Ident#user} cannot be redeclared as abstract. It was already defined in \
          interface %{QualIdent#user}"
+       ident interface_ident)
+
+let mask_redeclared_abstract_error loc ident interface_ident =
+  Error.type_error loc
+    (Printf.sprintf
+       !"Mask member %{Ident#user} cannot be redeclared without a definition. It was \
+         already defined in interface %{QualIdent#user}"
+       ident interface_ident)
+
+let mask_redefined_error loc ident interface_ident =
+  Error.type_error loc
+    (Printf.sprintf
+       !"Mask member %{Ident#user} was already defined in interface %{QualIdent#user}"
        ident interface_ident)
 
 let type_redefined_error loc ident interface_ident =

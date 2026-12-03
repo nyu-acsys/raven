@@ -105,6 +105,7 @@ const SIDEBAR_LABELS: Record<string, string> = {
   'sec:module-checked-views': 'Checked module views',
   'sec:module-namespace-contracts': 'Invariant masks across modules',
   'sec:invariant-regions': 'Invariant regions',
+  'sec:mask-members': 'Masks defined by implementations',
   'sec:overload-resolution': 'Choosing a definition',
   'sec:overload-imports': 'Imports and shadowing',
   'sec:overload-symbols': 'Symbolic infix functions',

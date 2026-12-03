@@ -4115,6 +4115,18 @@ module Module = struct
     field_loc : Loc.t;
   }
 
+  type mask_def = {
+    mask_name : ident;
+    mask_formals : Type.var_decl list;
+    mask_body : Callable.mask_entry list option;
+        (** The mask a module defines the member as; [None] in an interface, or where a
+            module leaves it to the default collected from the callables that name it. *)
+    mask_loc : Loc.t;
+  }
+  (** A mask member, [mask M(x: T)]: a named budget component that each implementation
+      defines. It has no resource meaning and occurs only in [opens] and [depends]
+      clauses. *)
+
   type module_parameters =
     | Structure
     | NamedParameters of module_inst list
@@ -4217,6 +4229,7 @@ module Module = struct
     | ConstrDef of constr_def
     | DestrDef of destr_def
     | FieldDef of field_def
+    | MaskDef of mask_def
     | VarDef of Stmt.var_def
     | CallDef of Callable.t
 
@@ -4407,6 +4420,20 @@ module Module = struct
                 (fun ppf -> Option.iter ~f:(fprintf ppf " where %a" QualIdent.pr))
                 field_def.field_constraint
           end
+      | MaskDef mdef ->
+          let pr_entry ppf (head, args) =
+            let qi = Callable.mask_head_name head in
+            match args with
+            | [] -> QualIdent.pr ppf qi
+            | _ -> fprintf ppf "%a(%a)" QualIdent.pr qi (Print.pr_list_comma Expr.pr) args
+          in
+          fprintf ppf "@[mask %a(@[<0>%a@])%a@]" Ident.pr mdef.mask_name
+            Expr.pr_var_decl_list mdef.mask_formals
+            (fun ppf -> function
+              | None -> ()
+              | Some entries ->
+                  fprintf ppf " {@[<0>%a@]}" (Print.pr_list_comma pr_entry) entries)
+            mdef.mask_body
       | VarDef vdef -> Stmt.pr_var_def ppf vdef
       | CallDef cdef -> Callable.pr ppf cdef
     in
@@ -4584,6 +4611,7 @@ module Symbol = struct
     | ConstrDef cdef -> cdef.constr_loc
     | DestrDef cdef -> cdef.destr_loc
     | FieldDef field_def -> field_def.field_loc
+    | MaskDef mask_def -> mask_def.mask_loc
     | VarDef var_def -> var_def.var_decl.var_loc
     | CallDef call_def -> Callable.to_loc call_def
 
@@ -4595,6 +4623,7 @@ module Symbol = struct
     | DestrDef cdef -> cdef.destr_name
     | VarDef var_def -> var_def.var_decl.var_name
     | FieldDef field_def -> field_def.field_name
+    | MaskDef mask_def -> mask_def.mask_name
     | CallDef call_def -> Callable.to_ident call_def
 
   let source_name = function
@@ -4611,6 +4640,7 @@ module Symbol = struct
     | ConstrDef _ -> "constructor"
     | DestrDef _ -> "destructor"
     | FieldDef _ -> "field"
+    | MaskDef _ -> "mask"
     | CallDef call_def -> (
         match call_def.call_decl.call_decl_kind with
         | Lemma -> (
@@ -4630,6 +4660,7 @@ module Symbol = struct
     | DestrDef cdef -> false
     | VarDef var_def -> is_free var_def.var_is_free
     | FieldDef field_def -> false
+    | MaskDef _ -> false
     | CallDef call_def -> is_free call_def.call_decl.call_decl_status
 
   (** Which *kind* of free a symbol is, where the representation records it. [TypeDef] and
@@ -4644,7 +4675,7 @@ module Symbol = struct
     | VarDef var_def -> var_def.var_is_free
     | ModInst mod_inst -> if mod_inst.mod_inst_is_free then MachineFree else NotFree
     | TypeDef type_def -> if type_def.type_def_is_free then MachineFree else NotFree
-    | ConstrDef _ | DestrDef _ | FieldDef _ -> NotFree
+    | ConstrDef _ | DestrDef _ | FieldDef _ | MaskDef _ -> NotFree
 
   let set_free = Module.set_symbol_free
 

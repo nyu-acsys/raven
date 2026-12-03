@@ -1913,6 +1913,18 @@ let rewrite_au_cmnds (stmt : Stmt.t) : (Stmt.t, atomicity_check) Rewriter.t_ext 
               let+ n_identity = identity_arity qi ~default:(List.length args) in
               (head, args, n_identity))
         in
+        (* How the error names a requirement: a mask member, or an invariant. *)
+        let* required_kinds =
+          Rewriter.List.map required_at_call_site ~f:(fun (head, _) ->
+              let qi = Callable.mask_head_name head in
+              let+ found = Rewriter.resolve_and_find_opt ~read_only:true qi in
+              match
+                Option.map found ~f:(fun (_, symbol) ->
+                    Rewriter.Symbol.orig_symbol symbol)
+              with
+              | Some (Module.MaskDef _) -> (qi, "mask")
+              | _ -> (qi, "invariant"))
+        in
         let availability_asserts =
           List.filter_map required_with_arity
             ~f:(fun (required_head, target_args, n_identity) ->
@@ -1947,9 +1959,12 @@ let rewrite_au_cmnds (stmt : Stmt.t) : (Stmt.t, atomicity_check) Rewriter.t_ext 
                   ( Error.Verification Error.Mask,
                     loc,
                     Printf.sprintf
-                      !"Cannot call %{Ident}. The invariant %{Ident} required by \
-                        %{Ident} is not available in the current mask"
-                      call_id (qi |> QualIdent.unqualify) call_id )
+                      !"Cannot call %{Ident}. The %s %{Ident} required by %{Ident} is \
+                        not available in the current mask"
+                      call_id
+                      (Option.value ~default:"invariant"
+                         (List.Assoc.find required_kinds qi ~equal:QualIdent.equal))
+                      (qi |> QualIdent.unqualify) call_id )
                 in
                 Some
                   (Stmt.mk_assert_expr ~loc

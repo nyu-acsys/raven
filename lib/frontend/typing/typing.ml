@@ -30,6 +30,7 @@ let check_symbol (symbol : Module.symbol) : Module.symbol Rewriter.t =
       | Module.TypeDef type_def -> ModuleTyping.check_type_def type_def
       | Module.VarDef var_def -> ModuleTyping.check_var var_def
       | Module.FieldDef field_def -> ModuleTyping.check_field field_def
+      | Module.MaskDef mask_def -> ModuleTyping.check_mask mask_def
       | Module.ConstrDef _ | Module.DestrDef _ ->
           Rewriter.return
             symbol (* These should not occur directly in a module definition *)

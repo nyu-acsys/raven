@@ -25,12 +25,18 @@ type callable_seed = {
   guarded : (Expr.t list * Callable.mask_entry) list;
       (** Grants that hold only in the cases they are paired with. *)
   opens : Callable.mask option;
+  openings : Callable.mask;  (** The invariants the body unfolds. *)
+  calls : (QualIdent.t * QualIdent.subst * Expr.t list) list;
+      (** The callables the body calls, by their original names, with the substitution of
+          the instance named and the arguments. *)
 }
 
 type collection = {
   namespaces : NamespaceContract.namespace_decl Map.M(QualIdent).t;
   seeds : callable_seed Map.M(QualIdent).t;
   body_references : Set.M(QualIdent).t;
+  defaulted : Set.M(QualIdent).t;
+      (** The mask members an implementation leaves to their default. *)
 }
 
 let formal_names formals =
@@ -224,6 +230,44 @@ let allocate symbol =
         in
         Rewriter.set_user_state
           { state with namespaces = Map.set state.namespaces ~key:name ~data:namespace }
+    | Module.MaskDef mask ->
+        (* A mask member's definition is its mask. An implementation may leave it to its
+           default; an interface's stays symbolic. *)
+        let* owner = Rewriter.current_scope_id in
+        let name = QualIdent.append owner mask.mask_name in
+        let* owner_symbol = Rewriter.find_absolute owner in
+        let in_interface =
+          match owner_symbol with
+          | Some (Module.ModDef { mod_decl; _ }) -> mod_decl.mod_decl_is_interface
+          | _ -> false
+        in
+        let* definition =
+          match mask.mask_body with
+          | None -> Rewriter.return NamespaceContract.Abstract
+          | Some body ->
+              let+ mask = Masks.resolve_mask body in
+              NamespaceContract.Defined mask
+        in
+        let* state = Rewriter.current_user_state in
+        let namespace : NamespaceContract.namespace_decl =
+          {
+            name;
+            formals = mask.mask_formals;
+            definition;
+            ancestry = NamespaceContract.Root;
+            alias = None;
+          }
+        in
+        let defaulted =
+          if in_interface || Option.is_some mask.mask_body then state.defaulted
+          else Set.add state.defaulted name
+        in
+        Rewriter.set_user_state
+          {
+            state with
+            namespaces = Map.set state.namespaces ~key:name ~data:namespace;
+            defaulted;
+          }
     | _ -> Rewriter.return ()
   in
   Rewriter.return symbol
@@ -247,6 +291,53 @@ let rec collect_body_references (stmt : Stmt.t) =
       stmt
   | None -> Rewriter.Stmt.descend ~f:collect_body_references stmt
 
+(* The invariants [stmt] unfolds and the callables it calls, with their arguments. *)
+let body_uses ~stmt_ext_contents (stmt : Stmt.t) =
+  let rec uses (stmt : Stmt.t) (openings, calls) =
+    match stmt.stmt_desc with
+    | Block block -> List.fold block.block_body ~init:(openings, calls) ~f:(Fn.flip uses)
+    | Cond cond -> uses cond.cond_else (uses cond.cond_then (openings, calls))
+    | Loop loop -> uses loop.loop_postbody (uses loop.loop_prebody (openings, calls))
+    | StmtExt ext ->
+        let _, nested = stmt_ext_contents ext in
+        List.fold nested ~init:(openings, calls) ~f:(Fn.flip uses)
+    | Basic (Use { use_kind = Unfold; use_name; use_args; _ }) ->
+        ((use_name, use_args) :: openings, calls)
+    | Basic (Call { call_name; call_args; _ }) ->
+        (openings, (call_name, call_args) :: calls)
+    | Basic _ -> (openings, calls)
+  in
+  uses stmt ([], [])
+
+(* What the body of [call] opens and calls, resolved in its scope. *)
+let resolved_uses (call : Callable.t) =
+  let open Rewriter.Syntax in
+  match call.call_def with
+  | ProcDef { proc_body = Some body } ->
+      let* ext_hooks = Rewriter.current_ext_hooks in
+      let openings, calls =
+        body_uses ~stmt_ext_contents:ext_hooks.stmt_ext_contents body
+      in
+      let* openings =
+        Rewriter.List.map openings ~f:(fun (name, args) ->
+            let+ resolved = Rewriter.resolve_and_find_opt ~read_only:true name in
+            match resolved with
+            | Some (name, symbol) -> (
+                match Rewriter.Symbol.orig_symbol symbol with
+                | Module.CallDef { call_decl = { call_decl_kind = Invariant; _ }; _ } ->
+                    Some (Callable.invariant_mask_entry name args)
+                | _ -> None)
+            | None -> None)
+      in
+      let+ calls =
+        Rewriter.List.map calls ~f:(fun (name, args) ->
+            let+ resolved = Rewriter.resolve_and_find_opt ~read_only:true name in
+            Option.map resolved ~f:(fun (_, symbol) ->
+                (Rewriter.Symbol.orig_qid symbol, Rewriter.Symbol.subst symbol, args)))
+      in
+      (List.filter_opt openings, List.filter_opt calls)
+  | ProcDef { proc_body = None } | FuncDef _ -> Rewriter.return ([], [])
+
 let collect symbol =
   let open Rewriter.Syntax in
   let* () =
@@ -267,6 +358,7 @@ let collect symbol =
               ()
           | ProcDef { proc_body = None } | FuncDef _ -> Rewriter.return ()
         in
+        let* openings, calls = resolved_uses call in
         let* definition, inferred, granted, opens =
           match decl.call_decl_kind with
           | Pred | Invariant ->
@@ -367,6 +459,8 @@ let collect symbol =
             granted = fst granted;
             guarded = snd granted;
             opens;
+            openings;
+            calls;
           }
         in
         Rewriter.set_user_state
@@ -447,20 +541,33 @@ let complete_namespaces (state : collection) callables =
         let* declaration, owners, siblings =
           Rewriter.in_scope_of name
             (let* _, symbol = Rewriter.resolve_and_find name in
-             let* decl = Rewriter.Symbol.reify_callable_decl symbol in
              let original = Rewriter.Symbol.orig_qid symbol in
              let requalify = QualIdent.requalify (Rewriter.Symbol.subst symbol) in
              let* declaration =
                match Map.find state.namespaces original with
                | None ->
-                   Rewriter.return
-                     {
-                       NamespaceContract.name;
-                       formals = decl.call_decl_formals;
-                       definition = Abstract;
-                       ancestry = ancestry decl;
-                       alias = decl.call_decl_alias;
-                     }
+                   let+ reified = Rewriter.Symbol.reify symbol in
+                   begin match reified with
+                   | Module.MaskDef mask ->
+                       {
+                         NamespaceContract.name;
+                         formals = mask.mask_formals;
+                         definition = Abstract;
+                         ancestry = Root;
+                         alias = None;
+                       }
+                   | Module.CallDef { call_decl = decl; _ } ->
+                       {
+                         NamespaceContract.name;
+                         formals = decl.call_decl_formals;
+                         definition = Abstract;
+                         ancestry = ancestry decl;
+                         alias = decl.call_decl_alias;
+                       }
+                   | _ ->
+                       Util.Error.internal_error (QualIdent.to_loc name)
+                         "Expected a resource or mask member in a namespace"
+                   end
                | Some template ->
                    let* declaration =
                      NamespaceContract.map_state_namespace_decl
@@ -758,6 +865,119 @@ let grant_profile context (seed : callable_seed)
       in
       Rewriter.return { summary with grants; exact_grants; guarded_grants }
 
+(* The mask a call needs: the callee's budget, as a procedure without [opens] keeps only
+   the invariants its precondition names, in the names of the instance called and in terms
+   of the call's arguments. *)
+let call_needs (state : collection) callables (original, subst, args) =
+  let open Rewriter.Syntax in
+  let budget =
+    match Map.find state.seeds original with
+    | Some seed ->
+        let required =
+          match seed.opens with
+          | Some _ -> seed.required
+          | None ->
+              List.filter seed.required ~f:(fun (head, _) ->
+                  Callable.is_invariant_head head)
+        in
+        Some (required, seed.formals)
+    | None ->
+        Option.map (Map.find callables original) ~f:(fun summary ->
+            (summary.NamespaceContract.requires, summary.formals))
+  in
+  match budget with
+  | None -> Rewriter.return []
+  | Some (required, formals) ->
+      let requalify = QualIdent.requalify subst in
+      let+ required =
+        Rewriter.List.map required ~f:(fun (head, entry_args) ->
+            let+ entry_args =
+              Rewriter.List.map entry_args
+                ~f:(Rewriter.Expr.rewrite_qual_idents ~f:requalify)
+            in
+            (Callable.map_mask_head head ~f:requalify, entry_args))
+      in
+      NamespaceEquations.instantiate formals args required
+
+(** The default of the mask member [name], with parameters [member_formals]: what the
+    bodies of the callables whose budgets name it unfold and call, expressed in its
+    parameters. An argument that is no parameter of the callable truncates the entry; a
+    member applied to other than distinct parameters keeps only the arguments it can
+    rename. An occurrence of the member at its own parameters adds nothing, and one at
+    other arguments makes the default independent of them. *)
+let mask_default (state : collection) callables ~name ~member_formals =
+  let open Rewriter.Syntax in
+  let member_vars =
+    List.map member_formals ~f:(fun formal -> QualIdent.from_ident formal.Type.var_name)
+  in
+  let+ contributions =
+    Rewriter.List.map (Map.data state.seeds) ~f:(fun seed ->
+        let applications =
+          List.filter_map (Option.value seed.opens ~default:[]) ~f:(fun (head, args) ->
+              match head with
+              | Callable.MaskHead.Dependencies member when QualIdent.equal member name ->
+                  Some args
+              | _ -> None)
+        in
+        if List.is_empty applications then Rewriter.return []
+        else
+          let+ calls = Rewriter.List.map seed.calls ~f:(call_needs state callables) in
+          let needs =
+            List.map
+              (seed.openings @ List.concat calls)
+              ~f:(fun (head, args) ->
+                ( head,
+                  Masks.truncate_to_formal_expressible (formal_names seed.formals) args ))
+          in
+          List.concat_map applications ~f:(fun args ->
+              (* The callable's variables the application passes once, by the member's
+                 parameter they stand for. *)
+              let pairs =
+                List.zip_exn
+                  (List.take args (List.length member_formals))
+                  (List.take member_formals (List.length args))
+                |> List.filter_map ~f:(fun (arg, member) ->
+                    match arg with
+                    | Expr.App (Var variable, [], _) when QualIdent.is_local variable ->
+                        Some (variable, Expr.from_var_decl member)
+                    | _ -> None)
+              in
+              let renaming =
+                List.filter pairs ~f:(fun (variable, _) ->
+                    List.count pairs ~f:(fun (other, _) -> QualIdent.equal other variable)
+                    = 1)
+                |> Map.of_alist_exn (module QualIdent)
+              in
+              let expressible =
+                Map.keys renaming
+                |> List.map ~f:QualIdent.unqualify
+                |> Set.of_list (module Ident)
+              in
+              List.map needs ~f:(fun (head, args) ->
+                  let args = Masks.truncate_to_formal_expressible expressible args in
+                  (head, List.map args ~f:(fun arg -> Expr.alpha_renaming arg renaming)))))
+  in
+  let needs = List.concat contributions in
+  let own, others =
+    List.partition_tf needs ~f:(fun (head, _) ->
+        match head with
+        | Callable.MaskHead.Dependencies member -> QualIdent.equal member name
+        | Invariant _ -> false)
+  in
+  let at_own_parameters args =
+    match
+      List.for_all2 args member_vars ~f:(fun arg member ->
+          match arg with
+          | Expr.App (Var variable, [], _) -> QualIdent.equal variable member
+          | _ -> false)
+    with
+    | Ok equal -> equal
+    | Unequal_lengths -> false
+  in
+  if List.for_all own ~f:(fun (_, args) -> at_own_parameters args) then
+    Callable.mask_canon others
+  else Callable.mask_canon (List.map others ~f:(fun (head, _) -> (head, [])))
+
 let infer ?(namespaces = []) ?(callables = []) program =
   let open Rewriter.Syntax in
   let init : collection =
@@ -769,6 +989,7 @@ let infer ?(namespaces = []) ?(callables = []) program =
                (declaration.NamespaceContract.name, declaration)));
       seeds = Map.empty (module QualIdent);
       body_references = Set.empty (module QualIdent);
+      defaulted = Set.empty (module QualIdent);
     }
   in
   let* state =
@@ -777,9 +998,23 @@ let infer ?(namespaces = []) ?(callables = []) program =
        let* _ = Rewriter.Module.rec_rewrite_symbols ~f:collect program in
        Rewriter.current_user_state)
   in
-  let* namespaces =
-    complete_namespaces state (Map.of_alist_exn (module QualIdent) callables)
+  let imported_callables = Map.of_alist_exn (module QualIdent) callables in
+  let* state =
+    Rewriter.List.fold_left (Set.to_list state.defaulted) ~init:state
+      ~f:(fun state name ->
+        let declaration = Map.find_exn state.namespaces name in
+        let+ default =
+          mask_default state imported_callables ~name
+            ~member_formals:declaration.NamespaceContract.formals
+        in
+        {
+          state with
+          namespaces =
+            Map.set state.namespaces ~key:name
+              ~data:{ declaration with definition = Defined default };
+        })
   in
+  let* namespaces = complete_namespaces state imported_callables in
   let regions =
     match NamespaceRegions.create (Map.data namespaces) with
     | Ok regions -> regions

@@ -1,0 +1,6 @@
+// An opens entry applies a mask member to as many arguments as it has parameters.
+interface I {
+  mask m(x: Ref)
+  lemma l(x: Ref, y: Ref)
+    opens m(x, y)
+}

@@ -792,7 +792,8 @@ let validate_pass ~checked ~declarations program pending =
                walk here (QualIdent.append owner child.mod_decl.mod_decl_name) child
            | SymbolDef (ModInst binding) -> application here owner binding
            | SymbolDef
-               (CallDef _ | TypeDef _ | VarDef _ | FieldDef _ | ConstrDef _ | DestrDef _)
+               ( CallDef _ | TypeDef _ | VarDef _ | FieldDef _ | MaskDef _ | ConstrDef _
+               | DestrDef _ )
            | Import _ ->
                Rewriter.return ())
        in

@@ -132,6 +132,7 @@ let symbol_arities (sym : Module.symbol) : Set.M(Int).t =
   | DestrDef dd ->
       Set.union (type_arities dd.destr_arg) (type_arities dd.destr_return_type)
   | FieldDef fd -> type_arities fd.field_type
+  | MaskDef md -> var_decls_arities md.mask_formals
   | VarDef vd -> (
       let acc = var_decl_arities vd.var_decl in
       match vd.var_init with None -> acc | Some e -> Set.union acc (expr_arities e))

@@ -385,7 +385,8 @@ the application is rejected with `Incompatible module namespace contracts`.
   per declaration.
 - Masks are fixed by the interface. An implementation can't open an invariant its interface's
   mask doesn't cover, even if no caller would ever have it open, unless it places the invariant
-  inside a covered one, as in {{ref sec:invariant-regions}}. Declaring hidden invariants through a
+  inside a covered one, as in {{ref sec:invariant-regions}}, or the interface leaves the mask
+  to its implementations, as in {{ref sec:mask-members}}. Declaring hidden invariants through a
   predicate entry instead makes every caller provide them, for every implementation.
 - Holding an abstract resource doesn't, by default, let you open the invariants hidden in it;
   that permission has to be requested with a predicate entry, as above.
@@ -452,3 +453,85 @@ whose definition depends on more is rejected with `the invariants context depend
 depends clause`. A bound only limits what a resource may depend on: it gives no permission to
 open the invariants it names. Only predicates and invariants without a definition take a
 `depends` clause.
+
+## Masks defined by implementations {#sec:mask-members}
+
+*Also assumes: {{ref sec:module-namespace-contracts}}.*
+
+Some interfaces are implemented by their clients. The interface of a callback is the typical
+case: a library procedure takes any implementation, calls it, and is verified once for all of
+them. Each callback may open different invariants, which the interface can't name, and which a
+predicate entry would tie to one resource. A `mask` member names a budget that each
+implementation of the interface defines. In [`mask_members.rav`](./mask_members.rav):
+
+```raven
+interface Callback {
+  rep type Env
+  pred env(e: Env)
+  mask footprint(e: Env)
+  lemma call(e: Env) requires env(e) ensures env(e) opens footprint(e)
+}
+
+module Apply[C: Callback] {
+  lemma apply(e: C.Env) requires C.env(e) ensures C.env(e) opens C.footprint(e) {
+    C.call(e)
+  }
+}
+```
+
+A mask member is not a predicate: it describes no resource and can't occur in an assertion,
+only in `opens` and `depends` clauses. `Apply` is verified with `C.footprint(e)` unknown, so it
+reserves the member in its own mask. Like any generic code, it may hold its own invariants open
+across the call only if their separation from the callback's can be established, which each
+application checks, as in {{ref sec:module-namespace-contracts}}.
+
+An implementation can define the member by a mask, such as `mask footprint(e: Env) { cell(e) }`,
+whose entries apply invariants, predicates, or other mask members to the member's parameters,
+with trailing `_` for all instances. Or it can leave the member out, as `Touch` does:
+
+```raven
+module Touch : Callback {
+  rep type Env = Ref
+  pred env(e: Env) { cell(e) && log(e) }
+  lemma call(e: Env) {
+    unfold env(e)
+    unfold cell(e)
+    fold cell(e)
+    fold env(e)
+  }
+}
+```
+
+Here, `footprint` defaults to what the bodies of the callables naming it need: the invariants
+they unfold and the masks of what they call, expressed in the member's parameters, which gives
+`cell(e)`. An invariant opened at something other than a parameter, such as a local variable,
+adds its whole family. Either way, the callables are checked against the definition like any
+mask, and a definition that doesn't cover a body is rejected with `Invariant ... is not in
+the current mask`. A member named by several callables is the union of what they need, so an
+interface that wants a separate budget per callable declares a member per callable.
+
+Where the implementation is known, as in the instance `ApplyTouch = Apply[Touch]`, a call
+reserves exactly the definition: `ApplyTouch.apply(x)` needs `cell(x)`. The client `record` holds
+`log(x)` open across it, although `Touch.env(x)` contains `log(x)` too. With the predicate entry
+`opens env(e)` instead, in
+[`broken/mask_predicate_budget.rav`](./broken/mask_predicate_budget.rav), the call needs
+everything `env(x)` depends on, and the same client is rejected with `Missing fold for unfolded
+invariant log(x)`. The budget is still enforced: holding `cell(x)` open across the call, in
+[`broken/mask_reentry.rav`](./broken/mask_reentry.rav), is rejected with `Missing fold for
+unfolded invariant cell(x)`.
+
+An interface may also define a member itself, over the invariants it sees:
+
+```raven
+interface Fixed {
+  mask footprint(x: Ref) { cell(x) }
+  lemma call(x: Ref) requires cell(x) ensures cell(x) opens footprint(x)
+}
+```
+
+Its implementations inherit the definition, and may neither redefine it nor redeclare it
+without one. In exchange, the definition is visible to every client, even of a sealed
+implementation: in the example, `record_sealed` holds `log(x)` open across `Sealed.call(x)`. A
+member that an implementation defines stays unknown behind sealing, so its clients must provide
+the member itself.
+

@@ -1,0 +1,6 @@
+// A mask entry's arguments have the types its resource expects.
+field v: Int
+inv cell(x: Ref) { exists n: Int :: own(x.v, n, 1.0) }
+module M {
+  mask m(k: Int) { cell(k) }
+}

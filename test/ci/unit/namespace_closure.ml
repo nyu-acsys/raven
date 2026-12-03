@@ -468,7 +468,8 @@ let test_realization_preserves_bodies () =
         | SymbolDef (ModDef child) ->
             gather (QualIdent.append owner child.mod_decl.mod_decl_name) child bodies
         | SymbolDef
-            (ModInst _ | TypeDef _ | VarDef _ | FieldDef _ | ConstrDef _ | DestrDef _)
+            ( ModInst _ | TypeDef _ | VarDef _ | FieldDef _ | MaskDef _ | ConstrDef _
+            | DestrDef _ )
         | Import _ ->
             bodies)
     in

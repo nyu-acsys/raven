@@ -1,0 +1,38 @@
+// Behind sealing, a mask member its implementation defines stays unknown: a client must
+// provide the member itself, not what the implementation's definition names.
+field value: Int
+
+inv cell(x: Ref) {
+  exists v: Int :: own(x.value, v)
+}
+
+interface Callback {
+  mask footprint(x: Ref)
+  lemma call(x: Ref)
+    requires cell(x)
+    ensures cell(x)
+    opens footprint(x)
+}
+
+module SealedT :> Callback {
+  lemma call(x: Ref) {
+    unfold cell(x);
+    fold cell(x);
+  }
+}
+
+lemma by_member(x: Ref)
+  requires cell(x)
+  ensures cell(x)
+  opens SealedT.footprint(x)
+{
+  SealedT.call(x);
+}
+
+lemma by_invariant(x: Ref)
+  requires cell(x)
+  ensures cell(x)
+  opens cell(x)
+{
+  SealedT.call(x);
+}

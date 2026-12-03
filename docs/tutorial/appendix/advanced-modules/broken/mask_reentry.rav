@@ -1,0 +1,51 @@
+field value: Int
+field entries: Int
+
+inv cell(x: Ref) { exists v: Int :: own(x.value, v) }
+inv log(x: Ref) { exists n: Int :: own(x.entries, n) }
+
+// The interface of callbacks: each implementation chooses its environment, and what
+// `call` may open.
+interface Callback {
+  rep type Env
+  pred env(e: Env)
+  mask footprint(e: Env)
+  lemma call(e: Env) requires env(e) ensures env(e) opens footprint(e)
+}
+
+// Verified once, for every callback.
+module Apply[C: Callback] {
+  lemma apply(e: C.Env)
+    requires C.env(e)
+    ensures C.env(e)
+    opens C.footprint(e)
+  {
+    C.call(e)
+  }
+}
+
+// `footprint` is left to its default: what `call` opens, `cell(e)`, although `env(e)`
+// also holds `log(e)`.
+module Touch : Callback {
+  rep type Env = Ref
+  pred env(e: Env) { cell(e) && log(e) }
+  lemma call(e: Env) {
+    unfold env(e)
+    unfold cell(e)
+    fold cell(e)
+    fold env(e)
+  }
+}
+
+module ApplyTouch = Apply[Touch]
+
+// Rejected: the instance opens `cell(x)`, which is already open.
+lemma reenter(x: Ref)
+  requires Touch.env(x) && cell(x)
+  ensures Touch.env(x) && cell(x)
+  opens cell(x)
+{
+  unfold cell(x)
+  ApplyTouch.apply(x)
+  fold cell(x)
+}

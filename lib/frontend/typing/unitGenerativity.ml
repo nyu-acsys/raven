@@ -88,7 +88,8 @@ let result_identity root =
                         | None | Some (ApplyUnit _) -> true
                         | Some (Alias _ | Apply _ | CanonicalApply _) -> false)
                       name
-                | TypeDef _ | FieldDef _ | VarDef _ | ConstrDef _ | DestrDef _ ->
+                | TypeDef _ | FieldDef _ | VarDef _ | ConstrDef _ | DestrDef _ | MaskDef _
+                  ->
                     Rewriter.return None
                 end
             end)

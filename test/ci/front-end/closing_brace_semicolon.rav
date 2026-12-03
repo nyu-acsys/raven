@@ -30,3 +30,26 @@ proc arms(o: Opt) returns (r: Int) {
     case some(n) => { r := n }
   }
 }
+
+proc variable() returns (mask: Int) ensures mask == 2 {
+  mask := 1
+  if (true) { mask := 2 }
+}
+
+interface I {
+  mask m(x: Ref)
+  lemma l(x: Ref) opens m(x)
+}
+
+module One : I {
+  mask m(x: Ref) { cell(x) }
+  lemma l(x: Ref) opens m(x) { }
+}
+
+module Several : I {
+  mask m(x: Ref) {
+    cell(x),
+    other(x)
+  }
+  lemma l(x: Ref) opens m(x) { }
+}

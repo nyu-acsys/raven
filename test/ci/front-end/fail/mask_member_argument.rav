@@ -1,0 +1,7 @@
+// The arguments of a mask entry are the member's parameters.
+field v: Int
+field next: Ref
+inv cell(x: Ref) { exists n: Int :: own(x.v, n, 1.0) }
+module M {
+  mask m(x: Ref) { cell(x.next) }
+}

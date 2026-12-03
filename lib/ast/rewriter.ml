@@ -2280,6 +2280,18 @@ module Module = struct
             field_alias = Base.Option.map field_def.field_alias ~f;
             field_constraint = Base.Option.map field_def.field_constraint ~f;
           }
+    | MaskDef mask_def ->
+        let* mask_formals =
+          List.map mask_def.mask_formals
+            ~f:(VarDecl.rewrite_types ~f:(Type.rewrite_qual_idents ~f))
+        in
+        let+ mask_body =
+          Option.map mask_def.mask_body ~f:(fun entries ->
+              List.map entries ~f:(fun (head, args) ->
+                  let+ args = List.map args ~f:(Expr.rewrite_qual_idents ~f) in
+                  (AstDef.Callable.map_mask_head head ~f, args)))
+        in
+        MaskDef { mask_def with mask_formals; mask_body }
     | CallDef ({ call_decl = { call_decl_alias = Some target; _ } as decl; _ } as call) ->
         let* call_decl_formals =
           List.map decl.call_decl_formals

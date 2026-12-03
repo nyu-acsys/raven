@@ -1,0 +1,62 @@
+// A body opening an invariant at a local needs the whole family.
+
+field v: Int
+
+inv cell(x: Ref) {
+  exists n: Int :: own(x.v, n, 1.0)
+}
+
+inv other(x: Ref) {
+  exists n: Int :: own(x.v, n, 1.0)
+}
+
+interface Callback {
+  rep type Env
+  mask footprint(e: Env)
+  lemma call(e: Env)
+    opens footprint(e)
+}
+
+module Apply[C: Callback] {
+  lemma apply(e: C.Env)
+    opens C.footprint(e)
+  {
+    C.call(e);
+  }
+}
+
+module Touch : Callback {
+  rep type Env = Ref
+
+  lemma call(e: Env)
+    opens footprint(e)
+  {
+    assume cell(e);
+    unfold cell(e);
+    fold cell(e);
+  }
+}
+
+module ApplyTouch = Apply[Touch]
+
+// An invariant opened at a local needs its whole family.
+module Local : Callback {
+  rep type Env = Ref
+
+  lemma call(e: Env)
+    opens footprint(e)
+  {
+    var y: Ref;
+    assume cell(y);
+    unfold cell(y);
+    fold cell(y);
+  }
+}
+
+module ApplyLocal = Apply[Local]
+
+lemma instance_only(x: Ref)
+  opens cell(x)
+{
+  ApplyLocal.apply(x);
+}
