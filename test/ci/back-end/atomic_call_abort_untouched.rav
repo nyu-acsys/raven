@@ -20,3 +20,14 @@ proc restores(x: Ref)
   incr(x);
   fold cInv(x);
 }
+
+// Both x and y are in the field snapshot and heap at the atomic call.
+proc restores_two_keys(x: Ref, y: Ref)
+  requires x != y && cInv(x) && own(x.d, 0, 1.0) && own(y.d, 1, 1.0)
+{
+  unfold cInv(x);
+  exhale own(x.d, 0, 1.0);
+  inhale own(x.d, 0, 1.0);
+  incr(x);
+  fold cInv(x);
+}

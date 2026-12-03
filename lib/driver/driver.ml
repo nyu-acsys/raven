@@ -235,11 +235,11 @@ let drop_unchecked_bodies ?focus ?select_member (md : Ast.Module.t) =
     needs (see [Smt.TupleArities]) can be computed from the fully lowered symbol table --
     of both the library and the main program -- before any backend checking (and hence any
     tuple-sort declaration) begins. *)
-let lower_cu ~ext_hooks ~diagnostics tbl md lowered_out_chan =
+let lower_cu ~ext_hooks ~diagnostics ?(scalarize = true) tbl md lowered_out_chan =
   let printers = Rewriter.printers_of_ext_hooks ext_hooks in
 
   let tbl, processed_md, lemma_calls =
-    Lowering.lower_module ~tbl ~ext_hooks ~diagnostics md
+    Lowering.lower_module ~tbl ~ext_hooks ~diagnostics ~scalarize md
   in
 
   Logs.debug (fun m -> m "%a" printers.pr_module processed_md);
@@ -666,7 +666,9 @@ let check_program ?on_typed ?on_scheduled ?on_progress ?select_member ?library_s
   in
   let tbl, processed =
     List.fold_map elaborated ~init:tbl ~f:(fun tbl md ->
-        lower_cu ~ext_hooks ~diagnostics tbl md lowered_out_chan)
+        (* Counterexample queries inspect the original heap versions. *)
+        lower_cu ~ext_hooks ~diagnostics ~scalarize:(not config.counterexamples) tbl md
+          lowered_out_chan)
   in
 
   (* Logs.debug (fun m -> m "Final symboltbl.tbl_symbols: %a" (Util.Print.pr_list_comma QualIdent.pr) (Map.keys tbl.tbl_symbols)); *)

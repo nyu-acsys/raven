@@ -1087,7 +1087,7 @@ let abort_check ~loc (call_decl : Callable.call_decl) (call_desc : Stmt.call_des
                     (Error.RelatedLoc, opening.opening_loc, "It was opened here");
                   ])
     in
-    let* frame = fresh_ghost_var "$abort_frame" Type.perm in
+    let* frame = fresh_ghost_var ProgUtils.abort_frame_prefix Type.perm in
     let setup =
       (if takes then
          let spec_error =

@@ -4724,6 +4724,9 @@ module Predefs = struct
   let lib_lattice_ra_mod_qual_ident =
     QualIdent.from_list [ lib_ident; Ident.make Loc.dummy "LatticeResourceAlgebra" 0 ]
 
+  let lib_excl_mod_qual_ident =
+    QualIdent.from_list [ lib_ident; Ident.make Loc.dummy "Excl" 0 ]
+
   let lib_frac_mod_qual_ident =
     QualIdent.from_list [ lib_ident; Ident.make Loc.dummy "Frac" 0 ]
 

@@ -208,24 +208,68 @@ let generate_skolem_function (universal_quants : universal_quants) (var_decl : v
 
   Rewriter.return (symbol, ret_expr)
 
+(* The contract returns an already computed argument on every path. Any other shape is
+   kept as a skolem function. *)
+let inline_identity_witness (skolem_fn : skolem_function_def) =
+  match (skolem_fn.preconds, skolem_fn.postconds) with
+  | ( [],
+      [
+        App
+          ( Impl,
+            [
+              App (Bool true, [], _);
+              App (Eq, [ App (Var result, [], _); App (Var formal, [], _) ], _);
+            ],
+            _ );
+      ] )
+    when QualIdent.equal result (QualIdent.from_ident skolem_fn.var_decl.var_name) ->
+      List.find_map skolem_fn.optn_args ~f:(fun (decl, actual) ->
+          Option.some_if
+            (QualIdent.equal formal (QualIdent.from_ident decl.var_name)
+            && Type.equal
+                 (Type.set_ghost false skolem_fn.var_decl.var_type)
+                 (Type.set_ghost false (Expr.to_type actual)))
+            actual)
+  | _ -> None
+
 let generate_skolem_functions (skolem_fns : skolem_function_def list) =
   let open Rewriter.Syntax in
+  (* A sibling contract can still mention a witness in a trigger. *)
+  let dependencies =
+    List.fold skolem_fns
+      ~init:(Set.empty (module QualIdent))
+      ~f:(fun acc fn ->
+        List.fold (fn.preconds @ fn.postconds) ~init:acc ~f:(fun acc expr ->
+            Expr.symbols ~acc expr))
+  in
   let* symbols__ret_exprs =
     Rewriter.List.map skolem_fns ~f:(fun skolem_fn ->
-        generate_skolem_function skolem_fn.universal_quants skolem_fn.var_decl
-          ~preconds:skolem_fn.preconds ~postconds:skolem_fn.postconds
-          ~optn_args:skolem_fn.optn_args ~skolem_id:skolem_fn.skolem_fn_id
-          ~loc:skolem_fn.loc)
+        let inline =
+          if Set.mem dependencies (QualIdent.from_ident skolem_fn.skolem_fn_id) then None
+          else inline_identity_witness skolem_fn
+        in
+        match inline with
+        | Some candidate -> return (None, candidate)
+        | None ->
+            let+ symbol, result =
+              generate_skolem_function skolem_fn.universal_quants skolem_fn.var_decl
+                ~preconds:skolem_fn.preconds ~postconds:skolem_fn.postconds
+                ~optn_args:skolem_fn.optn_args ~skolem_id:skolem_fn.skolem_fn_id
+                ~loc:skolem_fn.loc
+            in
+            (Some symbol, result))
   in
 
   let symbols, ret_exprs = List.unzip symbols__ret_exprs in
 
-  let+ _ =
-    Rewriter.introduce_typecheck_symbols ~loc:(List.hd_exn skolem_fns).loc
-      ~f:Typing.check_symbol symbols
-  in
-
-  ret_exprs
+  match List.filter_opt symbols with
+  | [] -> return ret_exprs
+  | symbols ->
+      let+ _ =
+        Rewriter.introduce_typecheck_symbols ~loc:(List.hd_exn skolem_fns).loc
+          ~f:Typing.check_symbol symbols
+      in
+      ret_exprs
 
 (** Choose a matching element without assuming the set contains one. *)
 let singleton_choice (exists : var_decl list) concrete_set pattern =
@@ -291,7 +335,7 @@ let singleton_choice (exists : var_decl list) concrete_set pattern =
               preconds = [ existence ];
               postconds = [ condition ];
               optn_args = (set_arg, concrete_set) :: List.rev arguments;
-              skolem_fn_id = Ident.fresh_member loc "$choose_set_element";
+              skolem_fn_id = Ident.fresh_member loc HeapNames.set_choice_name;
               loc;
             };
           ]

@@ -97,6 +97,10 @@ module HeapUtils[RA: Library.ResourceAlgebra, K: Library.Type] {
     RA.frame(x1, x2)
   }
 
+  func heapChunkValid(x: T) returns (ret: Bool) {
+    RA.valid(x)
+  }
+
   func heapChunkCompare(x1: T, x2: T) returns (ret: Bool) {
     RA.valid(heapChunkFrame(x1, x2))
   }
@@ -126,6 +130,10 @@ module FracHeapUtils[RA: Library.ResourceAlgebra] {
 
   func heapChunkFrame(x1: T, x2: T) returns (ret: T) {
     RA.frame(x1, x2)
+  }
+
+  func heapChunkValid(x: T) returns (ret: Bool) {
+    RA.valid(x)
   }
 
   func heapChunkCompare(x1: T, x2: T) returns (ret: Bool) {

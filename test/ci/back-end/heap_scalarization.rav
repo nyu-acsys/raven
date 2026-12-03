@@ -1,0 +1,145 @@
+field f: Int
+
+// Repeated accesses to the same key need no disjointness fact.
+proc same_key_updates(x: Ref)
+  requires own(x.f, 1, 1.0)
+  ensures own(x.f, 3, 1.0)
+{
+  x.f := 2;
+  var first := x.f;
+  assert first == 2;
+  x.f := first + 1;
+  var second := x.f;
+  assert second == 3;
+}
+
+free func stable_key(x: Ref) returns (r: Ref)
+
+// A singleton function key stays precise through guarded writes and a cut.
+proc singleton_guarded(x: Ref, branch: Bool)
+  requires own(stable_key(x).f, 1, 1.0)
+  ensures own(stable_key(x).f, 4, 1.0)
+{
+  if (branch) {
+    stable_key(x).f := 2;
+  } else {
+    stable_key(x).f := 3;
+  }
+  var expected := branch ? 2 : 3;
+  var joined := stable_key(x).f;
+  assert joined == expected;
+  cut own(stable_key(x).f, expected, 1.0);
+  var kept := stable_key(x).f;
+  assert kept == expected;
+  stable_key(x).f := 4;
+}
+
+free pred tuple_token(x: Ref, tag: Int)
+
+// Copying and projecting a tuple preserves the predicate key in both branches.
+lemma singleton_tuple_key(x: Ref, tag: Int, branch: Bool)
+  requires tuple_token(x, tag)
+  ensures tuple_token(x, tag)
+{
+  ghost var pair := (x, tag);
+  ghost var copy := pair;
+  if (branch) {
+    cut tuple_token(pair#0, pair#1);
+  } else {
+    ghost var projected := copy#0;
+    cut tuple_token(projected, copy#1);
+  }
+  assert tuple_token(copy#0, pair#1);
+}
+
+// Full chunks imply disjointness even without an explicit disequality.
+proc inferred_disjoint(x: Ref, y: Ref)
+  requires own(x.f, 1, 1.0)
+  requires own(y.f, 2, 1.0)
+  ensures own(x.f, 3, 1.0) && own(y.f, 2, 1.0)
+{
+  x.f := 3;
+  var v := y.f;
+  assert v == 2;
+  assert x != y;
+}
+
+proc explicit_disjoint(x: Ref, y: Ref)
+  requires x != y
+  requires own(x.f, 1, 1.0)
+  requires own(y.f, 2, 0.5)
+  ensures own(x.f, 3, 1.0) && own(y.f, 2, 0.5)
+{
+  x.f := 3;
+  var v := y.f;
+  assert v == 2;
+}
+
+proc finite_support_join(x: Ref, y: Ref, z: Ref, alias: Ref, branch: Bool)
+  requires x != y && x != z && y != z
+  requires alias == x
+  requires own(x.f, 1, 1.0) && own(y.f, 2, 1.0) && own(z.f, 3, 1.0)
+  ensures own(x.f, branch ? 4 : 1, 1.0)
+  ensures own(y.f, branch ? 2 : 5, 1.0) && own(z.f, 3, 1.0)
+{
+  if (branch) {
+    alias.f := 4;
+  } else {
+    y.f := 5;
+  }
+  var a := x.f;
+  var b := y.f;
+  var c := z.f;
+  assert a == (branch ? 4 : 1);
+  assert b == (branch ? 2 : 5);
+  assert c == 3;
+}
+
+// Aliases must combine their fractions before a write.
+proc aliased_halves(x: Ref, y: Ref)
+  requires x == y
+  requires own(x.f, 1, 0.5)
+  requires own(y.f, 1, 0.5)
+  ensures own(x.f, 3, 0.5) && own(y.f, 3, 0.5)
+{
+  x.f := 3;
+  var v := y.f;
+  assert v == 3;
+}
+
+// An unresolved alias must observe whichever cell was actually updated.
+proc unresolved_alias(x: Ref, y: Ref, p: Ref)
+  requires own(x.f, 1, 1.0)
+  requires own(y.f, 2, 1.0)
+  requires p == x || p == y
+  ensures own(x.f, 3, 1.0) && own(y.f, 2, 1.0)
+{
+  x.f := 3;
+  var v := p.f;
+  assert p == x ==> v == 3;
+  assert p == y ==> v == 2;
+}
+
+proc unresolved_update(x: Ref, y: Ref, p: Ref)
+  requires x != y && (p == x || p == y)
+  requires own(x.f, 1, 1.0) && own(y.f, 2, 1.0)
+{
+  p.f := 3;
+  var first := x.f;
+  var second := y.f;
+  assert first == (p == x ? 3 : 1);
+  assert second == (p == y ? 3 : 2);
+}
+
+module Exclusive = Library.Excl[Int]
+ghost field exclusive: Exclusive
+
+proc exclusive_updates(x: Ref, y: Ref)
+  requires own(x.exclusive, Exclusive.excl(1))
+  requires own(y.exclusive, Exclusive.excl(2))
+  ensures own(x.exclusive, Exclusive.excl(3))
+  ensures own(y.exclusive, Exclusive.excl(2))
+{
+  fpu(x.exclusive, Exclusive.excl(1), Exclusive.excl(3));
+  assert x != y;
+}

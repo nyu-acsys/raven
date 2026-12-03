@@ -1865,6 +1865,7 @@ module ScalarResource = struct
   type t = {
     encoding : encoding;
     cancellative : bool;
+    exclusive : bool;
     heap : expr;
     scratch : expr;
     key : expr;
@@ -1880,8 +1881,8 @@ module ScalarResource = struct
   let decode (expr : expr) : t option Rewriter.t =
     let open Rewriter.Syntax in
     let loc = Expr.to_loc expr in
-    let make ?(cancellative = false) ?null_identity encoding heap_name scratch_name key
-        chunk comp frame compare ra error =
+    let make ?(cancellative = false) ?(exclusive = false) ?null_identity encoding
+        heap_name scratch_name key chunk comp frame compare ra error =
       let heap_expr name =
         let* symbol = Rewriter.find (QualIdent.from_ident name) in
         let+ var_decl = Rewriter.Symbol.reify_var_decl symbol in
@@ -1893,6 +1894,7 @@ module ScalarResource = struct
         {
           encoding;
           cancellative;
+          exclusive;
           heap;
           scratch;
           key;
@@ -1957,7 +1959,16 @@ module ScalarResource = struct
                 }
           | _ -> if lattice then Lattice else Generic
         in
-        make ~cancellative ?null_identity encoding (field_heap_name name)
+        (* A full fraction, or an exclusive chunk: two at one key are invalid. *)
+        let exclusive =
+          match (encoding, chunk) with
+          | Counted { amount = App (Real q, [], _); _ }, _ -> Float.equal q 1.
+          | _, App (DataConstr ctor, [ _ ], _) ->
+              QualIdent.equal origin Predefs.lib_excl_mod_qual_ident
+              && String.equal (Ident.name (QualIdent.unqualify ctor)) "excl"
+          | _ -> false
+        in
+        make ~cancellative ~exclusive ?null_identity encoding (field_heap_name name)
           (field_heap_name2 name) key chunk comp frame compare ra
           "This own predicate may not hold"
     | App (((AUPred name | AUPredCommit name) as constr), key :: args, _) ->
@@ -4633,13 +4644,23 @@ let rec inherit_spec_name name stmt =
         { stmt with stmt_desc = Basic (Spec (kind, { spec with spec_name = Some name })) }
   | _ -> Rewriter.Stmt.descend stmt ~f:(inherit_spec_name name)
 
+(** The resource that [stmt] inhales, if it is an exclusive chunk at a reference. *)
+let exclusive_inhale (stmt : Stmt.t) =
+  let open Rewriter.Syntax in
+  match stmt.stmt_desc with
+  | Basic (Spec (Inhale, { spec_form = App (Own, [ key; _; _ ], _) as atom; _ }))
+    when Option.is_some (HeapScalarization.reference key) ->
+      let+ decoded = ScalarResource.decode atom in
+      Option.filter decoded ~f:(fun resource -> resource.exclusive)
+  | _ -> Rewriter.return None
+
 let rec rewrite_make_heaps_explicit (s : Stmt.t) : Stmt.t Rewriter.t =
   let open Rewriter.Syntax in
   match s.stmt_desc with
   | Stmt.Block block ->
       let* _ = Rewriter.enter_block block in
       let* block_body =
-        translate_resource_sequence []
+        translate_resource_sequence None []
           (List.concat_map
              (flatten_resource_blocks block.block_body)
              ~f:split_conjunctive_spec)
@@ -4919,11 +4940,27 @@ let rec rewrite_make_heaps_explicit (s : Stmt.t) : Stmt.t Rewriter.t =
 
       Rewriter.return s
 
-and translate_resource_sequence acc stmts =
+and translate_resource_sequence previous acc stmts =
   let open Rewriter.Syntax in
   let translate_first first rest =
+    let* current = exclusive_inhale first in
     let* first = rewrite_make_heaps_explicit first in
-    translate_resource_sequence (first :: acc) rest
+    let acc =
+      match (previous, current) with
+      | Some left, Some right
+        when Expr.alpha_equal left.ScalarResource.heap right.heap
+             && not (Expr.alpha_equal left.key right.key) ->
+          (* Sound only because each inhale assumes the validity of the chunk it combines,
+             which two exclusive chunks at one key violate. *)
+          let loc = first.stmt_loc in
+          let disjoint =
+            Stmt.mk_assume_expr ~loc
+              (Expr.mk_not ~loc (Expr.mk_eq ~loc left.key right.key))
+          in
+          disjoint :: first :: acc
+      | _ -> first :: acc
+    in
+    translate_resource_sequence current acc rest
   in
   match stmts with
   | ({ stmt_desc = Basic (Spec (((Exhale | Inhale) as kind), pre)); _ } as first) :: rest
@@ -4950,7 +4987,7 @@ and translate_resource_sequence acc stmts =
           | Some (stmt, tail) ->
               let* first = rewrite_make_heaps_explicit first in
               let* stmt = rewrite_make_heaps_explicit stmt in
-              translate_resource_sequence (stmt :: first :: acc) tail
+              translate_resource_sequence None (stmt :: first :: acc) tail
           | None -> (
               let* fused =
                 ScalarResource.fuse
@@ -4960,7 +4997,7 @@ and translate_resource_sequence acc stmts =
               match fused with
               | Some fuse ->
                   let* stmt = rewrite_make_heaps_explicit (fuse between) in
-                  translate_resource_sequence (stmt :: acc) tail
+                  translate_resource_sequence None (stmt :: acc) tail
               | None -> translate_first first rest))
       | _ -> translate_first first rest)
   | stmt :: rest -> translate_first stmt rest

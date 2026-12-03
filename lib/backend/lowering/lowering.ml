@@ -1857,7 +1857,7 @@ let rec rewrite_assign_stmts (s : Stmt.t) : Stmt.t Rewriter.t =
 
          Rewriter.return s
 
-let lower (m : Module.t) : (Module.t * CallGraph.Graph.t) Rewriter.t =
+let lower ~scalarize (m : Module.t) : (Module.t * CallGraph.Graph.t) Rewriter.t =
   let open Rewriter.Syntax in
   Logs.debug (fun m1 ->
       m1 "Lowering.lower: Starting rewrite_fold_unfold_stmts on module %a" Ident.pr
@@ -2040,6 +2040,11 @@ let lower (m : Module.t) : (Module.t * CallGraph.Graph.t) Rewriter.t =
       (Rewriter.Module.rewrite_callables ~f:rewrite_ssa_transform m)
   in
 
+  let* m =
+    Rewriter.Module.rewrite_callables
+      ~f:(HeapScalarization.rewrite_callable ~enabled:scalarize)
+      m
+  in
   let* m = Rewriter.Module.rewrite_callables ~f:DisjSetSingleton.rewrite_callable m in
 
   Logs.debug (fun m1 ->
@@ -2057,7 +2062,8 @@ let lower (m : Module.t) : (Module.t * CallGraph.Graph.t) Rewriter.t =
     explicit, and assignments SSA. Returns the module together with its lemma call graph
     (see [CallGraph.lemma_calls]). Every compilation unit goes through the front end
     before any is lowered (see [Elaboration.elaborate_module]). *)
-let lower_module ?(tbl = SymbolTbl.create ()) ?ext_hooks ?diagnostics (m : Module.t) =
+let lower_module ?(tbl = SymbolTbl.create ()) ?ext_hooks ?diagnostics ?(scalarize = true)
+    (m : Module.t) =
   assert (SymbolTbl.curr_is_root tbl);
   (* Resource aliases have no declarations or heaps of their own. *)
   let rec without_resource_aliases (m : Module.t) =
@@ -2071,5 +2077,7 @@ let lower_module ?(tbl = SymbolTbl.create ()) ?ext_hooks ?diagnostics (m : Modul
     in
     { m with mod_def }
   in
-  let tbl, (m, lemma_calls) = Rewriter.eval ?ext_hooks ?diagnostics (lower m) tbl in
+  let tbl, (m, lemma_calls) =
+    Rewriter.eval ?ext_hooks ?diagnostics (lower ~scalarize m) tbl
+  in
   (tbl, without_resource_aliases m, lemma_calls)

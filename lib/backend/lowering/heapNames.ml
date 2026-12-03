@@ -33,8 +33,23 @@ let au_heap_name2 (callable_name : qual_ident) =
   let callable_name_str = ProgUtils.serialize callable_name_str in
   Ident.make Loc.dummy (callable_name_str ^ "$AU_Heap2") 0
 
-(** Whether [name] is a heap's, rather than a snapshot's or another variable's. *)
+(** The variables that heap scalarization introduces for single heap entries. *)
+let scalar_chunk_name = "$scalar$Chunk"
+
+let is_scalar_chunk (name : Ident.t) =
+  Base.String.is_prefix name.ident_name ~prefix:scalar_chunk_name
+
+(** Whether [name] is a heap's, rather than a snapshot's or another variable's. Scalar
+    chunks stand for heap entries, so cuts retire them like heaps. *)
 let is_heap (name : Ident.t) =
   Base.List.exists [ "$Heap"; "$Heap2"; "$AU_Heap"; "$AU_Heap2" ] ~f:(fun suffix ->
       Base.String.is_suffix name.ident_name ~suffix)
-  && not (Base.String.is_prefix name.ident_name ~prefix:"$abort_frame")
+  && not (ProgUtils.is_abort_frame name)
+  || is_scalar_chunk name
+
+(** The witness functions that choose an element of a set, whose solving needs the heap
+    arrays. *)
+let set_choice_name = "$choose_set_element"
+
+let is_set_choice (name : Ident.t) =
+  Base.String.is_prefix name.ident_name ~prefix:set_choice_name

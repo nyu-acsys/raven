@@ -420,20 +420,36 @@ let get_ra_fpu_allowed_qual_ident (ra_qual_iden : qual_ident) : qual_ident =
 
 (* ======================== *)
 
+let field_utils_prefix = "FieldUtils$"
+let pred_utils_prefix = "PredUtils$"
+let au_utils_prefix = "AUUtils$"
+
 let field_utils_module_ident field_ident : ident =
   Ident.make (Ident.to_loc field_ident)
-    (serialize ("FieldUtils$" ^ Ident.to_string field_ident))
+    (serialize (field_utils_prefix ^ Ident.to_string field_ident))
     0
 
 let pred_utils_module_ident pred_ident : ident =
   Ident.make (Ident.to_loc pred_ident)
-    (serialize ("PredUtils$" ^ Ident.to_string pred_ident))
+    (serialize (pred_utils_prefix ^ Ident.to_string pred_ident))
     0
 
 let au_utils_module_ident callable_ident : ident =
   Ident.make (Ident.to_loc callable_ident)
-    (serialize ("AUUtils$" ^ Ident.to_string callable_ident))
+    (serialize (au_utils_prefix ^ Ident.to_string callable_ident))
     0
+
+(** Whether [module_ident] is the chunk utilities module of a field, predicate or atomic
+    update heap. *)
+let is_heap_utils_module (module_ident : ident) =
+  Base.List.exists [ field_utils_prefix; pred_utils_prefix; au_utils_prefix ]
+    ~f:(fun prefix -> Base.String.is_prefix (Ident.name module_ident) ~prefix)
+
+(** The ghost snapshot of the heaps that an abortable atomic call frames. *)
+let abort_frame_prefix = "$abort_frame"
+
+let is_abort_frame (ident : ident) =
+  Base.String.is_prefix (Ident.name ident) ~prefix:abort_frame_prefix
 
 (* ======================== *)
 
