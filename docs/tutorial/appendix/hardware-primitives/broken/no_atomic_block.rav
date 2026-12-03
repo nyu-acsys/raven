@@ -20,10 +20,10 @@ inv agreed(c: Ref) {
 proc advance(c: Ref)
   requires agreed(c)
 {
-  unfold agreed(c);
+  unfold agreed(c)
 
-  c.left := 1;
-  c.right := 1;
+  c.left := 1
+  c.right := 1
 
-  fold agreed(c);
+  fold agreed(c)
 }

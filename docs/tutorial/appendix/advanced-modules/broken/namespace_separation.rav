@@ -13,18 +13,18 @@ interface Resource {
 module Actual : Resource {
   inv shared(x: Ref) { cell(root) }
   lemma touch(x: Ref) {
-    unfold shared(x);
-    unfold cell(root);
-    fold cell(root);
-    fold shared(x);
+    unfold shared(x)
+    unfold cell(root)
+    fold cell(root)
+    fold shared(x)
   }
 }
 
 module Separate : Resource {
   inv shared(x: Ref) { true }
   lemma touch(x: Ref) {
-    unfold shared(x);
-    fold shared(x);
+    unfold shared(x)
+    fold shared(x)
   }
 }
 
@@ -34,9 +34,9 @@ module Worker[P: Resource] {
     ensures cell(y) && P.shared(x)
     opens cell(y), P.footprint(x)
   {
-    unfold cell(y);
-    P.touch(x);
-    fold cell(y);
+    unfold cell(y)
+    P.touch(x)
+    fold cell(y)
   }
 }
 

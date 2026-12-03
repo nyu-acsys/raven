@@ -41,7 +41,7 @@ The `Bool` payload of `tag` supplies no information about `T`.
 An expected result type can supply the missing information:
 
 ```raven
-val tag: Box[Int] := Box.mkTag();
+val tag: Box[Int] := Box.mkTag()
 ```
 
 Here, the declared type `Box[Int]` determines `T := Int`, so the call uses the instance
@@ -251,7 +251,7 @@ interface Positive {
   proc next(x: Int) returns (r: Int) requires x >= 0 ensures r > x
 }
 module Counter {
-  proc next(x: Int) returns (r: Int) ensures r == x + 1 { r := x + 1; }
+  proc next(x: Int) returns (r: Int) ensures r == x + 1 { r := x + 1 }
 }
 module View : Positive = checked Counter
 module Client[M: Positive] { }
@@ -312,10 +312,10 @@ contain another invariant, `cell(root)`, and its `touch` opens both:
 module Actual : Resource {
   inv shared(x: Ref) { cell(root) }
   lemma touch(x: Ref) {
-    unfold shared(x);
-    unfold cell(root);
-    fold cell(root);
-    fold shared(x);
+    unfold shared(x)
+    unfold cell(root)
+    fold cell(root)
+    fold shared(x)
   }
 }
 ```
@@ -350,9 +350,9 @@ module Worker[P: Resource] {
     ensures cell(y) && P.shared(x)
     opens cell(y), P.footprint(x)
   {
-    unfold cell(y);
-    P.touch(x);
-    fold cell(y);
+    unfold cell(y)
+    P.touch(x)
+    fold cell(y)
   }
 }
 ```

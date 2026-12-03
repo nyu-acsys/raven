@@ -326,14 +326,14 @@ lemma sumFormula(n: Int)
   decreases n
 {
   if (n > 0) {
-    sumFormula(n - 1);
+    sumFormula(n - 1)
   }
 }
 
 proc demoAssertWith()
 {
   assert forall n: Int :: n >= 0 ==> sumUpTo(n) * 2 == n * (n + 1) with {
-    sumFormula(n);
+    sumFormula(n)
   }
 }
 ```
@@ -359,11 +359,11 @@ of it. The statement `cut P` summarizes the proof so far by an assertion `P`:
 proc demoCut(c: Ref, d: Ref)
   requires own(c.count, 1) && own(d.count, 2)
 {
-  c.count := 2;
-  var before := 3;
-  cut own(c.count, 2);
-  assert before == 3;
-  c.count := before;
+  c.count := 2
+  var before := 3
+  cut own(c.count, 2)
+  assert before == 3
+  c.count := before
 }
 ```
 

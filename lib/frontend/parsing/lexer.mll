@@ -43,7 +43,7 @@ let lexical_error lexbuf msg =
          expression must follow (see [opens_literal]); their closing brace ends an expression.
        - [Module_list], for a module body: nothing (semicolon or otherwise) separates its members.
        - [Stmt_list], for a proc/lemma body or a nested block/loop body: the only scope in which a
-         newline may become a semicolon.
+         newline, or the brace closing it, may produce a semicolon.
        - [Match_arms], for the arms of a `match` statement: as a [Group], except that a brace
          in it opens an arm's block.
      The stack starts empty, which behaves like [Group] (or, equivalently, like top level before
@@ -314,6 +314,19 @@ let on_newline st ~peek =
            Some (st_semicolon, SEMICOLON, Some (advance st_semicolon tok, tok)))
   | _ -> None
 
+(* A brace closing a statement list ends its last statement, as a line break would: the
+   semicolon is produced at the brace, which is then replayed. *)
+let close_brace st lexbuf (tok : Parser.token) =
+  match st.scopes with
+  | Stmt_list :: _ when st.last_token_can_end_stmt ->
+      let brace_start_p = lexbuf.lex_start_p and brace_curr_p = lexbuf.lex_curr_p in
+      let st_semicolon = advance st SEMICOLON in
+      lexbuf.lex_curr_p <- brace_start_p;
+      ( st_semicolon,
+        SEMICOLON,
+        Some (advance st_semicolon tok, tok, brace_start_p, brace_curr_p) )
+  | _ -> emit st tok
+
 let retreat lexbuf count =
   lexbuf.lex_curr_pos <- lexbuf.lex_curr_pos - count;
   lexbuf.lex_curr_p <-
@@ -463,11 +476,11 @@ rule token_lex st = parse
 | '(' { emit st LPAREN }
 | ')' { emit st RPAREN }
 | '{' { emit st (if opens_literal st then LENUMBRACE else LBRACE) }
-| '}' { emit st (match st.scopes with Literal :: _ -> RENUMBRACE | _ -> RBRACE) }
+| '}' { close_brace st lexbuf (match st.scopes with Literal :: _ -> RENUMBRACE | _ -> RBRACE) }
 | '[' { emit st LBRACKET }
 | ']' { emit st RBRACKET }
 | "{!" { emit st LGHOSTBRACE }
-| "!}" { emit st RGHOSTBRACE }
+| "!}" { close_brace st lexbuf RGHOSTBRACE }
 | '\\' { emit st BACKSLASH }
 | "\"" (( ("\\" _) | [^ '"'] )* as str) "\"" { emit st (STRINGVAL (Scanf.unescaped str)) }
 | '!' (ident as word) {

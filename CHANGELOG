@@ -14,6 +14,7 @@ All notable changes to this project will be documented in this file.
 - Calls may leave out a procedure's or lemma's trailing implicit returns, which its postcondition binds.
 - Scalar resource transfers check validity at the updated heap entry, and heap initialization uses SMT constant arrays.
 - Raven encodes `DisjSet` transfers of singleton sets as point updates and checks disjointness of two singletons by comparing their elements.
+- A statement directly before the closing brace of its block needs no semicolon.
 - Raven uses scalar values for tracked heap entries, including atomic-update tokens, and inlines existential witnesses that return a known input.
 
 ### Fixed

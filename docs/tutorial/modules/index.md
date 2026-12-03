@@ -256,7 +256,7 @@ module Client {
 
   lemma two_pushes()
   {
-    assert S.size(S.push(S.push(S.empty, 1), 2)) == 2;
+    assert S.size(S.push(S.push(S.empty, 1), 2)) == 2
   }
 }
 ```

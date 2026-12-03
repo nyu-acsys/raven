@@ -10,8 +10,8 @@ interface Sig {
 module Actual : Sig {
   inv shared(x: Ref) = cell
   lemma touch(x: Ref) {
-    unfold shared(x);
-    fold shared(x);
+    unfold shared(x)
+    fold shared(x)
   }
 }
 
@@ -19,9 +19,9 @@ module Worker[P: Sig] {
   lemma work(x: Ref, y: Ref)
     requires cell(y) && P.shared(x) && x != y
   {
-    unfold cell(y);
-    P.touch(x);
-    fold cell(y);
+    unfold cell(y)
+    P.touch(x)
+    fold cell(y)
   }
 }
 module Applied = Worker[Actual]

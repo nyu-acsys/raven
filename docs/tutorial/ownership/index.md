@@ -94,7 +94,7 @@ proc distinctIncrement(c1: Ref, c2: Ref, implicit ghost v1: Int, implicit ghost 
   requires own(c1.count, v1) && own(c2.count, v2)
   ensures own(c1.count, v1 + 1) && own(c2.count, v2)
 {
-  assert c1 != c2; // provable from the requires clause alone, before this line
+  assert c1 != c2 // provable from the requires clause alone, before this line
   var before := c2.count
   increment(c1)
   var after := c2.count
@@ -115,11 +115,11 @@ gives you this for free.
 When an assertion fails, an optional label can identify its purpose in the error:
 
 ```raven
-assert bounds: before >= 0;
+assert bounds: before >= 0
 assert unchanged: before == after with {
   // Proof steps for the assertion go here.
 }
-assert owns_cell: own(c2.count, v2);
+assert owns_cell: own(c2.count, v2)
 ```
 
 The label is just diagnostic context; it does not declare a variable or affect verification.

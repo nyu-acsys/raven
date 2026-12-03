@@ -266,9 +266,9 @@ proc p(x: Ref, implicit ghost n: Int)
 proc writer(x: Ref)
   requires dInv(x)
 {
-  unfold dInv(x);
-  p(x);
-  fold dInv(x);
+  unfold dInv(x)
+  p(x)
+  fold dInv(x)
 }
 ```
 

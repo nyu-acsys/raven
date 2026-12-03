@@ -1,0 +1,32 @@
+// A closing brace ends the last statement of a block, as a line break would.
+field v: Int
+inv cell(x: Ref) { exists n: Int :: own(x.v, n, 1.0) }
+inv other(x: Ref) { exists n: Int :: own(x.v, n, 1.0) }
+
+proc next(x: Int) returns (r: Int) ensures r == x + 1 { r := x + 1 }
+
+proc branch(c: Bool) returns (r: Int) ensures r >= 0 {
+  if (c) { r := 1 } else { r := 2 }
+}
+
+proc early(c: Bool) {
+  var r: Int := 0
+  if (c) { return }
+  r := 1
+}
+
+proc empty() { }
+
+proc ghostly() returns (r: Int) ensures r == 3 {
+  {! var g: Int := 3 !}
+  r := 3
+}
+
+type Opt = data { case none; case some(value: Int) }
+
+proc arms(o: Opt) returns (r: Int) {
+  match o {
+    case none => { r := 0 }
+    case some(n) => { r := n }
+  }
+}

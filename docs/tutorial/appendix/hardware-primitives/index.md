@@ -64,8 +64,8 @@ atomic proc xchg(x.A.f, new_val: A.E, implicit ghost v: A.E)
   requires own(x.A.f, v, 1.0)
   ensures own(x.A.f, new_val, 1.0) && old_val == v
 {
-  old_val := x.A.f;
-  x.A.f := new_val;
+  old_val := x.A.f
+  x.A.f := new_val
 }
 ```
 
@@ -105,8 +105,8 @@ module MaxOps[A: Library.IntField] {
     requires own(x.A.f, v, 1.0)
     ensures own(x.A.f, v > n ? v : n, 1.0) && old_val == v
   {
-    old_val := x.A.f;
-    if (old_val < n) { x.A.f := n; }
+    old_val := x.A.f
+    if (old_val < n) { x.A.f := n }
   }
 }
 ```
@@ -128,9 +128,9 @@ module HighWater {
   proc offer(c: Ref, k: Int)
     requires water(c) && k >= 0
   {
-    unfold water(c);
-    val prev: Int := fetch_and_max(c.high, k);
-    fold water(c);
+    unfold water(c)
+    val prev: Int := fetch_and_max(c.high, k)
+    fold water(c)
   }
 }
 ```
@@ -173,14 +173,14 @@ module DCas[A: Library.AtomicField, B: Library.AtomicField] {
          && own(y.B.f, (va == old_a && vb == old_b) ? new_b : vb, 1.0)
          && b == (va == old_a && vb == old_b)
   {
-    val cur_a: A.E := x.A.f;
-    val cur_b: B.E := y.B.f;
+    val cur_a: A.E := x.A.f
+    val cur_b: B.E := y.B.f
     if (cur_a == old_a && cur_b == old_b) {
-      x.A.f := new_a;
-      y.B.f := new_b;
-      b := true;
+      x.A.f := new_a
+      y.B.f := new_b
+      b := true
     } else {
-      b := false;
+      b := false
     }
   }
 }
@@ -229,14 +229,14 @@ inv agreed(c: Ref) {
 proc advance(c: Ref)
   requires agreed(c)
 {
-  unfold agreed(c);
+  unfold agreed(c)
 
   atomic {
-    c.left := 1;
-    c.right := 1;
+    c.left := 1
+    c.right := 1
   }
 
-  fold agreed(c);
+  fold agreed(c)
 }
 ```
 

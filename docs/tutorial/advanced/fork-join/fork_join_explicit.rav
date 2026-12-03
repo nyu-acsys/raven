@@ -6,8 +6,8 @@
 // entirely once `token` becomes `inline`.
 module Excl : Library.ResourceAlgebra {
   rep type T = data {
-    case bot;
-    case excl;
+    case bot
+    case excl
     case top
   }
 

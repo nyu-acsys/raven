@@ -28,14 +28,14 @@ inv agreed(c: Ref) {
 proc advance(c: Ref)
   requires agreed(c)
 {
-  unfold agreed(c);
+  unfold agreed(c)
 
   atomic {
-    c.left := 1;
-    c.right := 1;
+    c.left := 1
+    c.right := 1
   }
 
-  fold agreed(c);
+  fold agreed(c)
 }
 
 // The body need not be writes, and need not be short. Here a value is read,
@@ -44,14 +44,14 @@ proc advance(c: Ref)
 proc double_both(c: Ref)
   requires agreed(c)
 {
-  unfold agreed(c);
+  unfold agreed(c)
 
   atomic {
-    val cur: Int := c.left;
-    val next: Int := cur + cur;
-    c.left := next;
-    c.right := next;
+    val cur: Int := c.left
+    val next: Int := cur + cur
+    c.left := next
+    c.right := next
   }
 
-  fold agreed(c);
+  fold agreed(c)
 }
