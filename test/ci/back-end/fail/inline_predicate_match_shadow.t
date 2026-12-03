@@ -11,6 +11,10 @@
   31 | }
         ^
   Verification Error: A postcondition may not hold at this return point.
+  [Error] File "./inline_predicate_match_shadow.rav", line 29, columns 10-36:
+  29 |   ensures matches(next(true), value)
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  Related Location: This application of inline predicate matches may not hold.
   [Error] File "./inline_predicate_match_shadow.rav", line 23, columns 24-41:
   23 |     case next(value) => value == expected
                                ^^^^^^^^^^^^^^^^^

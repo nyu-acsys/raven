@@ -867,8 +867,17 @@ let rec rewrite_call_stmts (stmt : Stmt.t) : Stmt.t Rewriter.t =
 
           (* An abort check has already given up both preconditions using the
              same selected frame. Other calls still give up their preconditions here. *)
+          (* Module arguments' inline predicates are expanded here, not in elaboration. *)
+          let* precond_with_uses =
+            Rewriter.List.map call_decl.call_decl_precond ~f:(fun spec ->
+                Elaboration.with_inline_uses
+                  {
+                    spec with
+                    spec_form = Expr.alpha_renaming spec.spec_form new_renaming_map;
+                  })
+          in
           let exhale_stmts =
-            List.filter_mapi call_decl.call_decl_precond ~f:(fun i spec ->
+            List.filter_mapi precond_with_uses ~f:(fun i spec ->
                 Option.some_if (not call_desc.call_precond_given)
                 @@
                 (* Logs.debug (fun m -> m "Lowering.rewrite_call_stmts: Exhale_stmt=%a; Exhale_stmt_error_len = %i; Exhale_stmt_error=%s" Expr.pr spec.spec_form (List.length spec_error) (Error.to_string ((List.hd_exn spec_error) (QualIdent.from_ident call_decl.call_decl_name) stmt.stmt_loc)) ); *)

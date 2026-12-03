@@ -1,0 +1,42 @@
+// A failing inline predicate is reported at its application and in its definition.
+inline pred one(x: Int) {
+  x == 1
+}
+
+proc use(x: Int)
+  requires one(x)
+{
+}
+
+proc ensuring(x: Int)
+  ensures one(x)
+{
+}
+
+proc client() {
+  use(2)
+}
+
+// The definition a module argument supplies, which the generic contract doesn't show.
+interface Choice {
+  pred chosen(x: Int)
+}
+
+module Worker[C: Choice] {
+  proc work(x: Int)
+    requires C.chosen(x)
+  {
+  }
+}
+
+module Mine : Choice {
+  inline pred chosen(x: Int) {
+    x == 1
+  }
+}
+
+module W = Worker[Mine]
+
+proc generic_client() {
+  W.work(2)
+}

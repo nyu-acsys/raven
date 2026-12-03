@@ -98,8 +98,9 @@ let rec normalize_expr_binders (expr : expr) =
           Expr.Binder (binder, vars, triggers, body, attr)
       end
 
-(* Replaces each application of an inline predicate by its body. [seen] holds the inline
-   predicates being expanded, so that one met again is recursive. *)
+(* Replaces each application of an inline predicate by its body, which keeps its locations,
+   so errors in it point at the definition. [seen] holds the inline predicates being
+   expanded, so that one met again is recursive. *)
 let rec rewrite_inline_preds_expr seen (expr : expr) : expr Rewriter.t =
   let open Rewriter.Syntax in
   match expr with
@@ -164,13 +165,83 @@ let rec rewrite_inline_preds_expr seen (expr : expr) : expr Rewriter.t =
 
           let* body = normalize_expr_binders body in
           let new_body =
-            Expr.mk_binder ~loc ~typ:(Expr.to_type expr) Exists new_dropped_args
+            Expr.mk_binder ~loc:(Expr.to_loc body) ~typ:(Expr.to_type expr) Exists
+              new_dropped_args
               (Expr.freshen_bound_vars (Expr.alpha_renaming body new_renaming_map))
           in
           rewrite_inline_preds_expr (Set.add seen qual_ident) new_body
       | _ -> Rewriter.Expr.descend expr ~f:(rewrite_inline_preds_expr seen)
     end
   | _ -> Rewriter.Expr.descend expr ~f:(rewrite_inline_preds_expr seen)
+
+(* The applications of inline predicates in [expr], with their locations. *)
+let inline_applications (expr : expr) =
+  let open Rewriter.Syntax in
+  let rec applications found (expr : expr) =
+    match expr with
+    | App (Var name, args, _) ->
+        List.fold args ~init:((name, Expr.to_loc expr) :: found) ~f:applications
+    | App (_, args, _) -> List.fold args ~init:found ~f:applications
+    | Binder (_, _, _, body, _) -> applications found body
+  in
+  let+ inline =
+    Rewriter.List.map
+      (List.rev (applications [] expr))
+      ~f:(fun (name, loc) ->
+        let+ resolved = Rewriter.resolve_and_find_opt ~read_only:true name in
+        match
+          Option.map resolved ~f:(fun (_, symbol) -> Rewriter.Symbol.orig_symbol symbol)
+        with
+        | Some
+            (CallDef
+               {
+                 call_decl = { call_decl_kind = Pred; call_decl_is_inline = true; _ };
+                 call_def = FuncDef { func_body = Some _ };
+               }) ->
+            Some (name, loc)
+        | _ -> None)
+  in
+  List.filter_opt inline
+
+(* [spec] with a related location at each application of an inline predicate in it, whose
+   expansion reports failures in the definition, unless its error is reported there. *)
+let with_inline_uses (spec : Stmt.spec) =
+  let open Rewriter.Syntax in
+  match spec.spec_error with
+  | [] -> Rewriter.return spec
+  | primary :: _ ->
+      let+ uses = inline_applications spec.spec_form in
+      let errors =
+        List.filter_map uses ~f:(fun (name, loc) ->
+            (* A location independent of where the spec is checked is the spec's own. *)
+            let _, reported, _ = primary name Loc.dummy in
+            Option.some_if (not (Loc.equal reported loc))
+            @@ Stmt.mk_const_spec_error
+                 ( Error.RelatedLoc,
+                   loc,
+                   Printf.sprintf
+                     !"This application of inline predicate %{Ident} may not hold"
+                     (QualIdent.unqualify name) ))
+      in
+      { spec with spec_error = spec.spec_error @ errors }
+
+(* [callable] with [with_inline_uses] applied to its contract and statements. *)
+let rewrite_inline_uses (callable : Callable.t) =
+  let open Rewriter.Syntax in
+  let rec stmt (s : Stmt.t) =
+    match s.stmt_desc with
+    | Basic (Spec (kind, spec)) ->
+        let+ spec = with_inline_uses spec in
+        { s with stmt_desc = Basic (Spec (kind, spec)) }
+    | _ -> Rewriter.Stmt.descend s ~f:stmt
+  in
+  let decl = callable.call_decl in
+  let* call_decl_precond = Rewriter.List.map decl.call_decl_precond ~f:with_inline_uses in
+  let* call_decl_postcond =
+    Rewriter.List.map decl.call_decl_postcond ~f:with_inline_uses
+  in
+  Rewriter.Callable.rewrite_stmts ~f:stmt
+    { callable with call_decl = { decl with call_decl_precond; call_decl_postcond } }
 
 (* Exposes inline wrappers only when their bodies retain the pointwise encoding. *)
 let rec pointwise_inline_body seen variable expr =
@@ -1197,6 +1268,7 @@ let rec elaborate_phase_1 (m : Module.t) : (Module.t * scc_map) Rewriter.t =
   Logs.debug (fun m1 ->
       m1 "Elaboration.elaborate_phase_1: Starting rewrite_inline_preds_expr on module %a"
         Ident.pr m.mod_decl.mod_decl_name);
+  let* m = Rewriter.Module.rewrite_callables ~f:rewrite_inline_uses m in
   let* m =
     Rewriter.Module.rewrite_expressions
       ~f:(rewrite_inline_preds_expr (Set.empty (module QualIdent)))
