@@ -2040,6 +2040,8 @@ let lower (m : Module.t) : (Module.t * CallGraph.Graph.t) Rewriter.t =
       (Rewriter.Module.rewrite_callables ~f:rewrite_ssa_transform m)
   in
 
+  let* m = Rewriter.Module.rewrite_callables ~f:DisjSetSingleton.rewrite_callable m in
+
   Logs.debug (fun m1 ->
       m1 "Lowering.lower: Starting rewrite_assign_stmts on module %a" Ident.pr
         m.mod_decl.mod_decl_name);
