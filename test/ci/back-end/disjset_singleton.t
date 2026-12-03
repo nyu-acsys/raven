@@ -1,5 +1,5 @@
   $ dune exec -- raven --shh --verbosity=debug disjset_singleton.rav > raven.out 2>&1
-  $ grep -Fxq 'Verification successful.' raven.out
+  $ tr -d '\r' < raven.out | grep -Fxq 'Verification successful.'
 
 Two singleton chunks compare their elements. A transfer of a singleton to or
 from an arbitrary set updates only that element.
