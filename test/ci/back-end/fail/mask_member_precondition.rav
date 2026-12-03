@@ -1,0 +1,54 @@
+// A default includes what a callee needs through a predicate in its precondition, here the
+// family of `cell`: `Forward` verifies, and a client can't hold `cell(z)` open across it.
+field v: Int
+field next: Ref
+
+inv cell(x: Ref) {
+  exists n: Int :: own(x.v, n, 1.0)
+}
+
+pred holding(x: Ref) {
+  exists y: Ref :: own(x.next, y, 1.0) && cell(y)
+}
+
+lemma lifted(x: Ref)
+  requires holding(x)
+  ensures holding(x)
+{
+}
+
+interface Closure {
+  mask m(e: Ref)
+  lemma call(e: Ref)
+    requires holding(e)
+    ensures holding(e)
+    opens m(e)
+}
+
+module Forward : Closure {
+  lemma call(e: Ref) {
+    lifted(e)
+  }
+}
+
+module Worker[C: Closure] {
+  lemma apply(e: Ref)
+    requires holding(e)
+    ensures holding(e)
+    opens C.m(e)
+  {
+    C.call(e)
+  }
+}
+
+module WorkerForward = Worker[Forward]
+
+lemma client(x: Ref, z: Ref)
+  requires holding(x) && cell(z)
+  ensures holding(x) && cell(z)
+  opens cell
+{
+  unfold cell(z)
+  WorkerForward.apply(x)
+  fold cell(z)
+}

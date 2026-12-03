@@ -346,6 +346,24 @@ module Member = struct
       (VarDef (S.Module.var_def ~ghost ~const (S.Type.local_decl ~loc name typ) init))
 
   let callable c = S.Module.symbol (CallDef c)
+
+  let mask ~loc ?(formals = []) name body =
+    S.Module.symbol
+      (MaskDef
+         {
+           mask_name = name;
+           (* A mask's parameters have no modes. *)
+           mask_formals =
+             List.map formals ~f:(fun formal ->
+                 { formal with Ast.Type.var_ghost = false; var_implicit = false });
+           mask_body =
+             Option.map body
+               ~f:
+                 (List.map ~f:(fun (name, args) ->
+                      Ast.Callable.invariant_mask_entry name args));
+           mask_loc = loc;
+         })
+
   let import ~loc ?all name = S.Module.import_member (S.Module.import ~loc ?all name)
 
   let module_with_parameters ~loc ~parameters ?interface ?(implements = []) ?sealed name

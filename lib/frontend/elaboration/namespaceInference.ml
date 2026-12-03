@@ -868,17 +868,18 @@ let grant_profile context (seed : callable_seed)
 (* The mask a call needs: the callee's budget, as a procedure without [opens] keeps only
    the invariants its precondition names, in the names of the instance called and in terms
    of the call's arguments. *)
-let call_needs (state : collection) callables (original, subst, args) =
+let call_needs ~equations (state : collection) callables (original, subst, args) =
   let open Rewriter.Syntax in
   let budget =
     match Map.find state.seeds original with
     | Some seed ->
+        (* A budget derived from preconditions is what [summarize] makes of it. *)
         let required =
           match seed.opens with
           | Some _ -> seed.required
           | None ->
-              List.filter seed.required ~f:(fun (head, _) ->
-                  Callable.is_invariant_head head)
+              NamespaceEquations.expand_required equations seed.required
+              |> List.filter ~f:(fun (head, _) -> Callable.is_invariant_head head)
         in
         Some (required, seed.formals)
     | None ->
@@ -905,7 +906,7 @@ let call_needs (state : collection) callables (original, subst, args) =
     member applied to other than distinct parameters keeps only the arguments it can
     rename. An occurrence of the member at its own parameters adds nothing, and one at
     other arguments makes the default independent of them. *)
-let mask_default (state : collection) callables ~name ~member_formals =
+let mask_default ~equations (state : collection) callables ~name ~member_formals =
   let open Rewriter.Syntax in
   let member_vars =
     List.map member_formals ~f:(fun formal -> QualIdent.from_ident formal.Type.var_name)
@@ -921,7 +922,9 @@ let mask_default (state : collection) callables ~name ~member_formals =
         in
         if List.is_empty applications then Rewriter.return []
         else
-          let+ calls = Rewriter.List.map seed.calls ~f:(call_needs state callables) in
+          let+ calls =
+            Rewriter.List.map seed.calls ~f:(call_needs ~equations state callables)
+          in
           let needs =
             List.map
               (seed.openings @ List.concat calls)
@@ -999,12 +1002,19 @@ let infer ?(namespaces = []) ?(callables = []) program =
        Rewriter.current_user_state)
   in
   let imported_callables = Map.of_alist_exn (module QualIdent) callables in
+  (* Defaults expand callees' budgets with the members they define still abstract. *)
+  let* equations =
+    if Set.is_empty state.defaulted then Rewriter.return (NamespaceEquations.solve [])
+    else
+      let+ namespaces = complete_namespaces state imported_callables in
+      NamespaceEquations.solve (Map.data namespaces)
+  in
   let* state =
     Rewriter.List.fold_left (Set.to_list state.defaulted) ~init:state
       ~f:(fun state name ->
         let declaration = Map.find_exn state.namespaces name in
         let+ default =
-          mask_default state imported_callables ~name
+          mask_default ~equations state imported_callables ~name
             ~member_formals:declaration.NamespaceContract.formals
         in
         {

@@ -346,6 +346,12 @@ module Member : sig
 
   val callable : Callable.t -> t
 
+  val mask :
+    loc:Loc.t -> ?formals:Var.t list -> Ident.t -> (Name.t * Expr.t list) list option -> t
+  (** The mask member [name], an [opens] budget defined by [body], whose entries are like
+      those of [opens] of {!Callable.proc}, or left to each implementation of an interface
+      if [None]. Its parameters drop the ghost and implicit modes of [formals]. *)
+
   val import : loc:Loc.t -> ?all:bool -> Name.t -> t
   (** [import name], or of all the members of the module [name] if [all]. *)
 

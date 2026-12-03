@@ -4286,6 +4286,16 @@ module Module = struct
 
       let pr = callable_pr
     end in
+    let _, _, _, expr_pr, _, _, _, _, _, _, expr_pr_var_decl_list, _ =
+      Expr.make_printers_with_names ~names ~pr_type_ext ~type_ext_to_name
+        ~expr_ext_to_string ~pr_expr_ext
+    in
+    let module Expr = struct
+      include Expr
+
+      let pr = expr_pr
+      let pr_var_decl_list = expr_pr_var_decl_list
+    end in
     let rec pr ppf md =
       let open Stdlib.Format in
       let mod_vs =
