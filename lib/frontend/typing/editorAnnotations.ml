@@ -174,17 +174,19 @@ let record_inherited_contract ~diagnostics ~(member : ident) ~(source : qual_ide
   let bound_clause =
     Option.bind (Callable.opens_clause orig_decl) ~f:(fun clause ->
         let clause_loc = clause.bound_loc in
-        Option.map
+        Option.bind
           (Diagnostics.source_content diagnostics (Loc.file_name clause_loc))
           ~f:(fun content ->
-            let exprs = List.concat_map clause.bound_entries ~f:snd in
-            let text =
-              renamed_clause_text ~content
-                ~span_start:(Loc.start_index clause_loc + String.length "opens")
-                ~span_end:(Loc.end_index clause_loc) ~renaming exprs
-              |> String.strip
-            in
-            { Diagnostics.Annotations.keyword = "opens"; text; clause_loc }))
+            let span_start = Loc.start_index clause_loc + String.length "opens" in
+            let span_end = Loc.end_index clause_loc in
+            if span_end > String.length content || span_start > span_end then None
+            else
+              let exprs = List.concat_map clause.bound_entries ~f:snd in
+              let text =
+                renamed_clause_text ~content ~span_start ~span_end ~renaming exprs
+                |> String.strip
+              in
+              Some { Diagnostics.Annotations.keyword = "opens"; text; clause_loc }))
   in
   let clauses =
     List.filter_map orig_decl.call_decl_precond ~f:(clause "requires")
