@@ -85,7 +85,7 @@ We implement this extension (`lib/ext/assertWithExt/`) for `assert e with { proo
 - For a bare fact or a `forall`-headed goal, the proof block is checked once against a truly arbitrary instance (the `forall`'s bound variables are `const` throughout the proof, so it cannot pin them to a specific witness and then illegitimately generalize), then discarded, and only `assume e` survives.
 - For an `exists`-headed goal, the bound variables stay mutable, and the proof is expected to establish a concrete witness (typically via assignment) -- ordinary existential introduction, which needs no generalization step.
 
-Soundness of "prove once, discard the proof, keep only the conclusion" depends on `e` being *pure* (no `own`/predicate/atomic-update content): the goal is type-checked against `Type.bool` rather than the wider `Type.perm` ordinary `assert`/`assume` specs accept, since `assume`ing an impure fact for free -- with nothing on the surviving path having paid for whatever resource the discarded proof consumed -- would conjure that resource out of nothing.
+"Prove once, discard the proof, keep only the conclusion" is sound only for a *pure* `e`: `assume`ing a resource assertion would create its resources. So a goal that type-checks as `Perm` but not `Bool` is proved in place instead: the proof block runs as ghost code whose effects stay, and `e` is asserted with the witnesses it assigned. A `forall`-headed resource goal is rejected, since its proof would have to take effect for every instance at once.
 
 ```
 proc example()

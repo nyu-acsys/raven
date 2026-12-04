@@ -1,0 +1,10 @@
+// A universally quantified resource goal of `assert e with { ... }` would need the
+// proof's effects for every instance at once.
+field f: Int
+
+proc iterated(s: Set[Ref])
+  requires forall x: Ref :: x in s ==> own(x.f, 0, 1.0)
+{
+  assert forall x: Ref :: x in s ==> own(x.f, 0, 1.0) with {
+  }
+}

@@ -1,0 +1,47 @@
+// A resource goal of `assert e with { ... }` is proved in place: the proof block runs as
+// ghost code whose effects stay, and assigns the witnesses of the goal's existentials.
+field f: Int
+
+interface Cb {
+  type T
+  pred p(a: List[T], b: List[T])
+}
+
+module M[C: Cb] {
+  // Witnesses for a predicate's arguments, which witness computation can't find; the
+  // asserted instance also witnesses the postcondition.
+  proc instance(a: List[C.T], b: List[C.T])
+    requires C.p(a, b)
+    ensures exists d: List[C.T], u: List[C.T] :: C.p(d, u)
+  {
+    assert exists d: List[C.T], u: List[C.T] :: C.p(d, u) with {
+      d := a
+      u := b
+    }
+  }
+}
+
+pred cell(x: Ref; v: Int) {
+  own(x.f, v, 1.0)
+}
+
+// A fold in the proof stays.
+proc folded(x: Ref)
+  requires own(x.f, 4, 1.0)
+  ensures cell(x, 4)
+{
+  assert exists v: Int :: cell(x, v) with {
+    fold cell(x)
+    v := 4
+  }
+}
+
+// So does one of an unquantified goal.
+proc plain(x: Ref)
+  requires own(x.f, 4, 1.0)
+{
+  assert cell(x, 4) with {
+    fold cell(x)
+  }
+  unfold cell(x)
+}
