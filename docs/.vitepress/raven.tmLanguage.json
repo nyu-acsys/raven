@@ -45,7 +45,7 @@
 			},
 			{
 				"name": "keyword.control.raven",
-				"match": "\\b(if|while|else|return|havoc|assert|exhale|fold|unfold|case|data|exists|forall|new|with|spawn|match)\\b"
+				"match": "\\b(if|while|else|return|havoc|assert|cut|exhale|fold|unfold|case|data|exists|forall|new|with|spawn|match)\\b"
 			}]
 		},
 		"symbols": {
