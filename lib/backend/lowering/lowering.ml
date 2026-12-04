@@ -263,6 +263,61 @@ let rec top_existentials (expr : Expr.t) : (Ident.t * Type.t) list =
   | App (Impl, [ _; b ], _) -> top_existentials b
   | _ -> []
 
+type bound_existentials = {
+  fresh : (Ident.t * var_decl) list;
+      (** The fresh variable of each top-level existential, by the existential. *)
+  havocs : Stmt.t list;  (** Havocs of the fresh variables. *)
+  instantiated : expr;
+      (** The assertion with the user's variable, or else the fresh one, for each. *)
+  agreements : Stmt.t list;
+      (** Assumptions that the fresh variables equal the user's they are bound to. *)
+}
+
+(** Binds the top-level existentials of [expr], which is inhaled, to variables: each to a
+    fresh ghost variable named with [prefix], which the witness search can name, and those
+    in [user_binds] to the user's expression. *)
+let bind_existentials ~loc ~prefix ~(user_binds : (QualIdent.t, expr, _) Map.t)
+    (expr : expr) : bound_existentials Rewriter.t =
+  let open Rewriter.Syntax in
+  let+ fresh =
+    Rewriter.List.map (top_existentials expr) ~f:(fun (x, typ) ->
+        let var_decl =
+          {
+            Type.var_name = Ident.fresh loc (prefix ^ x.ident_name);
+            var_loc = loc;
+            var_type = Type.set_ghost true typ;
+            var_const = false;
+            var_ghost = true;
+            var_implicit = false;
+          }
+        in
+        let+ _ =
+          Rewriter.introduce_symbol
+            (Module.VarDef { var_decl; var_init = None; var_is_free = NotFree })
+        in
+        (x, var_decl))
+  in
+  let auto_binds, user_bound =
+    List.partition_map fresh ~f:(fun (x, vd) ->
+        match Map.find user_binds (QualIdent.from_ident x) with
+        | None -> First (x, vd)
+        | Some user -> Second (vd, user))
+  in
+  let binds =
+    List.fold auto_binds ~init:user_binds ~f:(fun mp (x, vd) ->
+        Map.set mp ~key:(QualIdent.from_ident x) ~data:(Expr.from_var_decl vd))
+  in
+  {
+    fresh;
+    havocs =
+      List.map fresh ~f:(fun (_, vd) ->
+          Stmt.mk_havoc ~loc (QualIdent.from_ident vd.var_name));
+    instantiated = Expr.supply_witnesses binds expr;
+    agreements =
+      List.map user_bound ~f:(fun (vd, user) ->
+          Stmt.mk_assume_expr ~loc (Expr.mk_eq (Expr.from_var_decl vd) user));
+  }
+
 let assigned_vars = ImplicitArguments.assigned_vars
 
 (** [expr] with the inline predicates that a module argument defines expanded: a contract
@@ -502,42 +557,18 @@ and rewrite_use (unfolded : unfolded list) (stmt : Stmt.t) (use_desc : Stmt.use_
                   Map.set mp ~key:(QualIdent.from_ident v) ~data:bd_var_expr)
         in
 
-        (* An unfold binds the existentials the user does not bind to fresh variables,
-             for a later fold of the same instance to fall back to. *)
-        let* fallback_vars =
+        (* An unfold binds the existentials to fresh variables, for a later fold of the
+           same instance to fall back to; those the user binds stay equal to the user's. *)
+        let* bound =
           match use_desc.use_kind with
-          | Fold -> Rewriter.return []
+          | Fold ->
+              Rewriter.return
+                { fresh = []; havocs = []; instantiated = new_body; agreements = [] }
           | Unfold ->
-              Rewriter.List.map (top_existentials new_body) ~f:(fun (x, typ) ->
-                  let var_decl =
-                    {
-                      Type.var_name =
-                        Ident.fresh loc (WitnessComputation.fallback_prefix ^ x.ident_name);
-                      var_loc = loc;
-                      var_type = Type.set_ghost true typ;
-                      var_const = false;
-                      var_ghost = true;
-                      var_implicit = false;
-                    }
-                  in
-                  let+ _ =
-                    Rewriter.introduce_symbol
-                      (Module.VarDef { var_decl; var_init = None; var_is_free = NotFree })
-                  in
-                  (x, var_decl))
+              bind_existentials ~loc ~prefix:WitnessComputation.fallback_prefix
+                ~user_binds:user_exist_binds_renam_map new_body
         in
-        (* The existentials the user binds keep their fallback variables equal to the
-           user's; the others are bound to them. *)
-        let auto_binds, user_bound =
-          List.partition_map fallback_vars ~f:(fun (x, vd) ->
-              match Map.find user_exist_binds_renam_map (QualIdent.from_ident x) with
-              | None -> First (x, vd)
-              | Some user -> Second (vd, user))
-        in
-        let user_exist_binds_renam_map =
-          List.fold auto_binds ~init:user_exist_binds_renam_map ~f:(fun mp (x, vd) ->
-              Map.set mp ~key:(QualIdent.from_ident x) ~data:(Expr.from_var_decl vd))
-        in
+        let fallback_vars = bound.fresh in
 
         (* The instance: the predicate and the arguments of its inputs. *)
         let inputs =
@@ -578,9 +609,7 @@ and rewrite_use (unfolded : unfolded list) (stmt : Stmt.t) (use_desc : Stmt.use_
         let body_fold_expr, body_bind_expr, body_unfold_expr =
           let exhale_expr = Expr.supply_witnesses fallback_renam_map new_body in
           let bind_expr = Expr.supply_witnesses user_witness_renam_map new_body in
-          let inhale_expr = Expr.supply_witnesses user_exist_binds_renam_map new_body in
-
-          (exhale_expr, bind_expr, inhale_expr)
+          (exhale_expr, bind_expr, bound.instantiated)
         in
 
         (* The instance as written: its arguments are the caller's own expressions, to
@@ -634,8 +663,7 @@ and rewrite_use (unfolded : unfolded list) (stmt : Stmt.t) (use_desc : Stmt.use_
                       Stmt.mk_havoc ~loc
                         ~is_init:(Stmt.use_binding_is_init use_desc i)
                         (QualIdent.from_ident i))
-                  @ List.map fallback_vars ~f:(fun (_, vd) ->
-                      Stmt.mk_havoc ~loc (QualIdent.from_ident vd.var_name))
+                  @ bound.havocs
                 in
 
                 let pred_body_inhale_stmt =
@@ -644,12 +672,8 @@ and rewrite_use (unfolded : unfolded list) (stmt : Stmt.t) (use_desc : Stmt.use_
                     ~spec_source:(pred_qual_ident, 0) body_unfold_expr
                 in
 
-                let fallback_assumes =
-                  List.map user_bound ~f:(fun (vd, user) ->
-                      Stmt.mk_assume_expr ~loc (Expr.mk_eq (Expr.from_var_decl vd) user))
-                in
                 Stmt.mk_block_stmt ~loc
-                  ((usr_binds_havocs @ [ pred_body_inhale_stmt ]) @ fallback_assumes)
+                  ((usr_binds_havocs @ [ pred_body_inhale_stmt ]) @ bound.agreements)
               in
 
               let spec_error =
@@ -893,14 +917,28 @@ let rec rewrite_call_stmts (stmt : Stmt.t) : Stmt.t Rewriter.t =
              conjunction) so each can carry its own [spec_source] -- `assume (p && q)`
              and `assume p; assume q` are equivalent, so this is not an observable
              behavior change. *)
+          (* The postconditions' existentials are bound to fresh variables, which the
+             witness search can name, as an unfold's are. *)
           let num_precond = List.length call_decl.call_decl_precond in
-          let inhale_stmts =
-            List.mapi call_decl.call_decl_postcond ~f:(fun j spec ->
-                Stmt.mk_inhale_expr ~loc:stmt.stmt_loc
-                  ~cmnt:("Inhale stmt for Call: " ^ Stmt.to_string stmt)
-                  ~spec_source:(callee_qual_ident, num_precond + j)
-                  (List.nth_exn postconditions j))
+          let* inhale_stmts =
+            Rewriter.List.map
+              (List.mapi postconditions ~f:(fun j p -> (j, p)))
+              ~f:(fun (j, postcondition) ->
+                let+ bound =
+                  bind_existentials ~loc:stmt.stmt_loc
+                    ~prefix:WitnessComputation.returned_prefix
+                    ~user_binds:(Map.empty (module QualIdent))
+                    postcondition
+                in
+                bound.havocs
+                @ [
+                    Stmt.mk_inhale_expr ~loc:stmt.stmt_loc
+                      ~cmnt:("Inhale stmt for Call: " ^ Stmt.to_string stmt)
+                      ~spec_source:(callee_qual_ident, num_precond + j)
+                      bound.instantiated;
+                  ])
           in
+          let inhale_stmts = List.concat inhale_stmts in
 
           let reassign_lhs_stmt =
             Stmt.mk_assign ~loc:stmt.stmt_loc ~is_init:call_desc.call_is_init

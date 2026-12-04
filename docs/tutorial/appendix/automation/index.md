@@ -125,6 +125,16 @@ leaves part of its state alone, and closing it again. Only existentials outside 
 back, and an explicit `[x := e]` still takes precedence. If the fold fails, the note says which
 unfold the value came from, which usually points at the step that changed it.
 
+Other resources you hold work the same way. When an existential is an argument of a predicate
+instance, say `exists d, u :: inv(d, u, r)`, and the search finds no witness for it, Raven falls
+back to the arguments of the latest instance of the same predicate held earlier on the path, with
+the other arguments equal: one from the precondition, from an unfold, or from a call's
+postcondition. A call binds the existentials of its callee's postcondition to fresh values for
+this. Where the other arguments are equal only on some paths, or the instance is held only under
+a condition, Raven picks the instance whose condition holds, so the witness is conditional too.
+Assigning a variable that the instance mentions ends this, just as it does for an unfold. A
+recursive procedure can therefore pass on what its recursive call returned without restating it.
+
 ## The bind statement (`x :| ...`) {#sec:bind-statement}
 
 `:|` is the dual of witness computation, not another name for it. Folding *proves* an
@@ -347,6 +357,25 @@ is exactly the kind of reasoning that the solver can't discover by itself, which
 construct exists. `test/arrays/array_utils.rav` (cited in the comments of `automation.rav`) uses
 it in the same way: lemmas proved by induction establish facts about one map at a time, and
 `assert ... with` turns them into the quantified `auto` lemmas the rest of the file relies on.
+
+For an `exists` goal, the block supplies the witness instead: it assigns the bound variables, and
+the body must hold for the values it assigns. This is how you name a witness that
+{{ref sec:witness-computation}} can't find, such as the arguments of a predicate instance you
+hold:
+
+```raven
+assert exists d: List[T], u: List[T] :: p(d, u) with {
+  d := a
+  u := b
+}
+```
+
+A goal that holds resources, like this one, can't be assumed after a discarded proof, since that
+would create them. Raven runs its proof in place instead: the block is ghost code whose effects,
+such as a `fold`, stay. Then the goal is asserted with the witnesses it assigned. An asserted
+instance also serves as the witness of a later postcondition's existential over it. A universally
+quantified resource goal, an iterated separating conjunction, isn't supported: its proof would
+have to take effect for every instance at once.
 
 ## Cutting a long proof {#sec:cut}
 

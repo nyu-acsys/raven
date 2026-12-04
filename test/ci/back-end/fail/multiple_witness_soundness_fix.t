@@ -7,6 +7,10 @@
   11 |     exists l: Ref ::
                   ^^^^^^
   Related Location: No witness could be computed for l, so it was treated as an arbitrary value.
+  [Error] File "multiple_witness_soundness_fix.rav", line 11, columns 11-17:
+  11 |     exists l: Ref ::
+                  ^^^^^^
+  Related Location: No witness could be computed for l, so the value of the instance held since line 19 was used.
   [Error] File "multiple_witness_soundness_fix.rav", line 12, columns 19-38:
   12 |         (f1(l) ==> own(n.lock, l, 0.5)) && 
                           ^^^^^^^^^^^^^^^^^^^
