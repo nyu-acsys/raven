@@ -297,6 +297,9 @@ let rec check ?(allow_proc_call = false) ?(contextual = false) (expr : expr)
                   check_read expr1 field_ident expr_attr expr expected_typ
               | Read, _expr_list ->
                   constr_arity_error (Expr.to_loc expr) constr "exactly two arguments"
+              | ResourceView _, _ ->
+                  Error.internal_error (Expr.to_loc expr)
+                    "Resource views are introduced after typechecking"
               (* Tuple expressions *)
               | Tuple, elem_expr_list ->
                   let typed_elem_expr_list =

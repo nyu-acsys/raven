@@ -1905,7 +1905,7 @@ let rec rewrite_assign_stmts (s : Stmt.t) : Stmt.t Rewriter.t =
 
          Rewriter.return s
 
-let lower ~scalarize (m : Module.t) : (Module.t * CallGraph.Graph.t) Rewriter.t =
+let lower_resources (m : Module.t) : (Module.t * CallGraph.Graph.t) Rewriter.t =
   let open Rewriter.Syntax in
   Logs.debug (fun m1 ->
       m1 "Lowering.lower: Starting rewrite_fold_unfold_stmts on module %a" Ident.pr
@@ -2027,17 +2027,14 @@ let lower ~scalarize (m : Module.t) : (Module.t * CallGraph.Graph.t) Rewriter.t 
   in
 
   Logs.debug (fun m1 ->
-      m1 "Lowering.lower: Starting rewrite_introduce_heaps on module %a" Ident.pr
-        m.mod_decl.mod_decl_name);
-  let* m = Rewriter.Module.rewrite_callables ~f:rewrite_introduce_heaps m in
-
-  Logs.debug (fun m1 ->
       m1 "Lowering.lower: Starting rewriter_eliminate_binds_for_inhale on module %a"
         Ident.pr m.mod_decl.mod_decl_name);
   let* m =
-    Rewriter.eval_with_user_state ~init:None
-      (Rewriter.Module.rewrite_stmts
-         ~f:HeapsExplicitTrnsl.TrnslInhale.rewriter_eliminate_binds_for_inhale m)
+    Rewriter.Module.rewrite_callables m ~f:(fun callable ->
+        Rewriter.eval_with_user_state ~init:None
+          (Rewriter.Callable.rewrite_stmts
+             ~f:HeapsExplicitTrnsl.TrnslInhale.rewriter_eliminate_binds_for_inhale
+             callable))
   in
 
   Logs.debug (fun m1 ->
@@ -2061,7 +2058,20 @@ let lower ~scalarize (m : Module.t) : (Module.t * CallGraph.Graph.t) Rewriter.t 
   Logs.debug (fun m1 ->
       m1 "Lowering.lower: Starting witness computation on module %a" Ident.pr
         m.mod_decl.mod_decl_name);
-  let* m = Rewriter.Module.rewrite_stmts ~f:WitnessComputation.rewrite_stmt m in
+  let+ m = Rewriter.Module.rewrite_stmts ~f:WitnessComputation.rewrite_stmt m in
+  (m, lemma_calls)
+
+let lower ~scalarize (m : Module.t) : (Module.t * CallGraph.Graph.t) Rewriter.t =
+  let open Rewriter.Syntax in
+  let* m, lemma_calls = lower_resources m in
+
+  Logs.debug (fun m1 ->
+      m1 "Lowering.lower: Starting rewrite_introduce_heaps on module %a" Ident.pr
+        m.mod_decl.mod_decl_name);
+  let* m = Rewriter.Module.rewrite_callables ~f:rewrite_introduce_heaps m in
+  let* m =
+    Rewriter.Module.rewrite_expressions ~f:HeapsExplicitTrnsl.lower_resource_views m
+  in
 
   Logs.debug (fun m1 ->
       m1 "Lowering.lower: Starting rewrite_make_heaps_explicit on module %a" Ident.pr

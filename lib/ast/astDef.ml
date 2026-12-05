@@ -841,6 +841,9 @@ type var_decl = Type.var_decl [@@deriving compare]
 module Expr = struct
   type expr_ext = ..
 
+  type resource_family = FieldResource of QualIdent.t | PredicateResource of QualIdent.t
+  [@@deriving compare, equal]
+
   let compare_expr_ext (c1 : expr_ext) (c2 : expr_ext) =
     Stdlib.compare
       (Stdlib.Obj.tag (Stdlib.Obj.repr c1))
@@ -882,6 +885,8 @@ module Expr = struct
     | DataDestr of QualIdent.t
     | DataTest of QualIdent.t
     | Read
+    (* Internal, read-only view of one resource family at statement entry. *)
+    | ResourceView of resource_family
     (* Ternary operators *)
     | Ite
     | Own
@@ -1008,6 +1013,8 @@ module Expr = struct
     | DataTest id -> "is " ^ qual_ident_to_string id
     (*| Call (id, _) -> "call " ^ qual_ident_to_string id*)
     | Read -> "read"
+    | ResourceView (FieldResource id | PredicateResource id) ->
+        "resource_view<" ^ qual_ident_to_string id ^ ">"
     | Uminus -> "-"
     | ToReal -> "to_real"
     | TupleLookUp -> "tuple_lookup"
@@ -1107,7 +1114,7 @@ module Expr = struct
   let constr_to_prio = function
     | Null | Empty | Int _ | Real _ | Bool _ -> 0
     | Enumeration _ | Tuple | Read | Own | AUPred _ | AUPredCommit _ | Var _ | TupleLookUp
-    | MapLookUp | MapUpdate ->
+    | MapLookUp | MapUpdate | ResourceView _ ->
         1
     | Uminus | Not | ToReal -> 2
     | DataConstr _ | DataDestr _ -> 3
@@ -1608,6 +1615,9 @@ module Expr = struct
         | DataConstr name -> DataConstr (fct name)
         | DataDestr name -> DataDestr (fct name)
         | DataTest name -> DataTest (fct name)
+        | ResourceView (FieldResource name) -> ResourceView (FieldResource (fct name))
+        | ResourceView (PredicateResource name) ->
+            ResourceView (PredicateResource (fct name))
         | _ -> constr
       in
       App (constr, args, attr)
@@ -1645,6 +1655,9 @@ module Expr = struct
         | DataTest name -> DataTest (f name)
         | AUPred name -> AUPred (f name)
         | AUPredCommit name -> AUPredCommit (f name)
+        | ResourceView (FieldResource name) -> ResourceView (FieldResource (f name))
+        | ResourceView (PredicateResource name) ->
+            ResourceView (PredicateResource (f name))
         | _ -> constr
       in
       App (constr, args, attr a)
@@ -1863,7 +1876,12 @@ module Expr = struct
           let syms = List.fold_left ts ~f:(symbols bv) ~init:syms in
           if Set.mem bv id then syms else Set.add syms id
       | App
-          ( (DataConstr id | DataDestr id | DataTest id | AUPred id | AUPredCommit id),
+          ( ( DataConstr id
+            | DataDestr id
+            | DataTest id
+            | AUPred id
+            | AUPredCommit id
+            | ResourceView (FieldResource id | PredicateResource id) ),
             ts,
             _ ) ->
           (* Unlike [Var], never locally bound -- a data constructor/destructor/tester or
@@ -1913,18 +1931,21 @@ module Expr = struct
       happens in stmt_heaps_accessed. *)
   let rec expr_fields_accessed (expr : t) : qual_ident list =
     match expr with
+    | App (ResourceView (FieldResource field), [], _) -> [ field ]
     (* Following can be strengthened to exactly 3 args, once we implement rewriting 4-arg Own predicates to 3-arg Own predicates during typing, using $Library.Frac *)
     | App (Own, expr1 :: expr2 :: expr3s, _expr_attr) -> (
         match expr2 with
-        | App (Var qual_ident, [], _expr_attr) -> [ qual_ident ]
+        | App (Var qual_ident, [], _expr_attr) ->
+            qual_ident :: List.concat_map (expr1 :: expr3s) ~f:expr_fields_accessed
         | _ -> assert false)
     | App (Read, [ expr1; expr2 ], _expr_attr) -> (
         match expr2 with
-        | App (Var qual_ident, [], _expr_attr) -> [ qual_ident ]
+        | App (Var qual_ident, [], _expr_attr) -> qual_ident :: expr_fields_accessed expr1
         | _ -> assert false)
     | App (_constr, expr_list, _expr_attr) ->
         List.concat_map expr_list ~f:(fun expr -> expr_fields_accessed expr)
-    | Binder (_binder, var_decl_list, trgs, expr, _expr_attr) -> expr_fields_accessed expr
+    | Binder (_, _, triggers, expr, _) ->
+        List.concat_map (expr :: List.concat triggers) ~f:expr_fields_accessed
 
   let rec au_preds (expr : t) : QualIdentSet.t =
     match expr with

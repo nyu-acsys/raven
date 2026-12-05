@@ -10,6 +10,42 @@ open HeapNames
 type conditions = Expr.t list
 type universal_quants = { univ_vars : (ident * var_decl) list; triggers : expr list list }
 
+(* Helpers are pure functions. Abstract entry views as formals while building a helper,
+   and restore the views in its arguments at the statement that calls it. *)
+let abstract_resource_views views expr =
+  Expr.fold_map
+    ~enter:(fun () views _ vars -> ((), views, vars))
+    ~app:(fun () views constr args attr ->
+      match (constr, args) with
+      | ResourceView family, [] ->
+          let name = resource_heap_name family in
+          let actual = App (constr, [], attr) in
+          let decl =
+            Type.mk_var_decl ~loc:(Expr.to_loc actual) name (Expr.to_type actual)
+          in
+          (Map.set views ~key:name ~data:(decl, actual), Expr.from_var_decl decl)
+      | _ -> (views, App (constr, args, attr)))
+    ~binder:(fun () views kind vars triggers body attr ->
+      (views, Binder (kind, vars, triggers, body, attr)))
+    () views expr
+
+let restore_resource_views views expr =
+  let substitutions =
+    Map.fold views
+      ~init:(Map.empty (module QualIdent))
+      ~f:(fun ~key ~data:(_, actual) map ->
+        Map.set map ~key:(QualIdent.from_ident key) ~data:actual)
+  in
+  Expr.alpha_renaming expr substitutions
+
+let captured_var views ident =
+  let open Rewriter.Syntax in
+  match Map.find views ident with
+  | Some (decl, _) -> Rewriter.return decl
+  | None ->
+      let* symbol = Rewriter.find (QualIdent.from_ident ident) in
+      Rewriter.Symbol.reify_var_decl symbol
+
 (** The prefix of the variables that an unfold binds the existentials of a predicate
     instance to. A later fold of the instance uses them as its witnesses where the user
     gives none; witness computation replaces them by computed witnesses where it finds
@@ -752,6 +788,25 @@ and elim_a1 ?(fallbacks = []) (univ_vars : universal_quants) (univ_conds : condi
         else Rewriter.return ()
       in
 
+      let views, closure_conds =
+        List.fold_map univ_conds
+          ~init:(Map.empty (module Ident))
+          ~f:abstract_resource_views
+      in
+      let views, witnesses =
+        Map.fold witnesses
+          ~init:(views, Map.empty (module Ident))
+          ~f:(fun ~key ~data:choices (views, witnesses) ->
+            let views, choices =
+              List.fold_map choices ~init:views ~f:(fun views (conds, value) ->
+                  let views, conds =
+                    List.fold_map conds ~init:views ~f:abstract_resource_views
+                  in
+                  let views, value = abstract_resource_views views value in
+                  (views, (conds, value)))
+            in
+            (views, Map.set witnesses ~key ~data:choices))
+      in
       let existential_vars =
         Set.of_list (module Ident) (List.map var_decls ~f:(fun vd -> vd.var_name))
       in
@@ -760,7 +815,7 @@ and elim_a1 ?(fallbacks = []) (univ_vars : universal_quants) (univ_conds : condi
           (Set.of_list (module Ident) (List.map univ_vars.univ_vars ~f:fst))
       in
       let outer_locals =
-        List.fold univ_conds
+        List.fold closure_conds
           ~init:(Set.empty (module Ident))
           ~f:(fun vars cond -> Set.union vars (Expr.local_vars cond))
       in
@@ -793,8 +848,7 @@ and elim_a1 ?(fallbacks = []) (univ_vars : universal_quants) (univ_conds : condi
       in
       let* env_decls =
         Rewriter.List.map (Set.to_list all_env_vars) ~f:(fun ident ->
-            let* symbol = Rewriter.find (QualIdent.from_ident ident) in
-            let+ var_decl = Rewriter.Symbol.reify_var_decl symbol in
+            let+ var_decl = captured_var views ident in
             (ident, var_decl))
       in
       let env_decls = Map.of_alist_exn (module Ident) env_decls in
@@ -977,6 +1031,9 @@ and elim_a1 ?(fallbacks = []) (univ_vars : universal_quants) (univ_conds : condi
       let notes = List.filter_opt notes @ fallback_notes in
 
       let* skolemized_exprs = generate_skolem_functions skolem_fn_records in
+      let skolemized_exprs =
+        List.map skolemized_exprs ~f:(restore_resource_views views)
+      in
 
       let* temp_skolem_var_decls__wtns_specs_list : (var_decl * expr) list =
         Rewriter.List.map (List.zip_exn var_decls skolemized_exprs)
@@ -1142,19 +1199,22 @@ and elim_a0 ?(resource_fallback = false) (univ_vars : universal_quants)
         | _ -> Error.type_error (Expr.to_loc field_expr) "Expected field identifier."
       in
 
-      let field_elem_type = field_expr |> Expr.to_type |> Type.field_val in
-
       (* Resolve before deriving the heap's name, as at the three Own sites
          above: a witness computed against a manifest field's own heap would
          be computed against an empty one. *)
       let* field_name = Rewriter.resolve field_name in
-      let field_heap_name = field_heap_name field_name in
+      let* field_symbol = Rewriter.find field_name in
+      let* field_elem_type =
+        Rewriter.Symbol.reify_field_type (Expr.to_loc expr) field_symbol
+      in
       let field_heap_type = Type.mk_map (Expr.to_loc expr) Type.ref field_elem_type in
 
       let concrete_expr =
-        Expr.mk_maplookup
-          (Expr.mk_var ~typ:field_heap_type (QualIdent.from_ident field_heap_name))
-          loc_expr
+        let view =
+          Expr.mk_app ~typ:field_heap_type (ResourceView (FieldResource field_name)) []
+        in
+        let lookup = Expr.mk_maplookup view loc_expr in
+        Expr.set_type lookup (Type.field_val (Expr.to_type field_expr))
       in
 
       let relevant_vars =
@@ -1170,7 +1230,7 @@ and elim_a0 ?(resource_fallback = false) (univ_vars : universal_quants)
          fallback for core_witness_comp to use when the expression's type alone
          isn't enough to identify it. *)
       let* field_ra_hint =
-        let* field_symbol = Rewriter.find_and_reify field_name in
+        let* field_symbol = Rewriter.Symbol.reify field_symbol in
         match field_symbol with
         | FieldDef f -> Rewriter.return (Some (ProgUtils.field_get_ra_qual_iden f))
         | _ -> Rewriter.return None
@@ -1211,13 +1271,13 @@ and elim_a0 ?(resource_fallback = false) (univ_vars : universal_quants)
         when Poly.(
                c.call_decl.call_decl_kind = Pred || c.call_decl.call_decl_kind = Invariant)
         ->
-          let pred_heap = pred_heap_name qual_ident in
           let* pred_in_types = ProgUtils.pred_in_types qual_ident in
           let* pred_out_types = ProgUtils.pred_out_types qual_ident in
 
           let* pred_heap_type = ProgUtils.pred_heap_type qual_ident in
           let pred_heap_expr =
-            Expr.mk_var (QualIdent.from_ident pred_heap) ~typ:pred_heap_type
+            Expr.mk_app ~typ:pred_heap_type (ResourceView (PredicateResource qual_ident))
+              []
           in
 
           let* pred_val_destr =
@@ -1770,12 +1830,12 @@ and comprehension_witnesses ?(resource_fallback = false) (exists : var_decl list
 and entry_map ~loc (map_var : var_decl) (key : var_decl) (value : expr) : expr Rewriter.t
     =
   let open Rewriter.Syntax in
+  let views, value = abstract_resource_views (Map.empty (module Ident)) value in
   let* arguments =
     Rewriter.List.map
       (Set.to_list (Set.remove (Expr.local_vars value) key.var_name))
       ~f:(fun ident ->
-        let* symbol = Rewriter.find (QualIdent.from_ident ident) in
-        let+ actual = Rewriter.Symbol.reify_var_decl symbol in
+        let+ actual = captured_var views ident in
         let formal =
           {
             actual with
@@ -1822,7 +1882,7 @@ and entry_map ~loc (map_var : var_decl) (key : var_decl) (value : expr) : expr R
         };
       ]
   in
-  List.hd_exn witnesses
+  restore_resource_views views (List.hd_exn witnesses)
 
 let with_witness_notes (notes : Error.t list) (spec : Stmt.spec) : Stmt.spec =
   match spec.spec_error with
@@ -1953,7 +2013,7 @@ let held_witnesses ~printers (atom : expr) (vds : var_decl list) (held : expr) :
                 if Expr.alpha_equal a h then Some (binds, conds)
                 else Some (binds, Expr.mk_eq ~loc:(Expr.to_loc a) a h :: conds)
               else
-                Option.map (HeapsExplicitTrnsl.match_up_expr ~printers a h mentioned)
+                Option.map (ExpressionMatching.match_up_expr ~printers a h mentioned)
                   ~f:(fun matched ->
                     ( Map.fold matched ~init:binds ~f:(fun ~key ~data:(_, value) binds ->
                           (key, value) :: binds),
@@ -2076,7 +2136,7 @@ let rewrite_one ~follows_assert ~held ~rewrite_stmt (stmt : Stmt.t) : Stmt.t Rew
         in
         match
           Option.bind follows_assert ~f:(fun assertion ->
-              HeapsExplicitTrnsl.match_up_expr ~printers exhale_expr assertion
+              ExpressionMatching.match_up_expr ~printers exhale_expr assertion
                 (existentials exhale_expr))
         with
         | None -> exhale_expr

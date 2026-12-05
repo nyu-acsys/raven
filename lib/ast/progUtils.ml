@@ -808,23 +808,35 @@ let get_data_destrs_from_constr (qual_ident : qual_ident) : qual_ident list t =
         (AstDef.QualIdent.to_loc qual_ident)
         "expected a constructor definition"
 
-let rec expr_preds_mentioned (expr : AstDef.Expr.t) : (QualIdent.t list, 'a) t_ext =
+let expr_preds_mentioned (expr : AstDef.Expr.t) : (QualIdent.t list, 'a) t_ext =
   let open Syntax in
-  match expr with
-  | App (Var qual_ident, _, _) -> (
-      let+ _, (_, symbol, _) = resolve_and_find qual_ident in
-
-      match symbol with
-      | CallDef c -> (
-          match c.call_decl.call_decl_kind with
-          | Pred | Invariant -> [ qual_ident ]
-          | _ -> [])
-      | _ -> [])
-  | App (_, expr_list, _) ->
-      List.fold_right expr_list ~init:[] ~f:(fun expr acc ->
-          let+ expr_predicates = expr_preds_mentioned expr in
-          expr_predicates @ acc)
-  | Binder (_, _, _, expr, _) -> expr_preds_mentioned expr
+  let rec visit bound (expr : AstDef.Expr.t) =
+    match expr with
+    | App (constr, args, _) ->
+        let* own =
+          match constr with
+          | ResourceView (PredicateResource pred) -> return [ pred ]
+          | Var name when not (Set.mem bound name) -> (
+              let+ _, (_, symbol, _) = resolve_and_find name in
+              match symbol with
+              | CallDef { call_decl = { call_decl_kind = Pred | Invariant; _ }; _ } ->
+                  [ name ]
+              | _ -> [])
+          | _ -> return []
+        in
+        visit_many bound own args
+    | Binder (_, vars, triggers, body, _) ->
+        let bound =
+          Base.List.fold vars ~init:bound ~f:(fun bound vd ->
+              Set.add bound (QualIdent.from_ident vd.var_name))
+        in
+        visit_many bound [] (body :: Base.List.concat triggers)
+  and visit_many bound initial exprs =
+    List.fold_right exprs ~init:initial ~f:(fun expr acc ->
+        let+ preds = visit bound expr in
+        preds @ acc)
+  in
+  visit (Set.empty (module QualIdent)) expr
 
 let stmt_preds_mentioned (s : AstDef.Stmt.t) : (QualIdent.t list, 'a) t_ext =
   let open Syntax in

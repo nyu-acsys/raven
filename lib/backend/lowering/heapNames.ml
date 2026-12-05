@@ -23,6 +23,10 @@ let pred_heap_name2 (pred_name : qual_ident) =
   let pred_name_str = ProgUtils.serialize pred_name_str in
   Ident.make Loc.dummy (pred_name_str ^ "$Heap2") 0
 
+let resource_heap_name = function
+  | Expr.FieldResource field -> field_heap_name field
+  | Expr.PredicateResource pred -> pred_heap_name pred
+
 let au_heap_name (callable_name : qual_ident) =
   let callable_name_str = QualIdent.to_string callable_name in
   let callable_name_str = ProgUtils.serialize callable_name_str in
