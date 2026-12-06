@@ -1513,6 +1513,9 @@ module Expr = struct
           | ResourceView (PredicateResource qual_ident) ->
               let+ qual_ident = f qual_ident in
               Expr.ResourceView (Expr.PredicateResource qual_ident)
+          | ResourceView (AtomicUpdateResource qual_ident) ->
+              let+ qual_ident = f qual_ident in
+              Expr.ResourceView (Expr.AtomicUpdateResource qual_ident)
           | _ -> return constr
         in
         Expr.App (constr, expr_list, expr_attr)
@@ -1542,10 +1545,7 @@ module Expr = struct
           | DataTest qual_ident -> Expr.DataTest (f qual_ident)
           | AUPred qual_ident -> Expr.AUPred (f qual_ident)
           | AUPredCommit qual_ident -> Expr.AUPredCommit (f qual_ident)
-          | ResourceView (FieldResource qual_ident) ->
-              Expr.ResourceView (Expr.FieldResource (f qual_ident))
-          | ResourceView (PredicateResource qual_ident) ->
-              Expr.ResourceView (Expr.PredicateResource (f qual_ident))
+          | ResourceView family -> Expr.ResourceView (Expr.map_resource_family ~f family)
           | _ -> constr
         in
         Expr.App (constr, expr_list, expr_attr)

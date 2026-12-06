@@ -722,16 +722,6 @@ let pred_param_types pred_name ~returns =
 let pred_in_types pred_name = pred_param_types pred_name ~returns:false
 let pred_out_types pred_name = pred_param_types pred_name ~returns:true
 
-let pred_heap_type pred_name =
-  let open Syntax in
-  let* pred_in_types = pred_in_types pred_name in
-
-  let+ pred_rep_type = get_pred_utils_rep_type pred_name in
-
-  AstDef.Type.mk_map (QualIdent.to_loc pred_name)
-    (AstDef.Type.mk_prod (QualIdent.to_loc pred_name) pred_in_types)
-    (AstDef.Type.mk_var pred_rep_type)
-
 let rec is_expr_pure (expr : expr) : (bool, 'a) t_ext =
   let open Syntax in
   match expr with

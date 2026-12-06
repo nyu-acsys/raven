@@ -44,27 +44,6 @@ let unsupported_expr_error (expr : Expr.t) : 'a =
   Error.error (Expr.to_loc expr)
     ("Unsupported expression under inhale/exhale: " ^ Expr.to_source_string expr)
 
-(* UnitAgree uses a nullary presence chunk for invariants without output values.
-   Ordinary predicates still count folds, including when their output tuple is empty. *)
-let mk_pred_new_chunk ~loc (call_decl_kind : Callable.call_kind)
-    (heap_elem_type : type_expr) (pred_ra_constr : qual_ident) (out_args : expr list) :
-    expr =
-  match call_decl_kind with
-  | Invariant when List.is_empty out_args ->
-      let constructor =
-        QualIdent.append Predefs.lowering_unit_agree_mod_qual_ident
-          Predefs.lib_agree_constr_ident
-      in
-      Expr.mk_app ~loc ~typ:heap_elem_type (Expr.DataConstr constructor) []
-  | Pred when List.is_empty out_args -> Expr.set_type (Expr.mk_int ~loc 1) heap_elem_type
-  | Pred ->
-      Expr.mk_app ~loc ~typ:heap_elem_type (Expr.DataConstr pred_ra_constr)
-        [ Expr.mk_int 1; Expr.mk_tuple out_args ]
-  | Invariant ->
-      Expr.mk_app ~loc ~typ:heap_elem_type (Expr.DataConstr pred_ra_constr)
-        [ Expr.mk_tuple out_args ]
-  | _ -> Error.internal_error loc "Expected a predicate or invariant definition"
-
 (** Whether [expr] holds each of the variables of [universal_quants] as a component, which
     makes it injective in them regardless of any guard. *)
 let trivially_injective (universal_quants : universal_quants) (expr : expr) =
@@ -714,7 +693,8 @@ let inhale_iterated_invariant ~loc ~comment (universal_quants : universal_quants
   let in_tuple = Expr.mk_tuple (List.map in_vars ~f:Expr.from_var_decl) in
   let ins = Expr.mk_tuple (List.take args (List.length in_types)) in
   let chunk =
-    mk_pred_new_chunk ~loc c.call_decl.call_decl_kind heap_elem_type ra_constr
+    ResourceDescriptor.predicate_chunk ~loc c.call_decl.call_decl_kind heap_elem_type
+      ra_constr
       (List.drop args (List.length in_types))
   in
   let+ choice =
@@ -778,7 +758,8 @@ let exhale_iterated_invariant ~loc ~comment ~spec_error
     Expr.mk_maplookup ~loc heap (Expr.mk_tuple (List.take args (List.length in_types)))
   in
   let chunk =
-    mk_pred_new_chunk ~loc c.call_decl.call_decl_kind heap_elem_type ra_constr
+    ResourceDescriptor.predicate_chunk ~loc c.call_decl.call_decl_kind heap_elem_type
+      ra_constr
       (List.drop args (List.length in_types))
   in
   Stmt.mk_assert_expr ~loc ~cmnt:comment ~spec_error
@@ -792,255 +773,6 @@ let assume_empty_heap ~loc (heap : var_decl) (id : expr) =
   in
   let empty = Expr.mk_binder ~loc ~typ:heap.var_type Compr [ key ] id in
   Stmt.mk_assume_expr ~loc (Expr.mk_eq ~loc (Expr.from_var_decl heap) empty)
-
-(* The utils module of a heap of [ra] chunks indexed by [in_arg_typ]: an instance of
-   [Library.HeapUtils], or of [Library.FracHeapUtils] for a fractional field. *)
-let generate_utils_module ~(is_field : bool) ?(is_frac_field = false) (mod_ident : ident)
-    (ra_qual_ident : qual_ident) ?(in_arg_typ = Type.ref) (loc : location) :
-    Module.symbol Rewriter.t =
-  assert ((not is_field) || (is_field && Type.equal in_arg_typ Type.ref));
-  let open Rewriter.Syntax in
-  let+ utils_functor, args =
-    if is_frac_field then
-      Rewriter.return
-        (Predefs.lowering_frac_heap_utils_mod_qual_ident, [ Module.ModArg ra_qual_ident ])
-    else
-      let+ in_arg_type_module =
-        ProgUtils.intros_type_module ~loc ~f:Typing.check_symbol in_arg_typ
-      in
-      ( Predefs.lowering_heap_utils_mod_qual_ident,
-        [ Module.ModArg ra_qual_ident; Module.ModArg in_arg_type_module ] )
-  in
-  Module.ModInst
-    (Module.mk_mod_inst ~name:mod_ident ~typ:utils_functor ~def:(utils_functor, args) ~loc
-       ())
-
-let rewrite_add_field_utils (symbol : Module.symbol) : Module.symbol Rewriter.t =
-  let open Rewriter.Syntax in
-  match symbol with
-  (* A manifest field shares the target's heap and utils module; generating a
-     second set keyed on the alias would defeat the point. *)
-  | FieldDef { field_alias = Some _; _ } -> Rewriter.return symbol
-  | FieldDef f ->
-      let* printers = Rewriter.current_printers in
-      let* utils_module =
-        let is_field_def_real_heap = ProgUtils.is_field_def_real_heap ~printers f in
-        let ra_qual_ident = ProgUtils.field_get_ra_qual_iden f in
-        let mod_ident = ProgUtils.field_utils_module_ident f.field_name in
-        generate_utils_module ~is_field:true ~is_frac_field:is_field_def_real_heap
-          mod_ident ra_qual_ident f.field_loc
-      in
-
-      let* _ =
-        Rewriter.introduce_typecheck_symbol ~loc:f.field_loc ~f:Typing.check_symbol
-          utils_module
-      in
-
-      Rewriter.return symbol
-  | _ -> Rewriter.return symbol
-
-let rewrite_add_pred_utils (c : Callable.t) : Callable.t Rewriter.t =
-  let open Rewriter.Syntax in
-  match c.call_decl.call_decl_kind with
-  | Pred | Invariant ->
-      let loc = c.call_decl.call_decl_loc in
-
-      let* pred_heap_ra =
-        if
-          Poly.(c.call_decl.call_decl_kind = Invariant)
-          && List.is_empty c.call_decl.call_decl_returns
-        then
-          (* Preserve invariant presence without a generic unit payload. *)
-          let unit_pred_ra =
-            Module.ModInst
-              (Module.mk_mod_inst
-                 ~name:(ProgUtils.pred_to_ra_mod_ident ~loc c.call_decl.call_decl_name)
-                 ~typ:Predefs.lowering_unit_agree_mod_qual_ident
-                 ~def:(Predefs.lowering_unit_agree_mod_qual_ident, [])
-                 ~loc ())
-          in
-          Rewriter.introduce_typecheck_symbol ~loc ~f:Typing.check_symbol unit_pred_ra
-        else if
-          Poly.(c.call_decl.call_decl_kind = Pred)
-          && List.is_empty c.call_decl.call_decl_returns
-        then
-          (* Unlike Invariant above, a no-return-arg Pred still needs real counting
-             (see mk_pred_new_chunk's doc comment for why folding it can't be made
-             idempotent), just not CountAgree's data-constructor wrapping around a
-             value that's always (): `Library.Nat` -- rep type plain Int, no datatype
-             at all -- is exactly CountAgree[()] with that wrapping stripped off:
-             its comp/frame/valid are literally CountAgree's, specialized to a value
-             that always agrees with itself. Nat takes no type argument. *)
-          let instantiated_pred_heap_ra =
-            Module.ModInst
-              (Module.mk_mod_inst
-                 ~name:(ProgUtils.pred_to_ra_mod_ident ~loc c.call_decl.call_decl_name)
-                 ~typ:Predefs.lib_cancellative_ra_mod_qual_ident
-                 ~def:(Predefs.lib_nat_mod_qual_ident, [])
-                 ~loc ())
-          in
-          Rewriter.introduce_typecheck_symbol ~loc ~f:Typing.check_symbol
-            instantiated_pred_heap_ra
-        else
-          let pred_ret_type =
-            Type.mk_prod c.call_decl.call_decl_loc
-              (List.map c.call_decl.call_decl_returns ~f:(fun var_decl ->
-                   var_decl.var_type))
-          in
-
-          let* pred_ret_type_module =
-            ProgUtils.intros_type_module ~loc:c.call_decl.call_decl_loc
-              ~f:Typing.check_symbol pred_ret_type
-          in
-
-          let mod_inst_type, mod_inst_def_ra =
-            match c.call_decl.call_decl_kind with
-            | Pred ->
-                ( Predefs.lib_cancellative_ra_mod_qual_ident,
-                  Predefs.lib_countAgreeRA_mod_qual_ident )
-            | Invariant ->
-                (Predefs.lib_lattice_ra_mod_qual_ident, Predefs.lib_agree_mod_qual_ident)
-            | _ -> Error.internal_error loc "Expected a predicate or invariant"
-          in
-
-          let instantiated_pred_heap_ra =
-            Module.ModInst
-              (Module.mk_mod_inst
-                 ~name:(ProgUtils.pred_to_ra_mod_ident ~loc c.call_decl.call_decl_name)
-                 ~typ:mod_inst_type
-                 ~def:(mod_inst_def_ra, [ Module.ModArg pred_ret_type_module ])
-                 ~loc ())
-          in
-
-          Rewriter.introduce_typecheck_symbol ~loc ~f:Typing.check_symbol
-            instantiated_pred_heap_ra
-      in
-      let* () =
-        Rewriter.Logs.debug (fun printers m ->
-            m "Generated pred heap RA module: %a" QualIdent.pr pred_heap_ra)
-      in
-
-      let in_arg_typ =
-        Type.mk_prod c.call_decl.call_decl_loc
-          (List.map c.call_decl.call_decl_formals ~f:(fun var_decl -> var_decl.var_type))
-      in
-
-      let* utils_module =
-        generate_utils_module ~is_field:false
-          (ProgUtils.pred_utils_module_ident c.call_decl.call_decl_name)
-          pred_heap_ra ~in_arg_typ loc
-      in
-
-      let* _ =
-        Rewriter.introduce_typecheck_symbol ~loc ~f:Typing.check_symbol utils_module
-      in
-
-      Rewriter.return c
-  | _ -> Rewriter.return c
-
-let rewrite_add_pred_alias_utils (symbol : Module.symbol) : Module.symbol Rewriter.t =
-  let open Rewriter.Syntax in
-  match symbol with
-  | CallDef
-      {
-        call_decl =
-          {
-            call_decl_alias = Some target;
-            call_decl_kind = Pred | Invariant;
-            call_decl_name;
-            call_decl_loc;
-            _;
-          };
-        _;
-      } ->
-      (* The alias shares its target's heap and synthesized modules. *)
-      let* ra = ProgUtils.pred_get_ra_qual_iden target in
-      let* utils = ProgUtils.get_pred_utils_module target in
-      let alias name target =
-        Module.ModInst
-          (Module.mk_mod_binding ~name ~typ:target ~definition:(Module.Alias target)
-             ~loc:call_decl_loc ())
-      in
-      let* _ =
-        Rewriter.introduce_typecheck_symbol ~loc:call_decl_loc ~f:Typing.check_symbol
-          (alias (ProgUtils.pred_to_ra_mod_ident ~loc:call_decl_loc call_decl_name) ra)
-      in
-      let* _ =
-        Rewriter.introduce_typecheck_symbol ~loc:call_decl_loc ~f:Typing.check_symbol
-          (alias (ProgUtils.pred_utils_module_ident call_decl_name) utils)
-      in
-      Rewriter.return symbol
-  | _ -> Rewriter.return symbol
-
-let rewrite_add_atomics_utils (c : Callable.t) : Callable.t Rewriter.t =
-  let open Rewriter.Syntax in
-  match c.call_decl.call_decl_kind with
-  | Proc ->
-      if not (Callable.is_atomic c.call_decl) then Rewriter.return c
-      else
-        let loc = c.call_decl.call_decl_loc in
-
-        let proc_concrete_args_typ =
-          Type.mk_prod c.call_decl.call_decl_loc
-            (List.filter_map c.call_decl.call_decl_formals ~f:(fun var_decl ->
-                 if var_decl.var_implicit then None else Some var_decl.var_type))
-        in
-
-        let* proc_conrete_args_type_module =
-          ProgUtils.intros_type_module ~loc:c.call_decl.call_decl_loc
-            ~f:Typing.check_symbol proc_concrete_args_typ
-        in
-
-        let proc_ret_type =
-          Type.mk_prod c.call_decl.call_decl_loc
-            (List.map c.call_decl.call_decl_returns ~f:(fun var_decl -> var_decl.var_type))
-        in
-
-        let* proc_ret_type_module =
-          ProgUtils.intros_type_module ~loc:c.call_decl.call_decl_loc
-            ~f:Typing.check_symbol proc_ret_type
-        in
-
-        let instantiated_au_proc_heap_ra =
-          Module.ModInst
-            (Module.mk_mod_inst
-               ~name:(ProgUtils.au_to_ra_mod_ident ~loc c.call_decl.call_decl_name)
-               ~typ:Predefs.lib_ra_mod_qual_ident
-               ~def:
-                 ( Predefs.lowering_atomic_token_ra_mod_qual_ident,
-                   [
-                     Module.ModArg proc_conrete_args_type_module;
-                     Module.ModArg proc_ret_type_module;
-                   ] )
-               ~loc ())
-        in
-
-        let* au_proc_heap_ra =
-          Rewriter.introduce_typecheck_symbol ~loc ~f:Typing.check_symbol
-            instantiated_au_proc_heap_ra
-        in
-        let* () =
-          Rewriter.Logs.debug (fun printers m ->
-              m "Generated au heap RA module: %a" printers.pr_symbol
-                instantiated_au_proc_heap_ra)
-        in
-
-        let in_arg_typ =
-          Type.atomic_token (QualIdent.from_ident c.call_decl.call_decl_name)
-        in
-
-        let* utils_module =
-          generate_utils_module ~is_field:false
-            (ProgUtils.au_utils_module_ident c.call_decl.call_decl_name)
-            au_proc_heap_ra ~in_arg_typ loc
-        in
-
-        let* _ =
-          Rewriter.introduce_typecheck_symbol ~loc ~f:Typing.check_symbol utils_module
-        in
-
-        Rewriter.return c
-  | _ -> Rewriter.return c
 
 let introduce_heaps_in_stmts ~loc ~fields_list ~preds_list ~au_preds_list body :
     Stmt.t Rewriter.t =
@@ -1441,23 +1173,13 @@ let rec rewrite_fpu (stmt : Stmt.t) : Stmt.t Rewriter.t =
       in
 
       let field_expr = Expr.mk_var ~typ:field_symbol.field_type fpu_desc.fpu_field in
-
-      let fpu_allowed_qual_iden =
-        let field_ra = ProgUtils.field_get_ra_qual_iden field_symbol in
-        ProgUtils.get_ra_fpu_allowed_qual_ident field_ra
-      in
+      let* resource = ResourceDescriptor.field fpu_desc.fpu_field in
 
       let old_val =
         match fpu_desc.fpu_old_val with
         | Some expr -> expr
         | None ->
-            let view =
-              Expr.mk_app
-                ~typ:
-                  (Type.mk_map stmt.stmt_loc Type.ref
-                     (Type.field_val field_symbol.field_type))
-                (ResourceView (FieldResource fpu_desc.fpu_field)) []
-            in
+            let view = ResourceDescriptor.view ~loc:stmt.stmt_loc resource in
             Expr.mk_maplookup ~loc:stmt.stmt_loc view fpu_desc.fpu_ref
       in
 
@@ -1470,7 +1192,7 @@ let rec rewrite_fpu (stmt : Stmt.t) : Stmt.t Rewriter.t =
         Stmt.mk_assert_expr ~loc:stmt.stmt_loc
           ~cmnt:("FPU stmt: " ^ Stmt.to_string stmt)
           ~spec_error:[ Stmt.mk_const_spec_error error ]
-          (Expr.mk_app ~loc:stmt.stmt_loc ~typ:Type.bool (Expr.Var fpu_allowed_qual_iden)
+          (Expr.mk_app ~loc:stmt.stmt_loc ~typ:Type.bool (Expr.Var resource.fpu_allowed)
              [ old_val; fpu_desc.fpu_new_val ])
       in
 
@@ -1774,145 +1496,105 @@ module ScalarResource = struct
   let decode (expr : expr) : t option Rewriter.t =
     let open Rewriter.Syntax in
     let loc = Expr.to_loc expr in
-    let make ?(cancellative = false) ?(exclusive = false) ?null_identity encoding
-        heap_name scratch_name key chunk comp frame compare ra error =
-      let heap_expr name =
-        let* symbol = Rewriter.find (QualIdent.from_ident name) in
-        let+ var_decl = Rewriter.Symbol.reify_var_decl symbol in
-        Expr.from_var_decl var_decl
-      in
-      let* heap = heap_expr heap_name in
-      let+ scratch = heap_expr scratch_name in
-      Some
-        {
-          encoding;
-          cancellative;
-          exclusive;
-          heap;
-          scratch;
-          key;
-          chunk;
-          comp;
-          frame;
-          compare;
-          valid_chunk = ProgUtils.get_ra_valid_fn_qual_ident ra;
-          null_identity;
-          error;
-        }
-    in
-    match expr with
-    | App (Own, [ key; field; chunk ], _) ->
-        let* name = Rewriter.resolve (Expr.to_qual_ident field) in
-        let* comp = ProgUtils.get_field_utils_comp name in
-        let* frame = ProgUtils.get_field_utils_frame name in
-        let* compare = ProgUtils.get_field_utils_heapchunk_compare name in
-        let* field = Rewriter.find_and_reify_field name in
-        let ra = ProgUtils.field_get_ra_qual_iden field in
-        let* printers = Rewriter.current_printers in
-        let* null_identity =
-          if ProgUtils.is_field_def_real_heap ~printers field then
-            let+ id = ProgUtils.get_field_utils_id name in
-            Some id
-          else Rewriter.return None
+    let* decoded = ResourceDescriptor.decode expr in
+    match decoded with
+    | None -> Rewriter.return None
+    | Some ({ resource; key; payload } as atom) -> (
+        let make ?(cancellative = false) ?(exclusive = false) ?null_identity encoding
+            scratch_name chunk comp frame compare error =
+          let heap_expr name =
+            let* symbol = Rewriter.find (QualIdent.from_ident name) in
+            let+ var_decl = Rewriter.Symbol.reify_var_decl symbol in
+            Expr.from_var_decl var_decl
+          in
+          let* heap = heap_expr (resource_heap_name resource.family) in
+          let+ scratch = heap_expr scratch_name in
+          Some
+            {
+              encoding;
+              cancellative;
+              exclusive;
+              heap;
+              scratch;
+              key;
+              chunk;
+              comp;
+              frame;
+              compare;
+              valid_chunk = resource.valid;
+              null_identity;
+              error;
+            }
         in
-        let* symbol = Rewriter.find ra in
-        let origin, _, _ = symbol in
-        let implements interface =
-          Rewriter.Symbol.extract symbol ~f:(fun _ _ -> function
-            | ModDef m ->
-                Set.mem m.mod_decl.mod_decl_interfaces interface
-                || QualIdent.(origin = interface)
-            | _ -> false)
+        let empty chunk =
+          Expr.mk_app ~loc ~typ:(Expr.to_type chunk) (Var resource.id) []
         in
-        let lattice = implements Predefs.lib_lattice_ra_mod_qual_ident in
-        let cancellative = implements Predefs.lib_cancellative_ra_mod_qual_ident in
-        let encoding =
-          match chunk with
-          | App (DataConstr constructor, [ value; amount ], _)
-            when Predefs.is_lib_frac_mod origin
-                 && Ident.(
-                      QualIdent.unqualify constructor
-                      = Predefs.lib_frac_chunk_constr_ident) ->
-              Counted
-                {
-                  constructor;
-                  value_projection =
-                    QualIdent.append ra Predefs.lib_frac_chunk_destr1_ident;
-                  amount_projection =
-                    QualIdent.append ra Predefs.lib_frac_chunk_destr2_ident;
-                  value;
-                  amount;
-                  empty =
-                    Expr.mk_app ~loc ~typ:(Expr.to_type chunk)
-                      (Var (ProgUtils.get_ra_id ra))
-                      [];
-                  zero = Expr.mk_real ~loc 0.;
-                  limit = Some (Expr.mk_real ~loc 1.);
-                  amount_first = false;
-                }
-          | _ -> if lattice then Lattice else Generic
-        in
-        (* A full fraction, or an exclusive chunk: two at one key are invalid. *)
-        let exclusive =
-          match (encoding, chunk) with
-          | Counted { amount = App (Real q, [], _); _ }, _ -> Float.equal q 1.
-          | _, App (DataConstr ctor, [ _ ], _) ->
-              QualIdent.equal origin Predefs.lib_excl_mod_qual_ident
-              && String.equal (Ident.name (QualIdent.unqualify ctor)) "excl"
-          | _ -> false
-        in
-        make ~cancellative ~exclusive ?null_identity encoding (field_heap_name name)
-          (field_heap_name2 name) key chunk comp frame compare ra
-          "This own predicate may not hold"
-    | App (((AUPred name | AUPredCommit name) as constr), key :: args, _) ->
-        let* name = Rewriter.resolve name in
-        let* rep = ProgUtils.get_au_utils_rep_type name in
-        let typ = Type.mk_var rep in
-        let* chunk =
-          match (constr, args) with
-          | AUPred _, [ args ] ->
-              let+ constr = ProgUtils.au_ra_uncommitted_constr_qual_ident loc name in
-              Expr.mk_app ~loc ~typ (DataConstr constr) [ args ]
-          | AUPredCommit _, [ args; ret ] ->
-              let+ constr = ProgUtils.au_ra_committed_constr_qual_ident loc name in
-              Expr.mk_app ~loc ~typ (DataConstr constr) [ args; ret ]
-          | _ -> unsupported_expr_error expr
-        in
-        let* comp = ProgUtils.get_au_utils_comp loc name in
-        let* frame = ProgUtils.get_au_utils_frame name in
-        let* compare = ProgUtils.get_au_utils_heapchunk_compare name in
-        let* ra = ProgUtils.au_get_ra_qual_iden name in
-        make Generic (au_heap_name name) (au_heap_name2 name) key chunk comp frame compare
-          ra "This atomic update predicate may not hold"
-    | App (Var name, args, _) ->
-        let* symbol = Rewriter.find name in
-        begin match Rewriter.Symbol.orig_symbol symbol with
-        | CallDef c
-          when Poly.(
-                 c.call_decl.call_decl_kind = Pred
-                 || c.call_decl.call_decl_kind = Invariant) ->
-            let* name = Rewriter.resolve name in
-            let* rep = ProgUtils.get_pred_utils_rep_type name in
-            let input_count = List.length c.call_decl.call_decl_formals in
-            let* constr = ProgUtils.pred_ra_constr_qual_ident loc name in
-            let ins, outs = List.split_n args input_count in
-            let key = Expr.mk_tuple ~loc ins in
-            let chunk =
-              mk_pred_new_chunk ~loc c.call_decl.call_decl_kind (Type.mk_var rep) constr
-                outs
+        match (resource.family, payload) with
+        | FieldResource name, ResourceDescriptor.Field chunk ->
+            let* comp = ProgUtils.get_field_utils_comp name in
+            let* frame = ProgUtils.get_field_utils_frame name in
+            let* compare = ProgUtils.get_field_utils_heapchunk_compare name in
+            let* null_identity =
+              if resource.null_is_identity then
+                let+ id = ProgUtils.get_field_utils_id name in
+                Some id
+              else Rewriter.return None
             in
+            let ra = resource.ra in
+            let* symbol = Rewriter.find ra in
+            let origin, _, _ = symbol in
+            let implements interface =
+              Rewriter.Symbol.extract symbol ~f:(fun _ _ -> function
+                | ModDef m ->
+                    Set.mem m.mod_decl.mod_decl_interfaces interface
+                    || QualIdent.(origin = interface)
+                | _ -> false)
+            in
+            let lattice = implements Predefs.lib_lattice_ra_mod_qual_ident in
+            let cancellative = implements Predefs.lib_cancellative_ra_mod_qual_ident in
+            let encoding =
+              match chunk with
+              | App (DataConstr constructor, [ value; amount ], _)
+                when Predefs.is_lib_frac_mod origin
+                     && Ident.(
+                          QualIdent.unqualify constructor
+                          = Predefs.lib_frac_chunk_constr_ident) ->
+                  Counted
+                    {
+                      constructor;
+                      value_projection =
+                        QualIdent.append ra Predefs.lib_frac_chunk_destr1_ident;
+                      amount_projection =
+                        QualIdent.append ra Predefs.lib_frac_chunk_destr2_ident;
+                      value;
+                      amount;
+                      empty = empty chunk;
+                      zero = Expr.mk_real ~loc 0.;
+                      limit = Some (Expr.mk_real ~loc 1.);
+                      amount_first = false;
+                    }
+              | _ -> if lattice then Lattice else Generic
+            in
+            (* A full fraction, or an exclusive chunk: two at one key are invalid. *)
+            let exclusive =
+              match (encoding, chunk) with
+              | Counted { amount = App (Real q, [], _); _ }, _ -> Float.equal q 1.
+              | _, App (DataConstr ctor, [ _ ], _) ->
+                  QualIdent.equal origin Predefs.lib_excl_mod_qual_ident
+                  && String.equal (Ident.name (QualIdent.unqualify ctor)) "excl"
+              | _ -> false
+            in
+            make ~cancellative ~exclusive ?null_identity encoding (field_heap_name2 name)
+              chunk comp frame compare "This own predicate may not hold"
+        | PredicateResource name, Predicate { kind; constructor; outputs } ->
+            let* rep = ProgUtils.get_pred_utils_rep_type name in
+            let chunk = ResourceDescriptor.chunk ~loc ~typ:(Type.mk_var rep) atom in
             let* comp = ProgUtils.get_pred_utils_comp name in
             let* frame = ProgUtils.get_pred_utils_frame name in
             let* compare = ProgUtils.get_pred_utils_heapchunk_compare name in
-            let* ra = ProgUtils.pred_get_ra_qual_iden name in
             let* encoding =
-              match (c.call_decl.call_decl_kind, outs) with
-              | Invariant, _ ->
-                  Rewriter.return
-                    (Persistent
-                       (Expr.mk_app ~loc ~typ:(Expr.to_type chunk)
-                          (Var (ProgUtils.get_ra_id ra))
-                          []))
+              match (kind, outputs) with
+              | Invariant, _ -> Rewriter.return (Persistent (empty chunk))
               | Pred, [] -> Rewriter.return Counter
               | Pred, _ ->
                   let* amount_projection =
@@ -1923,26 +1605,29 @@ module ScalarResource = struct
                   in
                   Counted
                     {
-                      constructor = constr;
+                      constructor;
                       value_projection;
                       amount_projection;
-                      value = Expr.mk_tuple ~loc outs;
+                      value = Expr.mk_tuple ~loc outputs;
                       amount = Expr.mk_int ~loc 1;
-                      empty =
-                        Expr.mk_app ~loc ~typ:(Expr.to_type chunk)
-                          (Var (ProgUtils.get_ra_id ra))
-                          [];
+                      empty = empty chunk;
                       zero = Expr.mk_int ~loc 0;
                       limit = None;
                       amount_first = true;
                     }
               | _ -> Rewriter.return Generic
             in
-            make encoding (pred_heap_name name) (pred_heap_name2 name) key chunk comp
-              frame compare ra "This predicate may not hold"
-        | _ -> Rewriter.return None
-        end
-    | _ -> Rewriter.return None
+            make encoding (pred_heap_name2 name) chunk comp frame compare
+              "This predicate may not hold"
+        | AtomicUpdateResource name, Atomic_update _ ->
+            let* rep = ProgUtils.get_au_utils_rep_type name in
+            let chunk = ResourceDescriptor.chunk ~loc ~typ:(Type.mk_var rep) atom in
+            let* comp = ProgUtils.get_au_utils_comp loc name in
+            let* frame = ProgUtils.get_au_utils_frame name in
+            let* compare = ProgUtils.get_au_utils_heapchunk_compare name in
+            make Generic (au_heap_name2 name) chunk comp frame compare
+              "This atomic update predicate may not hold"
+        | _ -> Error.internal_error loc "Mismatched resource family and payload")
 
   let apply ~loc fn args = Expr.mk_app ~loc ~typ:Type.bool (Var fn) args
   let arithmetic ~loc op a b = Expr.mk_app ~loc ~typ:(Expr.to_type a) op [ a; b ]
@@ -3185,8 +2870,8 @@ module TrnslInhale = struct
                     in
 
                     let new_chunk =
-                      mk_pred_new_chunk ~loc c.call_decl.call_decl_kind heap_elem_type
-                        pred_ra_constr actual_arg_out_exprs_subst
+                      ResourceDescriptor.predicate_chunk ~loc c.call_decl.call_decl_kind
+                        heap_elem_type pred_ra_constr actual_arg_out_exprs_subst
                     in
 
                     Stmt.mk_assume_expr ~loc
@@ -3463,8 +3148,8 @@ module TrnslInhale = struct
 
         let assume_stmt =
           let new_chunk =
-            mk_pred_new_chunk ~loc c.call_decl.call_decl_kind heap_elem_type
-              pred_ra_constr (List.drop args input_count)
+            ResourceDescriptor.predicate_chunk ~loc c.call_decl.call_decl_kind
+              heap_elem_type pred_ra_constr (List.drop args input_count)
           in
 
           Stmt.mk_assume_expr ~loc
@@ -4365,8 +4050,8 @@ module TrnslExhale = struct
                     in
 
                     let new_chunk =
-                      mk_pred_new_chunk ~loc c.call_decl.call_decl_kind heap_elem_type
-                        pred_ra_constr actual_arg_out_exprs_subst
+                      ResourceDescriptor.predicate_chunk ~loc c.call_decl.call_decl_kind
+                        heap_elem_type pred_ra_constr actual_arg_out_exprs_subst
                     in
 
                     Stmt.mk_assume_expr ~loc

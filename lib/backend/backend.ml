@@ -2,8 +2,16 @@
     with an SMT solver. *)
 
 module Lowering = Lowering
+module ResourceProgram = ResourceProgram
 module Smt = Smt
-module Checker = Checker
+
+module Checker = struct
+  include Checker
+
+  let check_module ?(check_procedure = VcgProcedure.check) =
+    Checker.check_module ~check_procedure
+end
+
 module CheckerContext = CheckerContext
 module Counterexample = Counterexample
 module Dependencies = Dependencies

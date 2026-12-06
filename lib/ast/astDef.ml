@@ -841,8 +841,16 @@ type var_decl = Type.var_decl [@@deriving compare]
 module Expr = struct
   type expr_ext = ..
 
-  type resource_family = FieldResource of QualIdent.t | PredicateResource of QualIdent.t
+  type resource_family =
+    | FieldResource of QualIdent.t
+    | PredicateResource of QualIdent.t
+    | AtomicUpdateResource of QualIdent.t
   [@@deriving compare, equal]
+
+  let map_resource_family ~f = function
+    | FieldResource name -> FieldResource (f name)
+    | PredicateResource name -> PredicateResource (f name)
+    | AtomicUpdateResource name -> AtomicUpdateResource (f name)
 
   let compare_expr_ext (c1 : expr_ext) (c2 : expr_ext) =
     Stdlib.compare
@@ -1013,7 +1021,7 @@ module Expr = struct
     | DataTest id -> "is " ^ qual_ident_to_string id
     (*| Call (id, _) -> "call " ^ qual_ident_to_string id*)
     | Read -> "read"
-    | ResourceView (FieldResource id | PredicateResource id) ->
+    | ResourceView (FieldResource id | PredicateResource id | AtomicUpdateResource id) ->
         "resource_view<" ^ qual_ident_to_string id ^ ">"
     | Uminus -> "-"
     | ToReal -> "to_real"
@@ -1615,9 +1623,7 @@ module Expr = struct
         | DataConstr name -> DataConstr (fct name)
         | DataDestr name -> DataDestr (fct name)
         | DataTest name -> DataTest (fct name)
-        | ResourceView (FieldResource name) -> ResourceView (FieldResource (fct name))
-        | ResourceView (PredicateResource name) ->
-            ResourceView (PredicateResource (fct name))
+        | ResourceView family -> ResourceView (map_resource_family ~f:fct family)
         | _ -> constr
       in
       App (constr, args, attr)
@@ -1655,9 +1661,7 @@ module Expr = struct
         | DataTest name -> DataTest (f name)
         | AUPred name -> AUPred (f name)
         | AUPredCommit name -> AUPredCommit (f name)
-        | ResourceView (FieldResource name) -> ResourceView (FieldResource (f name))
-        | ResourceView (PredicateResource name) ->
-            ResourceView (PredicateResource (f name))
+        | ResourceView family -> ResourceView (map_resource_family ~f family)
         | _ -> constr
       in
       App (constr, args, attr a)
@@ -1881,7 +1885,8 @@ module Expr = struct
             | DataTest id
             | AUPred id
             | AUPredCommit id
-            | ResourceView (FieldResource id | PredicateResource id) ),
+            | ResourceView
+                (FieldResource id | PredicateResource id | AtomicUpdateResource id) ),
             ts,
             _ ) ->
           (* Unlike [Var], never locally bound -- a data constructor/destructor/tester or
@@ -1949,8 +1954,9 @@ module Expr = struct
 
   let rec au_preds (expr : t) : QualIdentSet.t =
     match expr with
-    | App (AUPred id, _, _) -> Set.singleton (module QualIdent) id
-    | App (AUPredCommit id, _, _) -> Set.singleton (module QualIdent) id
+    | App ((AUPred id | AUPredCommit id | ResourceView (AtomicUpdateResource id)), _, _)
+      ->
+        Set.singleton (module QualIdent) id
     | App (_, es, _) -> Set.union_list (module QualIdent) (List.map es ~f:au_preds)
     | Binder (_, _, _, e, _) -> au_preds e
 

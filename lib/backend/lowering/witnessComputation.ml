@@ -1202,17 +1202,10 @@ and elim_a0 ?(resource_fallback = false) (univ_vars : universal_quants)
       (* Resolve before deriving the heap's name, as at the three Own sites
          above: a witness computed against a manifest field's own heap would
          be computed against an empty one. *)
-      let* field_name = Rewriter.resolve field_name in
-      let* field_symbol = Rewriter.find field_name in
-      let* field_elem_type =
-        Rewriter.Symbol.reify_field_type (Expr.to_loc expr) field_symbol
-      in
-      let field_heap_type = Type.mk_map (Expr.to_loc expr) Type.ref field_elem_type in
+      let* resource = ResourceDescriptor.field field_name in
 
       let concrete_expr =
-        let view =
-          Expr.mk_app ~typ:field_heap_type (ResourceView (FieldResource field_name)) []
-        in
+        let view = ResourceDescriptor.view ~loc:(Expr.to_loc expr) resource in
         let lookup = Expr.mk_maplookup view loc_expr in
         Expr.set_type lookup (Type.field_val (Expr.to_type field_expr))
       in
@@ -1229,15 +1222,8 @@ and elim_a0 ?(resource_fallback = false) (univ_vars : universal_quants)
          identity. Look the RA up directly from the field declaration itself as a
          fallback for core_witness_comp to use when the expression's type alone
          isn't enough to identify it. *)
-      let* field_ra_hint =
-        let* field_symbol = Rewriter.Symbol.reify field_symbol in
-        match field_symbol with
-        | FieldDef f -> Rewriter.return (Some (ProgUtils.field_get_ra_qual_iden f))
-        | _ -> Rewriter.return None
-      in
-
       let* witnesses =
-        core_witness_comp ~ra_hint:field_ra_hint ~resource_fallback relevant_vars
+        core_witness_comp ~ra_hint:(Some resource.ra) ~resource_fallback relevant_vars
           concrete_expr val_expr false
       in
 
@@ -1274,10 +1260,9 @@ and elim_a0 ?(resource_fallback = false) (univ_vars : universal_quants)
           let* pred_in_types = ProgUtils.pred_in_types qual_ident in
           let* pred_out_types = ProgUtils.pred_out_types qual_ident in
 
-          let* pred_heap_type = ProgUtils.pred_heap_type qual_ident in
+          let* resource = ResourceDescriptor.predicate qual_ident in
           let pred_heap_expr =
-            Expr.mk_app ~typ:pred_heap_type (ResourceView (PredicateResource qual_ident))
-              []
+            ResourceDescriptor.view ~loc:(QualIdent.to_loc qual_ident) resource
           in
 
           let* pred_val_destr =
