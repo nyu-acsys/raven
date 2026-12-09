@@ -382,6 +382,15 @@ module Member = struct
       ~parameters:(Ast.Module.parameters_of_formals params)
       ?interface ?implements ?sealed name members
 
+  let functor_member ~loc ~params name (signature, args) =
+    let params = List.map params ~f:(fun (param, typ) -> S.Module.param ~loc param typ) in
+    S.Module.symbol
+      (S.Module.abstract_functor
+         (S.Module.header_with_parameters ~loc
+            ~parameters:(Ast.Module.parameters_of_formals params)
+            ~implements:[ (signature, List.map args ~f:S.Module.arg) ]
+            name))
+
   let unit_factory ~loc ?interface ?implements ?sealed name members =
     module_with_parameters ~loc ~parameters:Ast.Module.UnitParameter ?interface
       ?implements ?sealed name members

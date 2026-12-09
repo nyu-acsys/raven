@@ -272,3 +272,8 @@
  (name region_ancestry_api)
  (modules region_ancestry_api)
  (libraries raven raven-ivl.api base))
+
+(test
+ (name functor_members_api)
+ (modules functor_members_api)
+ (libraries raven-ivl.api base))

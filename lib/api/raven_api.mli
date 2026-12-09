@@ -367,6 +367,11 @@ module Member : sig
   (** The module, or interface if [interface], [name] with parameters [name: I] and the
       interfaces it implements, sealed if [sealed]. *)
 
+  val functor_member :
+    loc:Loc.t -> params:(Ident.t * Name.t) list -> Ident.t -> Name.t * Type.t list -> t
+  (** The abstract functor member [module name[X: I] : J[args]] of an interface, which
+      each implementation defines. *)
+
   val unit_factory :
     loc:Loc.t ->
     ?interface:bool ->
