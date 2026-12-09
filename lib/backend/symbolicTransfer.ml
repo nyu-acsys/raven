@@ -63,14 +63,8 @@ let prove env stmt (spec : Stmt.spec) ?related ?heap_at_entry ?saved_snapshot
             lift (CheckerContext.record_result env.procedure outcome)
           else State.return ()
         in
-        let diagnostics = Stmt.spec_error_msg spec env.callable loc in
         let diagnostics =
-          match (result, diagnostics) with
-          | Timeout, (kind, loc, msg) :: rest ->
-              (kind, loc, msg ^ ". The solver timed out (see --smt-timeout)") :: rest
-          | Inconclusive, (kind, loc, msg) :: rest ->
-              (kind, loc, msg ^ ". The solver could not establish validity") :: rest
-          | _ -> diagnostics
+          CheckerContext.assertion_failure ~result spec env.callable loc
         in
         let counterexample =
           if path.checker.counterexamples then

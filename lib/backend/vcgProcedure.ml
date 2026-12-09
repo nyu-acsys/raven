@@ -103,17 +103,12 @@ let rec check_stmt ~proc curr_callable (stmt : Stmt.t) : unit t =
                       | None -> State.return ())
                   | Invalid | Inconclusive | Timeout ->
                       let diag =
-                        Stmt.spec_error_msg spec curr_callable (Stmt.to_loc stmt)
+                        assertion_failure ~result spec curr_callable (Stmt.to_loc stmt)
                       in
-                      let (outcome : Diagnostics.MemberStatus.outcome), diag =
+                      let outcome : Diagnostics.MemberStatus.outcome =
                         match (result, diag) with
-                        | Timeout, (kind, loc, msg) :: related ->
-                            ( Timeout,
-                              ( kind,
-                                loc,
-                                msg ^ ". The solver timed out (see --smt-timeout)" )
-                              :: related )
-                        | _ -> (Failed, diag)
+                        | Timeout, _ :: _ -> Timeout
+                        | _ -> Failed
                       in
                       let* () = record_outcome outcome in
                       (* Assume the failed assertion, to check the rest of the callable. *)

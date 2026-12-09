@@ -44,7 +44,7 @@ A joined heap shows the model's chosen chunk and the two symbolic alternatives.
 
   $ dune exec -- raven --shh --backend=symbolic --symbolic-joins --counterexamples --only=joined ./symbolic_counterexample.rav > joined.log 2>&1
   [1]
-  $ grep -Ec '^  Ref#1\.f = [56] \(permission 1\)$' joined.log
+  $ tr -d '\r' < joined.log | grep -Ec '^  Ref#1\.f = [56] \(permission 1\)$'
   1
   $ grep -Eq 'f\[r\] := choice \?.*frac_chunk\(5, 1\.0\).*frac_chunk\(6, 1\.0\)' joined.log
 

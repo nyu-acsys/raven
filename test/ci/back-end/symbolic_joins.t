@@ -22,7 +22,7 @@
   $ dune exec -- raven --shh --backend=symbolic --symbolic-joins --only=failing_cut symbolic_joins.rav > failure.out 2>&1
   [1]
   $ grep -F "Verification Error: The cut's assertion may not hold." failure.out
-  Verification Error: The cut's assertion may not hold. The solver could not establish validity.
+  Verification Error: The cut's assertion may not hold.
 
   $ dune exec -- raven --shh --backend=symbolic --symbolic-joins --only=retired_guards --verbosity=debug symbolic_joins.rav > failure.out 2>&1
   [1]

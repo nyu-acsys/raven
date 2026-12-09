@@ -35,7 +35,7 @@
   [1]
   $ grep -c '^Verification Error:' symbolic.out
   5
-  $ grep '^Verification Error:' symbolic.out | sed -e 's/\. The solver could not establish validity\.$/./'
+  $ grep '^Verification Error:' symbolic.out
   Verification Error: Could not assert sufficient permissions to assign this field.
   Verification Error: This assertion may be violated.
   Verification Error: This assertion may be violated.

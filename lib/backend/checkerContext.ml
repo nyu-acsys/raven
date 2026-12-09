@@ -300,6 +300,13 @@ let check_valid ?name ?timeout expr : SmtSolver.validity_result t =
   let expr = under_path_conditions context expr in
   Session.check_valid ?name ?timeout context.session expr
 
+let assertion_failure ~result spec callable loc =
+  let diagnostics = Stmt.spec_error_msg spec callable loc in
+  match (result, diagnostics) with
+  | SmtSolver.Timeout, (kind, loc, msg) :: rest ->
+      (kind, loc, msg ^ ". The solver timed out (see --smt-timeout)") :: rest
+  | _ -> diagnostics
+
 (** What a counterexample of a check made where the variables are at [state] asks for, if
     counterexamples are reported. *)
 let counterexample_query (state : var_decl list) : Counterexample.query option t =
