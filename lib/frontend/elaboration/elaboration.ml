@@ -32,6 +32,22 @@ let rec rewrite_stmt_error_msg call_id (stmt : Stmt.t) : Stmt.t Rewriter.t =
       Rewriter.Stmt.descend ~f:(rewrite_stmt_error_msg call_id) stmt
   | _ -> Rewriter.Stmt.descend ~f:(rewrite_stmt_error_msg call_id) stmt
 
+(** [spec], of the callable [name], with the error [error], its primary one unless it has
+    one: its errors so far may be only related locations, such as the member it is
+    inherited from. *)
+let with_primary_error ~name (spec : Stmt.spec) error =
+  let related_only =
+    List.for_all spec.spec_error ~f:(fun e ->
+        match e (QualIdent.from_ident name) (Expr.to_loc spec.spec_form) with
+        | Error.RelatedLoc, _, _ -> true
+        | _ -> false)
+  in
+  {
+    spec with
+    spec_error =
+      (if related_only then error :: spec.spec_error else spec.spec_error @ [ error ]);
+  }
+
 let rewrite_callable_error_msg (call : Callable.t) : Callable.t Rewriter.t =
   let open Rewriter.Syntax in
   let call_decl = call |> Callable.to_decl in
@@ -47,7 +63,7 @@ let rewrite_callable_error_msg (call : Callable.t) : Callable.t Rewriter.t =
             spec.spec_form |> Expr.to_loc,
             "This is the postcondition that may not hold" )
         in*)
-        { spec with spec_error = spec.spec_error @ [ error ] })
+        with_primary_error ~name:call_decl.call_decl_name spec error)
   in
   let call_decl_precond =
     List.map call_decl.call_decl_precond ~f:(fun spec ->
@@ -61,7 +77,7 @@ let rewrite_callable_error_msg (call : Callable.t) : Callable.t Rewriter.t =
             spec.spec_form |> Expr.to_loc,
             "This is the precondition that may not hold" )
         in*)
-        { spec with spec_error = spec.spec_error @ [ error ] })
+        with_primary_error ~name:call_decl.call_decl_name spec error)
   in
   let call_decl = { call_decl with call_decl_postcond; call_decl_precond } in
   let+ call_def =

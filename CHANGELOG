@@ -28,6 +28,7 @@ All notable changes to this project will be documented in this file.
 - Inline predicates that a module argument defines expand in the contracts of the module's instances.
 - Auto lemmas may use overloaded library functions, such as `List.len`, in their contracts.
 - A module aliasing a functor parameter shares the functor's instances of the types its interface instantiates.
+- An error in an inherited contract is reported at the failing call or return, with the contract's origin as a related location.
 - Editor annotations of inherited contracts no longer crash on clauses whose parts lie outside their text.
 - Module arguments match guarded grants whose cases name constructors of types instantiated from the interface's.
 - Session cleanup waits for a killed Z3 process instead of warning when it is slow to exit, as on Windows.
