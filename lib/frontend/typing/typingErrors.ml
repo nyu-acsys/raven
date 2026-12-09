@@ -669,6 +669,27 @@ let must_implement_error loc kind ident module_type interface_ident =
          interface %{QualIdent#user}"
        (String.capitalize kind) ident module_type interface_ident)
 
+let functor_member_parent_error loc ident parent interface_ident =
+  Error.type_error loc
+    (Printf.sprintf
+       !"Module %{Ident#user} implements interface %{QualIdent#user} with other \
+         arguments than interface %{QualIdent#user} declares for it"
+       ident parent interface_ident)
+
+let functor_member_parameters_error loc ident ~expected interface_ident =
+  let parameters =
+    match expected with
+    | Module.UnitParameter -> "a unit parameter ()"
+    | Structure -> "no parameters"
+    | NamedParameters [ _ ] -> "one module parameter"
+    | NamedParameters formals ->
+        Printf.sprintf "%d module parameters" (List.length formals)
+  in
+  Error.type_error loc
+    (Printf.sprintf
+       !"Module %{Ident#user} must take %s, as interface %{QualIdent#user} declares"
+       ident parameters interface_ident)
+
 let module_parameters_error loc kind ident =
   Error.type_error loc
     (Printf.sprintf

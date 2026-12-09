@@ -136,6 +136,22 @@ module_def:
   let open Module in
   match def with
   | ModDef impl -> Surface.Module.module_def ~interface:is_interface decl impl.mod_def
+  | ModInst { mod_inst_def = None; mod_inst_is_checked = false; _ }
+    when not (Module.is_structure decl) ->
+      (* An abstract functor member, which must name its result interface. *)
+      if is_interface then
+        Error.syntax_error (Loc.make $startpos(decl) $endpos(decl))
+          (Printf.sprintf !"Interface %{Ident} has parameters, so it needs a body"
+             decl.mod_decl_name)
+      else if decl.mod_decl_is_sealed then
+        Error.syntax_error (Loc.make $startpos(decl) $endpos(decl))
+          (Printf.sprintf !"Module %{Ident} has no definition, so it cannot be sealed with ':>'"
+             decl.mod_decl_name)
+      else if List.is_empty decl.mod_decl_returns then
+        Error.syntax_error (Loc.make $endpos(decl) $endpos(decl))
+          (Printf.sprintf !"Module %{Ident} has parameters but no body, so it must name the interface of its result"
+             decl.mod_decl_name)
+      else Surface.Module.abstract_functor decl
   | ModInst ma ->
       if not (Module.is_structure decl) then
         Error.syntax_error (Loc.make $startpos(def) $startpos(def))

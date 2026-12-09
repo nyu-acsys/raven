@@ -671,6 +671,28 @@ let rec check ?(pretyped = false) (m : Module.t) : Module.t t =
         | instr -> Rewriter.return instr)
   in
 
+  (* A module implementing an abstract functor member implements its signature. *)
+  let* merged_symbols =
+    if pretyped then Rewriter.return merged_symbols
+    else
+      Rewriter.List.map merged_symbols ~f:(function
+        | Module.SymbolDef (ModDef mod_def) as instr -> (
+            match Map.find symbols_to_check mod_def.mod_decl.mod_decl_name with
+            | Some (interface_ident, ModInst orig_mod_inst) ->
+                let+ parents =
+                  Interfaces.functor_member_parents mod_def orig_mod_inst interface_ident
+                in
+                Option.value_map parents ~default:instr ~f:(fun mod_decl_returns ->
+                    Module.SymbolDef
+                      (ModDef
+                         {
+                           mod_def with
+                           mod_decl = { mod_def.mod_decl with mod_decl_returns };
+                         }))
+            | _ -> Rewriter.return instr)
+        | instr -> Rewriter.return instr)
+  in
+
   (* Members are checked in order. A module's own members, and a module instance, become
      known only once it is checked, so a module must be defined before it is used. This
      rules out mutually recursive modules, which would complicate the semantics of the

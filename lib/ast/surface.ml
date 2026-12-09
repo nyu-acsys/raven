@@ -643,6 +643,19 @@ module Module = struct
     let definition = Option.map def ~f:Module.legacy_application in
     binding ~loc ?definition ?interface ?sealed name typ
 
+  (** The abstract functor member with the parameterized [header], as its signature
+      interface; [expand_sealed] adds the member itself. *)
+  let abstract_functor (header : Module.module_decl) : Module.symbol =
+    let name = header.mod_decl_name in
+    module_def ~interface:true
+      {
+        header with
+        mod_decl_name =
+          Ident.with_name name (name.ident_name ^ Module.functor_signature_suffix)
+          |> Ident.with_display ~text:("signature of " ^ name.ident_name);
+      }
+      []
+
   (** [symbol], as a member that is [free] if so. *)
   let symbol ?(free = false) (symbol : Module.symbol) : member =
     SymbolDef (if free then Symbol.set_free symbol else symbol)
@@ -650,11 +663,34 @@ module Module = struct
   let import_member (import : Module.import_directive) : member = Import import
 
   (** A sealed module without parameters, [module M :> I { ... }], as the module
-      [M$Impl : I] with its body and the sealed instance [module M :> I = M$Impl]. Other
-      members are as they are. *)
+      [M$Impl : I] with its body and the sealed instance [module M :> I = M$Impl]; an
+      abstract functor member's signature [F$Sig], followed by the member
+      [module F : F$Sig]. Other members are as they are. *)
   let expand_sealed (member : member) : member list =
     let open Module in
     match member with
+    | SymbolDef (ModDef { mod_decl = decl; mod_def = [] })
+      when decl.mod_decl_is_interface
+           && String.is_suffix decl.mod_decl_name.ident_name
+                ~suffix:functor_signature_suffix ->
+        let signature = decl.mod_decl_name in
+        let name =
+          {
+            (Ident.with_name signature
+               (String.chop_suffix_exn signature.ident_name
+                  ~suffix:functor_signature_suffix))
+            with
+            ident_display = None;
+          }
+        in
+        let functor_member =
+          binding ~loc:decl.mod_decl_loc name (QualIdent.from_ident signature)
+        in
+        let functor_member =
+          if is_free decl.mod_decl_status then Symbol.set_free functor_member
+          else functor_member
+        in
+        [ member; SymbolDef functor_member ]
     | SymbolDef (ModDef ({ mod_decl = decl; _ } as mod_def))
       when decl.mod_decl_is_sealed && Module.is_structure decl
            && not decl.mod_decl_is_interface -> (

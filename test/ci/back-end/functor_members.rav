@@ -1,0 +1,87 @@
+// Abstract functor members: an interface declares `module F[X: I] : J[X]` without a
+// body, implementations define it, and functors over the interface apply it.
+
+interface Elem {
+  rep type T
+  func f(x: T) returns (r: T)
+}
+
+interface Over[X: Elem] {
+  func g(x: X.T) returns (r: X.T)
+  lemma g_spec(x: X.T)
+    ensures g(x) == X.f(x)
+}
+
+interface Maker {
+  module Lift[X: Elem] : Over[X]
+}
+
+module Direct : Maker {
+  module Lift[X: Elem] : Over[X] {
+    func g(x: X.T) returns (r: X.T) { X.f(x) }
+    lemma g_spec(x: X.T)
+      ensures g(x) == X.f(x)
+    {}
+  }
+}
+
+// The implementation may name its parameter differently, and leave out the result
+// interface, which the signature gives.
+module Renamed : Maker {
+  module Lift[Y: Elem] {
+    func g(x: Y.T) returns (r: Y.T) { Y.f(x) }
+    lemma g_spec(x: Y.T)
+      ensures g(x) == Y.f(x)
+    {}
+  }
+}
+
+module UseMaker[M: Maker, E: Elem] {
+  module L = M.Lift[E]
+  lemma use(x: E.T)
+    ensures L.g(x) == E.f(x)
+  {
+    L.g_spec(x);
+  }
+}
+
+module IntElem : Elem {
+  rep type T = Int
+  func f(x: T) returns (r: T) { x + 1 }
+}
+
+module D = UseMaker[Direct, IntElem]
+module U = UseMaker[Renamed, IntElem]
+
+lemma instantiated(x: Int)
+  ensures U.L.g(x) == x + 1
+{
+  U.L.g_spec(x);
+}
+
+// A functor member whose parameter has a functor member of its own.
+interface Inner {
+  module Apply[X: Elem] : Elem
+}
+
+interface Outer {
+  module Run[C: Inner, X: Elem] : Elem
+}
+
+module Twice : Outer {
+  module Run[C: Inner, X: Elem] : Elem {
+    module Once = C.Apply[X]
+    module Again = C.Apply[Once]
+    rep type T = Again.T
+    func f(x: T) returns (r: T) { Again.f(x) }
+  }
+}
+
+module Succ : Inner {
+  module Apply[X: Elem] : Elem {
+    rep type T = X.T
+    func f(x: T) returns (r: T) { X.f(x) }
+  }
+}
+
+module R = Twice.Run[Succ, IntElem]

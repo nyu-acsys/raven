@@ -4268,6 +4268,11 @@ module Module = struct
       the sealed instance `module M :> I = M$Impl`. *)
   let sealed_impl_suffix = "$Impl"
 
+  (** The suffix of the interface that an abstract functor member, [module F[X: I] : J[X]]
+      without a body, is declared with: the parser expands it to the interface
+      `F$Sig[X: I] : J[X]` and the abstract member `module F : F$Sig`. *)
+  let functor_signature_suffix = "$Sig"
+
   (** Builds the printer family, parameterized by how to render [TypeExt]/[ExprExt]/
       [StmtExt] leaves (see [Type.make_printers]/[Expr.make_printers]/
       [Stmt.make_printers]/[Callable.make_printers], which this composes). *)
@@ -4324,11 +4329,14 @@ module Module = struct
       let pr_var_decl_list = expr_pr_var_decl_list
     end in
     let rec pr ppf md =
+      Stdlib.Format.fprintf ppf "%a@\n{@[<1>@\n%a@]@\n}" pr_header md pr_instr_list
+        md.mod_def
+    and pr_header ppf md =
       let open Stdlib.Format in
       let mod_vs =
         List.map (formals md.mod_decl) ~f:(fun v -> (v.mod_inst_name, v.mod_inst_type))
       in
-      fprintf ppf "@[<2>%s%s@ %a%a%a@]@\n{@[<1>@\n%a@]@\n}"
+      fprintf ppf "@[<2>%s%s@ %a%a%a@]"
         (if is_free md.mod_decl.mod_decl_status then "free " else "")
         (if md.mod_decl.mod_decl_is_interface then "interface" else "module")
         Ident.pr md.mod_decl.mod_decl_name
@@ -4358,7 +4366,7 @@ module Module = struct
                 (if md.mod_decl.mod_decl_is_sealed then ":>" else ":")
                 (Print.pr_list_comma pr_parent)
                 vs)
-        md.mod_decl.mod_decl_returns (* body *) pr_instr_list md.mod_def
+        md.mod_decl.mod_decl_returns
     and pr_instr ppf =
       let open Stdlib.Format in
       function
@@ -4366,10 +4374,31 @@ module Module = struct
       | Import { import_name = qid; import_all = all; _ } ->
           fprintf ppf "@[<2>import@ %a%s@]" QualIdent.pr qid (if all then "._" else "")
     (* The parser expands a sealed module `module M :> I { ... }` into the module
-       `M$Impl : I` and the sealed instance `module M :> I = M$Impl`, which print as
-       written. *)
+       `M$Impl : I` and the sealed instance `module M :> I = M$Impl`, and an abstract
+       functor member `module F[X: I] : J` into the interface `F$Sig[X: I] : J` and the
+       member `module F : F$Sig`; both print as written. *)
     and pr_instr_list ppf ms =
       let rec items = function
+        | SymbolDef (ModDef signature)
+          :: SymbolDef (ModInst { mod_inst_name; mod_inst_def = None; mod_inst_type; _ })
+          :: ms
+          when signature.mod_decl.mod_decl_is_interface
+               && Ident.equal mod_inst_type.qual_base signature.mod_decl.mod_decl_name
+               && String.equal
+                    (Ident.name signature.mod_decl.mod_decl_name)
+                    (Ident.name mod_inst_name ^ functor_signature_suffix) ->
+            let declaration =
+              {
+                signature with
+                mod_decl =
+                  {
+                    signature.mod_decl with
+                    mod_decl_name = mod_inst_name;
+                    mod_decl_is_interface = false;
+                  };
+              }
+            in
+            (fun ppf -> pr_header ppf declaration) :: items ms
         | SymbolDef (ModDef impl)
           :: SymbolDef
                (ModInst

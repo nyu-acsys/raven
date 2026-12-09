@@ -1,0 +1,7 @@
+interface Elem {
+  type T
+}
+
+interface Maker {
+  module Lift[X: Elem] :> Elem
+}

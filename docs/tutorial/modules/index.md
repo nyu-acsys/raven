@@ -162,6 +162,17 @@ simply compose these finished proofs. Instantiating `UseCounter[PlainCounter]` d
 Raven (or you) to discharge any further proof obligation, because none is left. The functor's
 proof already covers any `Counter`, and `PlainCounter` already comes with a proof that it is one.
 
+An interface can also declare a functor as a member, without a body:
+
+```raven
+interface Maker {
+  module Lift[X: Elem] : Over[X]
+}
+```
+
+Each implementation of `Maker` defines `Lift` with a body, and a functor `F[M: Maker]` applies
+it as `M.Lift[E]`.
+
 ## Implicit functor instantiation {#sec:implicit-functor-instantiation}
 
 Every functor use so far has needed an explicit instantiation, such as `module UsePlain =

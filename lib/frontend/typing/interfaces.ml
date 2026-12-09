@@ -528,6 +528,91 @@ let check_implements_callable (call_def : Callable.t) (orig_call_def : Callable.
         redeclared_abstract_error loc (Symbol.kind symbol) ident interface_ident
     | _ -> Rewriter.return ()
 
+(** The parents of the module [mod_def] that implements the abstract functor member
+    [orig_mod_inst] of [interface_ident], if it is one: its signature applied to the
+    module's formals, and the declared parents the signature does not already give. *)
+let functor_member_parents (mod_def : Module.t) (orig_mod_inst : Module.module_inst)
+    (interface_ident : qual_ident) =
+  let open Rewriter.Syntax in
+  let signature_name = QualIdent.unqualify orig_mod_inst.mod_inst_type in
+  let declared = mod_def.mod_decl.mod_decl_returns in
+  if
+    Option.is_some orig_mod_inst.mod_inst_def
+    || mod_def.mod_decl.mod_decl_is_interface
+    || (not
+          (String.is_suffix signature_name.ident_name
+             ~suffix:Module.functor_signature_suffix))
+    || List.exists declared ~f:(fun (parent, _) ->
+        Ident.equal (QualIdent.unqualify parent) signature_name)
+  then Rewriter.return None
+  else
+    let* signature = Rewriter.find_and_reify_module orig_mod_inst.mod_inst_type in
+    let expected = signature.mod_decl.mod_decl_parameters in
+    if not (same_parameter_shape mod_def.mod_decl.mod_decl_parameters expected) then
+      functor_member_parameters_error mod_def.mod_decl.mod_decl_loc
+        mod_def.mod_decl.mod_decl_name ~expected interface_ident;
+    let formals = Module.formals mod_def.mod_decl in
+    (* Arguments naming a formal, of the signature or the module, by its position. *)
+    let argument ~formal_index = function
+      | Module.ModArg qi when Option.is_some (formal_index qi) ->
+          Rewriter.return (`Formal (Option.value_exn (formal_index qi)))
+      | ModArg qi ->
+          let+ qi = Rewriter.resolve qi in
+          `Module qi
+      | TypeArg tp -> Rewriter.return (`Type tp)
+    in
+    let signature_formal qi =
+      List.findi (Module.formals signature.mod_decl) ~f:(fun _ formal ->
+          QualIdent.equal qi
+            (QualIdent.append orig_mod_inst.mod_inst_type formal.mod_inst_name))
+      |> Option.map ~f:fst
+    in
+    let module_formal qi =
+      if not (QualIdent.is_local qi) then None
+      else
+        List.findi formals ~f:(fun _ formal ->
+            Ident.equal formal.mod_inst_name (QualIdent.unqualify qi))
+        |> Option.map ~f:fst
+    in
+    let same_arguments left right =
+      List.equal
+        (fun left right ->
+          match (left, right) with
+          | `Formal left, `Formal right -> left = right
+          | `Module left, `Module right -> QualIdent.equal left right
+          | `Type left, `Type right -> Type.equal left right
+          | _ -> false)
+        left right
+    in
+    let* given =
+      Rewriter.List.map signature.mod_decl.mod_decl_returns ~f:(fun (parent, args) ->
+          let* parent = Rewriter.resolve parent in
+          let+ args =
+            Rewriter.List.map args ~f:(argument ~formal_index:signature_formal)
+          in
+          (parent, args))
+    in
+    let+ kept =
+      Rewriter.List.map declared ~f:(fun ((parent, args) as declared) ->
+          let* resolved = Rewriter.resolve parent in
+          let+ args = Rewriter.List.map args ~f:(argument ~formal_index:module_formal) in
+          if
+            List.exists given ~f:(fun (given, given_args) ->
+                QualIdent.equal resolved given && same_arguments args given_args)
+          then None
+          else if Set.mem signature.mod_decl.mod_decl_interfaces resolved then
+            functor_member_parent_error (QualIdent.to_loc parent)
+              mod_def.mod_decl.mod_decl_name parent interface_ident
+          else Some declared)
+    in
+    let kept = List.filter_opt kept in
+    let applied =
+      ( QualIdent.from_ident signature_name,
+        List.map formals ~f:(fun formal ->
+            Module.ModArg (QualIdent.from_ident formal.mod_inst_name)) )
+    in
+    Some (applied :: kept)
+
 (** A module [mod_def] implementing the module instance [orig_mod_inst]. *)
 let check_implements_mod_inst (mod_def : Module.t) (orig_mod_inst : Module.module_inst)
     (interface_ident : qual_ident) (symbol : Symbol.t) (loc : location) (ident : ident) :

@@ -1,0 +1,21 @@
+interface Elem {
+  type T
+}
+
+interface Over[X: Elem] {
+  func g(x: X.T) returns (r: X.T)
+}
+
+interface Maker {
+  module Lift[X: Elem] : Over[X]
+}
+
+module IntElem : Elem {
+  type T = Int
+}
+
+module Bad : Maker {
+  module Lift[X: Elem, Y: Elem] : Over[X] {
+    func g(x: X.T) returns (r: X.T) { x }
+  }
+}

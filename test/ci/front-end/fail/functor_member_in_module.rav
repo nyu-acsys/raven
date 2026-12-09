@@ -1,0 +1,7 @@
+interface Elem {
+  type T
+}
+
+module Plain {
+  module Lift[X: Elem] : Elem
+}
