@@ -7,14 +7,6 @@ open Smt
 open SmtLibAst
 open CheckerContext
 
-(** Whether [stmt] has a cut, which retires what is known before it. *)
-let rec has_cut (stmt : Stmt.t) =
-  match stmt.stmt_desc with
-  | Block block -> List.exists block.block_body ~f:has_cut
-  | Cond cond -> has_cut cond.cond_then || has_cut cond.cond_else
-  | Basic (Spec (Cut, _)) -> true
-  | Basic _ | Loop _ | StmtExt _ -> false
-
 (** Checks [stmt] in the body of [curr_callable], the procedure [proc]. *)
 let rec check_stmt ~proc curr_callable (stmt : Stmt.t) : unit t =
   let open State.Syntax in
@@ -168,7 +160,7 @@ let check fully_qual_name (callable : Ast.Callable.t) stmt proc : unit t =
         write (mk_declare_const (QualIdent.from_ident local.var_name) local.var_type))
   in
 
-  let* () = if has_cut stmt then new_epoch else State.return () in
+  let* () = if ResourceProgram.has_cut stmt then new_epoch else State.return () in
   let* () = check_stmt ~proc fully_qual_name stmt in
   let* focused = focused_assertion in
   if Option.is_none focused then record_result proc Verified else State.return ()

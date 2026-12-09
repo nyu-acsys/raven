@@ -2,6 +2,7 @@
 
 module Antichain = Antichain
 module Channel = Channel
+module CongruenceClosure = CongruenceClosure
 module Diagnostics = Diagnostics
 module Error = Error
 module Graph = Graph

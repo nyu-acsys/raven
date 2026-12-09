@@ -24,6 +24,11 @@
  (libraries raven base))
 
 (test
+ (name congruence_closure)
+ (modules congruence_closure)
+ (libraries raven base))
+
+(test
  (name smt_lifecycle)
  (modules smt_lifecycle)
  (libraries raven base unix))

@@ -1,0 +1,183 @@
+(** Guarded indices of iterated separating conjunctions. *)
+
+open Base
+open Ast
+open Expr
+open Util
+
+type universal_quants = {
+  univ_vars : (ident * var_decl) list;
+  triggers : expr list list;
+  context : expr list;
+      (** Pure facts conjoined with the quantified formula that do not mention its
+          variables, as [distinct(s)] next to [forall i :: ... own(s[i].f, ...)]: they
+          hold wherever it does, so the injectivity of its index may rely on them. *)
+}
+
+type projection = Key | Component of int
+
+let project_key vd key =
+  let variable = Expr.from_var_decl vd in
+  match key with
+  | App (Tuple, arguments, _) ->
+      List.findi arguments ~f:(fun _ arg -> Expr.alpha_equal variable arg)
+      |> Option.map ~f:(fun (i, _) -> Component i)
+  | _ when Expr.alpha_equal variable key -> Some Key
+  | _ -> None
+
+(** An index containing each bound variable as a component is injective on any guard. *)
+let trivially_injective (universal_quants : universal_quants) key =
+  List.for_all universal_quants.univ_vars ~f:(fun (_, vd) ->
+      Option.is_some (project_key vd key))
+
+(** The context that the injectivity of [expr] in the variables of [universal_quants] may
+    rely on: none where it is injective regardless. *)
+let injectivity_context (universal_quants : universal_quants) (expr : expr) =
+  if trivially_injective universal_quants expr then [] else universal_quants.context
+
+(** A chosen preimage witnesses membership only when it is in the guard and maps to the
+    requested key. *)
+let in_image ~loc conditions index ~at substitution =
+  let instantiate expr = Expr.alpha_renaming expr substitution in
+  Expr.mk_and ~loc
+    (Expr.mk_eq ~loc (instantiate index) at :: List.map conditions ~f:instantiate)
+
+(** Repeating an invariant instance does not change ownership. Variables absent from both
+    its index and chunk can therefore be hidden in its guard. *)
+let project_invariant_indices ~loc vars conditions index chunk =
+  let used = Expr.symbols ~acc:(Expr.symbols index) chunk in
+  let kept, hidden =
+    List.partition_tf vars ~f:(fun vd ->
+        Set.mem used (QualIdent.from_ident vd.Type.var_name))
+  in
+  let guard_symbols =
+    List.fold conditions
+      ~init:(Set.empty (module QualIdent))
+      ~f:(fun acc expr -> Expr.symbols ~acc expr)
+  in
+  let hidden =
+    List.filter hidden ~f:(fun vd ->
+        Set.mem guard_symbols (QualIdent.from_ident vd.Type.var_name))
+  in
+  match hidden with
+  | [] -> (kept, conditions)
+  | _ -> (kept, [ Expr.mk_binder ~loc Exists hidden (Expr.mk_and ~loc conditions) ])
+
+let triggers_for vars term =
+  match term with
+  | App ((Var _ | MapLookUp | DataConstr _ | DataDestr _), _ :: _, _)
+    when let symbols = Expr.symbols term in
+         List.for_all vars ~f:(fun vd ->
+             Set.mem symbols (QualIdent.from_ident vd.Type.var_name)) ->
+      [ [ term ] ]
+  | _ -> []
+
+let injectivity_spec ~loc (universal_quants : universal_quants) (conditions : expr list)
+    ~env_local_var_decls (expr : expr) : Stmt.spec =
+  (* Running example :
+      Say we have:
+      forall a, b :: p1(a, b) && p2(a, b) ==> f(a, b)
+
+      universal_quants : { a, b }
+      conditions : [ p1(a, b); p2(a, b) ]
+      expr : f(a, b)
+  *)
+  let univ_quants_list = universal_quants.univ_vars in
+
+  (* [a, b] *)
+  let univ_vars = List.map univ_quants_list ~f:(fun (_, var_decl) -> var_decl) in
+
+  List.iter (univ_vars @ env_local_var_decls) ~f:(fun vd -> Ident.declare vd.var_name);
+  List.iter (expr :: conditions) ~f:Expr.reserve_names;
+
+  (* [a', b'] *)
+  let dup_vars =
+    List.map univ_quants_list ~f:(fun (_, var_decl) ->
+        { var_decl with var_name = Ident.fresh loc var_decl.var_name.ident_name })
+  in
+
+  let alpha_renaming_map =
+    List.fold2_exn univ_vars dup_vars
+      ~init:(Map.empty (module QualIdent))
+      ~f:(fun map old_var_decl new_var_decl ->
+        Map.add_exn map
+          ~key:(QualIdent.from_ident old_var_decl.var_name)
+          ~data:
+            (Expr.mk_var ~typ:new_var_decl.var_type
+               (QualIdent.from_ident new_var_decl.var_name)))
+  in
+
+  (* [p1(a', b'); p2(a', b')] *)
+  let renamed_conditions =
+    List.map conditions ~f:(fun cond -> Expr.alpha_renaming cond alpha_renaming_map)
+  in
+
+  (* f(a', b') *)
+  let renamed_expr = Expr.alpha_renaming expr alpha_renaming_map in
+
+  (* f(a, b) == f(a', b') *)
+  let expr_eq = Expr.mk_eq expr renamed_expr in
+
+  (* [a == a'; b == b']  *)
+  let vars_eq_list =
+    List.map2_exn univ_vars dup_vars ~f:(fun old_var_decl new_var_decl ->
+        Expr.mk_eq
+          (Expr.mk_var ~typ:old_var_decl.var_type
+             (QualIdent.from_ident old_var_decl.var_name))
+          (Expr.mk_var ~typ:new_var_decl.var_type
+             (QualIdent.from_ident new_var_decl.var_name)))
+  in
+
+  (* Triggered by f(a, b) and f(a', b'), if they mention all bound variables. The
+     surrounding locals are bound only if they occur. *)
+  let body =
+    Expr.mk_impl
+      (Expr.mk_and ((expr_eq :: conditions) @ renamed_conditions))
+      (Expr.mk_and vars_eq_list)
+  in
+  let occurring = Expr.symbols body in
+  let env_local_var_decls =
+    List.filter env_local_var_decls ~f:(fun v ->
+        Set.mem occurring (QualIdent.from_ident v.Type.var_name))
+  in
+  let bound_vars = univ_vars @ dup_vars @ env_local_var_decls in
+  let trigs =
+    let mentioned = Expr.symbols ~acc:(Expr.symbols expr) renamed_expr in
+    if
+      List.for_all bound_vars ~f:(fun v ->
+          Set.mem mentioned (QualIdent.from_ident v.var_name))
+    then [ [ expr; renamed_expr ] ]
+    else []
+  in
+
+  let assert_expr =
+    (* forall a, b, a', b' ::
+       f(a, b) == f(a', b') && p1(a, b) && p2(a, b) && p1(a', b') && p2(a', b')  ==>
+        a == a' && b == b'
+    *)
+    Expr.mk_binder ~loc ~typ:Type.bool ~trigs Forall bound_vars body
+  in
+
+  let error =
+    ( Error.Verification Error.Injectivity,
+      loc,
+      "Could not prove the injectivity of the index expression for this iterated \
+       separating conjunction" )
+  in
+  Stmt.mk_spec
+    ~cmnt:
+      ("Injectivity assertion: " ^ "universal quants: "
+      ^ String.concat ~sep:", "
+          (List.map univ_vars ~f:(fun v -> Ident.to_string v.var_name))
+      ^ "; expression: " ^ Expr.to_string expr)
+    ~spec_error:[ Stmt.mk_const_spec_error error ]
+    assert_expr
+
+let generate_injectivity_assertions ~loc universal_quants conditions ~env_local_var_decls
+    expr =
+  let spec =
+    injectivity_spec ~loc universal_quants conditions ~env_local_var_decls expr
+  in
+  Rewriter.return
+    (if trivially_injective universal_quants expr then Stmt.mk_skip ~loc
+     else Stmt.mk_assert_spec ~loc spec)

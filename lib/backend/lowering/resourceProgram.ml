@@ -317,6 +317,13 @@ let assigned_vars = ImplicitArguments.assigned_vars
 let expand_inline_predicates expr =
   Elaboration.rewrite_inline_preds_expr (Set.empty (module QualIdent)) expr
 
+let rec has_cut (stmt : Stmt.t) =
+  match stmt.stmt_desc with
+  | Block block -> List.exists block.block_body ~f:has_cut
+  | Cond cond -> has_cut cond.cond_then || has_cut cond.cond_else
+  | Basic (Spec (Cut, _)) -> true
+  | Basic _ | Loop _ | StmtExt _ -> false
+
 (** [stmt] with each [cut P] expanded into the exhale of [P], the cut itself, which
     retires what is known, and the inhale of [P]. *)
 let rec rewrite_cut_stmts (stmt : Stmt.t) : Stmt.t Rewriter.t =
@@ -606,7 +613,7 @@ and rewrite_use (unfolded : unfolded list) (stmt : Stmt.t) (use_desc : Stmt.use_
         (* The instance as written: its arguments are the caller's own expressions, to
              which the predicate's parameters do not apply. *)
         let pred_expr =
-          Expr.mk_app ~loc ~typ:Type.bool (Expr.Var use_desc.use_name)
+          Expr.mk_app ~loc ~typ:Type.perm (Expr.Var use_desc.use_name)
             (use_desc.use_args @ new_dropped_args_exprs)
         in
 
@@ -1670,8 +1677,7 @@ let prepare (m : Module.t) : t Rewriter.t =
       m1 "Lowering.lower: Starting rewriter_skolemize_inhale_stmts on module %a" Ident.pr
         m.mod_decl.mod_decl_name);
   let* m =
-    Rewriter.Module.rewrite_stmts
-      ~f:HeapsExplicitTrnsl.TrnslInhale.rewriter_skolemize_inhale_stmts m
+    Rewriter.Module.rewrite_stmts ~f:ResourceRewrites.rewriter_skolemize_inhale_stmts m
   in
 
   Logs.debug (fun m1 ->
@@ -1682,7 +1688,7 @@ let prepare (m : Module.t) : t Rewriter.t =
   let* m =
     Rewriter.eval_with_user_state ~init:None
       (Rewriter.Module.rewrite_stmts
-         ~f:HeapsExplicitTrnsl.TrnslExhale.rewriter_user_annot_elim_exists_from_exhales m)
+         ~f:ResourceRewrites.rewriter_user_annot_elim_exists_from_exhales m)
   in
 
   Logs.debug (fun m1 ->
@@ -1692,30 +1698,29 @@ let prepare (m : Module.t) : t Rewriter.t =
     Rewriter.Module.rewrite_callables m ~f:(fun callable ->
         Rewriter.eval_with_user_state ~init:None
           (Rewriter.Callable.rewrite_stmts
-             ~f:HeapsExplicitTrnsl.TrnslInhale.rewriter_eliminate_binds_for_inhale
-             callable))
+             ~f:ResourceRewrites.rewriter_eliminate_binds_for_inhale callable))
   in
 
   Logs.debug (fun m1 ->
       m1 "Lowering.lower: Starting rewrite_fpu on module %a" Ident.pr
         m.mod_decl.mod_decl_name);
-  let* m = Rewriter.Module.rewrite_stmts ~f:HeapsExplicitTrnsl.rewrite_fpu m in
+  let* m = Rewriter.Module.rewrite_stmts ~f:ResourceRewrites.rewrite_fpu m in
 
   Logs.debug (fun m1 ->
       m1 "Lowering.lower: Starting rewrite_binds on module %a" Ident.pr
         m.mod_decl.mod_decl_name);
-  let* m = Rewriter.Module.rewrite_stmts ~f:HeapsExplicitTrnsl.rewrite_binds m in
+  let* m = Rewriter.Module.rewrite_stmts ~f:ResourceRewrites.rewrite_binds m in
 
   Logs.debug (fun m1 ->
       m1 "Lowering.lower: Starting rewriter_skolemize_assume_stmts on module %a" Ident.pr
         m.mod_decl.mod_decl_name);
   let* m =
-    Rewriter.Module.rewrite_stmts
-      ~f:HeapsExplicitTrnsl.TrnslInhale.rewriter_skolemize_assume_stmts m
+    Rewriter.Module.rewrite_stmts ~f:ResourceRewrites.rewriter_skolemize_assume_stmts m
   in
 
   Logs.debug (fun m1 ->
       m1 "Lowering.lower: Starting witness computation on module %a" Ident.pr
         m.mod_decl.mod_decl_name);
-  let+ m = Rewriter.Module.rewrite_stmts ~f:WitnessComputation.rewrite_stmt m in
+  let* m = Rewriter.Module.rewrite_stmts ~f:WitnessComputation.rewrite_stmt m in
+  let+ m = Rewriter.Module.rewrite_stmts ~f:FieldAccess.lower_reads m in
   { module_def = m; lemma_calls }

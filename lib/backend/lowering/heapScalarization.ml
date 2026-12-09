@@ -17,34 +17,10 @@
 open Base
 open Ast
 
-type reference = Null | Local of qual_ident | Term of expr
+let key = function Expr.App _ as expr -> Some expr | Binder _ -> None
 
-let reference expr =
-  match expr with
-  | Expr.App (Null, [], _) -> Some Null
-  | App (Var name, [], _)
-    when QualIdent.is_local name
-         && Type.equal (Type.set_ghost false (Expr.to_type expr)) Type.ref ->
-      Some (Local name)
-  | _ -> None
-
-let key expr =
-  match expr with
-  | Expr.App (Null, [], _) -> Some Null
-  | App (Var name, [], _) when QualIdent.is_local name -> Some (Local name)
-  | App _ -> Some (Term expr)
-  | Binder _ -> None
-
-let equal_ref left right =
-  match (left, right) with
-  | Null, Null -> true
-  | Local left, Local right -> QualIdent.equal left right
-  | Term left, Term right ->
-      Type.equal (Expr.to_type left) (Expr.to_type right) && Expr.alpha_equal left right
-  | _ -> false
-
-type store = { heap : expr; key : reference; guard : expr; slot : expr }
-type cell = { address : expr; address_key : reference; chunk : expr }
+type store = { heap : expr; key : expr; guard : expr; slot : expr }
+type cell = { address : expr; chunk : expr }
 
 (* The cells are pairwise distinct. Every other entry is the identity. *)
 type support = { empty_heap : expr; identity : expr; cells : cell list }
@@ -52,8 +28,7 @@ type support = { empty_heap : expr; identity : expr; cells : cell list }
 type state = {
   pointwise : bool;
   values : expr qual_ident_map;
-  aliases : reference qual_ident_map;
-  distinct : (reference * reference) list;
+  equality : TermEquality.t;
   stores : store qual_ident_map;
   supports : support qual_ident_map;
   prunable : QualIdentSet.t;
@@ -64,8 +39,7 @@ let empty ~pointwise =
   {
     pointwise;
     values = Map.empty (module QualIdent);
-    aliases = Map.empty (module QualIdent);
-    distinct = [];
+    equality = TermEquality.empty;
     stores = Map.empty (module QualIdent);
     supports = Map.empty (module QualIdent);
     prunable = Set.empty (module QualIdent);
@@ -94,59 +68,12 @@ let note_value state name rhs =
       { state with values = Map.set state.values ~key:name ~data:value }
   | _ -> state
 
-let rec representative state = function
-  | (Null | Term _) as key -> key
-  | Local name as key -> (
-      match Map.find state.aliases name with
-      | Some other -> representative state other
-      | None -> key)
+let equal state = TermEquality.equal state.equality
+let distinct state = TermEquality.distinct state.equality
 
-let equal state left right =
-  equal_ref (representative state left) (representative state right)
-
-let distinct state left right =
-  List.exists state.distinct ~f:(fun (a, b) ->
-      (equal state left a && equal state right b)
-      || (equal state left b && equal state right a))
-
-let learn_equality state left right =
-  let left = representative state left and right = representative state right in
-  if equal_ref left right then state
-  else
-    match (left, right) with
-    | Local name, key | key, Local name ->
-        { state with aliases = Map.set state.aliases ~key:name ~data:key }
-    | (Null | Term _), (Null | Term _) -> state
-
-let tracks_key_type = function
-  | Type.App ((Ref | AtomicToken _), [], _) -> true
-  | _ -> false
-
-let learn_pair state left right ~f =
-  let typ = Expr.to_type left in
-  if tracks_key_type typ && Type.equal typ (Expr.to_type right) then
-    match (key (normalize_key state left), key (normalize_key state right)) with
-    | Some left, Some right -> f state left right
-    | _ -> state
-  else state
-
-(* Whether some fact tells [key] apart from another key. *)
-let constrained state key =
-  List.exists state.distinct ~f:(fun (a, b) -> equal state a key || equal state b key)
-
-let learn_distinct state left right =
-  if equal state left right || distinct state left right then state
-  else { state with distinct = (left, right) :: state.distinct }
-
-let rec learn_fact state = function
-  | Expr.App (Eq, [ left; right ], _) -> learn_pair state left right ~f:learn_equality
-  | App (Not, [ App (Eq, [ left; right ], _) ], _) ->
-      learn_pair state left right ~f:learn_distinct
-  | App (And, facts, _) -> List.fold facts ~init:state ~f:learn_fact
-  | App (Impl, [ App (Bool true, [], _); fact ], _)
-  | App (Not, [ App (Not, [ fact ], _) ], _) ->
-      learn_fact state fact
-  | _ -> state
+let learn_fact state expr =
+  let facts = TermEquality.facts ~normalize:(normalize_key state) expr in
+  { state with equality = List.fold facts ~init:state.equality ~f:TermEquality.add }
 
 let lookup map = function Expr.App (Var heap, [], _) -> Map.find map heap | _ -> None
 let is_heap name = QualIdent.is_local name && HeapNames.is_heap (QualIdent.unqualify name)
@@ -175,7 +102,7 @@ let uses_identity name support =
   | _ -> false
 
 let lookup_cell state cells address_key =
-  List.find cells ~f:(fun cell -> equal state cell.address_key address_key)
+  List.find cells ~f:(fun cell -> equal state cell.address address_key)
 
 let chunk_at state support address_key =
   Option.value_map (lookup_cell state support.cells address_key) ~default:support.identity
@@ -186,7 +113,7 @@ let select_supported state ~loc support index index_key =
   | Some cell -> cell.chunk
   | None ->
       List.fold_right support.cells ~init:support.identity ~f:(fun cell fallback ->
-          if distinct state cell.address_key index_key then fallback
+          if distinct state cell.address index_key then fallback
           else Expr.mk_ite ~loc (Expr.mk_eq ~loc index cell.address) cell.chunk fallback)
 
 (* An unresolved alias leaves a read of the exact array version where the lookup stopped. *)
@@ -291,27 +218,24 @@ let materialize ~loc { empty_heap; cells; _ } =
 let union_cells state left right =
   let right_only =
     List.filter right ~f:(fun cell ->
-        Option.is_none (lookup_cell state left cell.address_key))
+        Option.is_none (lookup_cell state left cell.address))
   in
   let cells = left @ right_only in
   let rec pairwise_distinct = function
     | [] -> true
     | cell :: rest ->
-        List.for_all rest ~f:(fun other ->
-            distinct state cell.address_key other.address_key)
+        List.for_all rest ~f:(fun other -> distinct state cell.address other.address)
         && pairwise_distinct rest
   in
   Option.some_if (pairwise_distinct cells) cells
 
-let update_cell state support address address_key =
-  match lookup_cell state support.cells address_key with
+let update_cell state support address =
+  match lookup_cell state support.cells address with
   | Some cell -> Some (cell, support.cells)
   | None ->
-      if
-        List.for_all support.cells ~f:(fun cell ->
-            distinct state cell.address_key address_key)
+      if List.for_all support.cells ~f:(fun cell -> distinct state cell.address address)
       then
-        let cell = { address; address_key; chunk = support.identity } in
+        let cell = { address; chunk = support.identity } in
         Some (cell, support.cells @ [ cell ])
       else None
 
@@ -333,8 +257,8 @@ let rewrite_frame state stmt name rhs =
           let* defs, cells, state =
             Rewriter.List.fold_left cells ~init:([], [], state)
               ~f:(fun (defs, cells, state) cell ->
-                let held = chunk_at state current cell.address_key in
-                let saved = chunk_at state saved cell.address_key in
+                let held = chunk_at state current cell.address in
+                let saved = chunk_at state saved cell.address in
                 let frame_chunk =
                   Expr.mk_app ~loc ~typ:(Expr.to_type held)
                     (Var (heap_utils_member frame "heapChunkFrame"))
@@ -356,13 +280,15 @@ let rewrite_store state stmt name rhs (heap, address, value, guard) =
   let address = normalize_key state address in
   match key address with
   | None -> return (replace_rhs stmt rhs, state)
-  | Some address_key when (not state.pointwise) && not (constrained state address_key) ->
+  | Some address_key
+    when (not state.pointwise)
+         && not (TermEquality.constrained state.equality address_key) ->
       return (replace_rhs stmt rhs, state)
   | Some address_key -> (
       let supported_update =
         Option.bind (lookup state.supports heap) ~f:(fun support ->
-            Option.map (update_cell state support address address_key)
-              ~f:(fun (cell, cells) -> (support, cell, cells)))
+            Option.map (update_cell state support address_key) ~f:(fun (cell, cells) ->
+                (support, cell, cells)))
       in
       match supported_update with
       | Some (support, cell, cells) ->
@@ -414,11 +340,9 @@ let rewrite_definition state stmt name rhs =
     let state =
       if QualIdent.is_local name then begin
         let state = note_value state name rhs in
-        if tracks_key_type (Expr.to_type rhs) then
-          match key (normalize_key state rhs) with
-          | Some source -> learn_equality state (Local name) source
-          | None -> state
-        else state
+        let lhs = Expr.mk_var ~typ:(Expr.to_type rhs) name in
+        let fact = TermEquality.definition lhs (normalize_key state rhs) in
+        { state with equality = TermEquality.add state.equality fact }
       end
       else state
     in
@@ -431,8 +355,8 @@ let join_supports state ~loc test then_state else_state =
         Option.map (union_cells state left.cells right.cells) ~f:(fun cells ->
             let cells =
               List.map cells ~f:(fun cell ->
-                  let then_chunk = chunk_at state left cell.address_key in
-                  let else_chunk = chunk_at state right cell.address_key in
+                  let then_chunk = chunk_at state left cell.address in
+                  let else_chunk = chunk_at state right cell.address in
                   let chunk =
                     if Expr.alpha_equal then_chunk else_chunk then then_chunk
                     else Expr.mk_ite ~loc test then_chunk else_chunk

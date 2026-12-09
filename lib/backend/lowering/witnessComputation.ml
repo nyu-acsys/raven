@@ -277,30 +277,49 @@ let inline_identity_witness (skolem_fn : skolem_function_def) =
             actual)
   | _ -> None
 
-let generate_skolem_functions (skolem_fns : skolem_function_def list) =
+let generate_skolem_functions ?(resource_views = Set.empty (module Ident))
+    (skolem_fns : skolem_function_def list) =
   let open Rewriter.Syntax in
-  (* A sibling contract can still mention a witness in a trigger. *)
+  (* Sibling contracts and arguments can already contain applications at the original
+     arity, including in triggers. *)
   let dependencies =
     List.fold skolem_fns
       ~init:(Set.empty (module QualIdent))
       ~f:(fun acc fn ->
-        List.fold (fn.preconds @ fn.postconds) ~init:acc ~f:(fun acc expr ->
-            Expr.symbols ~acc expr))
+        List.fold
+          (fn.preconds @ fn.postconds @ List.map fn.optn_args ~f:snd)
+          ~init:acc
+          ~f:(fun acc expr -> Expr.symbols ~acc expr))
   in
+  let* module_name = Rewriter.current_module_name in
   let* symbols__ret_exprs =
     Rewriter.List.map skolem_fns ~f:(fun skolem_fn ->
-        let inline =
-          if Set.mem dependencies (QualIdent.from_ident skolem_fn.skolem_fn_id) then None
-          else inline_identity_witness skolem_fn
+        let name = skolem_fn.skolem_fn_id in
+        let referenced =
+          Set.mem dependencies (QualIdent.from_ident name)
+          || Set.mem dependencies (QualIdent.append module_name name)
         in
+        let inline = if referenced then None else inline_identity_witness skolem_fn in
         match inline with
         | Some candidate -> return (None, candidate)
         | None ->
+            let optn_args =
+              if referenced || Set.is_empty resource_views then skolem_fn.optn_args
+              else
+                let used =
+                  List.fold
+                    (skolem_fn.preconds @ skolem_fn.postconds)
+                    ~init:(Set.empty (module QualIdent))
+                    ~f:(fun acc expr -> Expr.symbols ~acc expr)
+                in
+                List.filter skolem_fn.optn_args ~f:(fun (vd, _) ->
+                    (not (Set.mem resource_views vd.var_name))
+                    || Set.mem used (QualIdent.from_ident vd.var_name))
+            in
             let+ symbol, result =
               generate_skolem_function skolem_fn.universal_quants skolem_fn.var_decl
-                ~preconds:skolem_fn.preconds ~postconds:skolem_fn.postconds
-                ~optn_args:skolem_fn.optn_args ~skolem_id:skolem_fn.skolem_fn_id
-                ~loc:skolem_fn.loc
+                ~preconds:skolem_fn.preconds ~postconds:skolem_fn.postconds ~optn_args
+                ~skolem_id:name ~loc:skolem_fn.loc
             in
             (Some symbol, result))
   in
@@ -1030,7 +1049,10 @@ and elim_a1 ?(fallbacks = []) (univ_vars : universal_quants) (univ_conds : condi
       let skolem_fn_records, notes = List.unzip skolem_fn_records in
       let notes = List.filter_opt notes @ fallback_notes in
 
-      let* skolemized_exprs = generate_skolem_functions skolem_fn_records in
+      let* skolemized_exprs =
+        let resource_views = Set.of_list (module Ident) (Map.keys views) in
+        generate_skolem_functions ~resource_views skolem_fn_records
+      in
       let skolemized_exprs =
         List.map skolemized_exprs ~f:(restore_resource_views views)
       in

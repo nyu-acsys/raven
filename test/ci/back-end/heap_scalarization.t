@@ -22,3 +22,10 @@ A write that may target either tracked key preserves the array update.
 
   $ dune exec -- raven --shh --verbosity=debug --only=unresolved_update heap_scalarization.rav > /dev/null 2>&1
   $ grep -Fq '(store ' log.smt2
+
+Equal integer arguments make the corresponding reference keys congruent.
+
+  $ dune exec -- raven --shh --verbosity=debug --only=congruent_keys heap_scalarization.rav > /dev/null 2>&1
+  $ grep -Fq '$scalar$Chunk' log.smt2
+  $ grep -Fq '(store ' log.smt2
+  [1]

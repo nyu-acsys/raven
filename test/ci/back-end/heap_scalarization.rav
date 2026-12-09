@@ -143,3 +143,15 @@ proc exclusive_updates(x: Ref, y: Ref)
   fpu(x.exclusive, Exclusive.excl(1), Exclusive.excl(3));
   assert x != y;
 }
+
+free func indexed_key(i: Int) returns (r: Ref)
+
+proc congruent_keys(i: Int, j: Int, k: Int)
+  requires i == j && indexed_key(i) != indexed_key(k)
+  requires own(indexed_key(i).f, 1, 1.0) && own(indexed_key(k).f, 3, 1.0)
+  ensures own(indexed_key(j).f, 2, 1.0) && own(indexed_key(k).f, 3, 1.0)
+{
+  indexed_key(j).f := 2;
+  var read := indexed_key(i).f;
+  assert read == 2;
+}

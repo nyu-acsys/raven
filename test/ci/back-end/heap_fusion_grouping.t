@@ -8,9 +8,10 @@ lowered program records once per pair.
   $ grep -c "Fused .*: inhale validity" lowered_output.log
   4
 
-The scalar encoding initializes heaps with constant arrays and checks validity at
-the affected entry.
+The fused transfers use scalar chunks and check validity at the affected entry.
 
-  $ grep -q 'as const (Array' log.smt2
+  $ grep -Fq '$scalar$Chunk' log.smt2
+  $ grep -Fq 'as const (Array' log.smt2
+  [1]
   $ grep -q 'FieldUtils[$]contents\.valid' log.smt2
   [1]

@@ -1165,7 +1165,7 @@ let abort_check ~loc (call_decl : Callable.call_decl) (call_desc : Stmt.call_des
           [
             fold;
             Stmt.mk_assert_expr ~loc
-              (Expr.mk_app ~loc ~typ:Type.bool (Expr.Var pred.pred_name) pred.pred_args);
+              (Expr.mk_app ~loc ~typ:Type.perm (Expr.Var pred.pred_name) pred.pred_args);
           ])
     in
     let* fold_stmts =
@@ -2231,7 +2231,7 @@ let rewrite_au_cmnds (stmt : Stmt.t) : (Stmt.t, atomicity_check) Rewriter.t_ext 
                               (List.map omitted_vars ~f:(fun vd ->
                                    QualIdent.from_ident vd.var_name))
                               (Stmt.mk_spec ~spec_error
-                                 (Expr.mk_app ~loc ~typ:Type.bool
+                                 (Expr.mk_app ~loc ~typ:Type.perm
                                     (Expr.Var use_desc.use_name) full_args));
                           ]
                     in
