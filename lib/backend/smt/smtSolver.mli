@@ -13,10 +13,15 @@ module SmtSession : sig
   val write_comment : session -> string -> unit
   val assert_expr : ?name:string -> session -> SmtLibAst.term -> unit
   val check_sat : session -> SmtLibAst.sat_result
-  val check_valid : ?name:string -> session -> SmtLibAst.term -> validity_result
+
+  val check_valid :
+    ?name:string -> ?timeout:int -> session -> SmtLibAst.term -> validity_result
+  (** [timeout], if supplied, is a positive per-query Z3 timeout in milliseconds. It can
+      only shorten the session's usual timeout. *)
 
   val check_valid_with_model :
     ?name:string ->
+    ?timeout:int ->
     session ->
     SmtLibAst.term ->
     model:((SmtLibAst.term list -> Sexplib.Sexp.t list option) -> 'a) ->
@@ -39,16 +44,40 @@ module SmtSession : sig
   type entry
   (** A command written in a scope. *)
 
-  val scoped_commands : session -> f:(unit -> 'a) -> 'a * entry list
-  (** Runs [f] in a new scope, returning its result with the commands written in the
-      scope, outside nested ones. *)
+  val scoped_commands :
+    ?include_checks:bool ->
+    ?prelude:(unit -> unit) ->
+    session ->
+    f:(unit -> 'a) ->
+    'a * entry list
+  (** Runs [prelude] and then [f] in a new scope, returning [f]'s result with the commands
+      [f] wrote in the scope, outside nested ones. With [include_checks=false] it omits
+      validity checks' tags and negated goals. *)
 
-  val rewrite : session -> entry list -> unit
-  (** Writes the commands again, in the current scope, under its current epoch. *)
+  val rewrite : ?guard:Ast.Expr.t -> session -> entry list -> unit
+  (** Writes the commands again in the current scope and epoch. With [guard], assertions
+      are conditional on that guard. *)
+
+  val scope_depth : session -> int
+
+  val cut_definitions : session -> after_depth:int -> entry list
+  (** Declarations and definitions that survive a cut, from the active scopes opened after
+      [after_depth]. *)
+
+  val rewrite_cut_alternatives : session -> (Ast.Expr.t * entry list) list -> unit
+  (** Replays cut definitions from alternative paths. Declarations and shared definitions
+      are emitted once. Other definitions are guarded by the paths that produced them. *)
 
   val new_epoch : session -> unit
-  (** Starts a new epoch: checks no longer assume the assertions of the current one, until
-      the current scope is closed. *)
+  (** Starts an epoch and disables older epochs until scope exit or [resume_epochs]. *)
+
+  type epoch_checkpoint
+
+  val checkpoint_epochs : session -> epoch_checkpoint
+
+  val resume_epochs : session -> epoch_checkpoint -> unit
+  (** Enables the epochs that were active at the checkpoint and those created since. The
+      checkpoint's solver scope must still be open. *)
 
   val keeping : session -> f:(unit -> 'a) -> 'a
   (** Writes the assertions of [f] unguarded by epochs: definitions that cuts keep. *)
@@ -88,8 +117,9 @@ end
 type session = SmtSession.session
 
 val init : ?logging:bool -> ?cancellation:Util.Diagnostics.cancellation -> int -> session
-(** Starts a solver with a response timeout in milliseconds; zero means unlimited. While
-    waiting for an answer, it watches the [cancellation] of a server's run. *)
+(** Starts a solver with a query and response timeout in milliseconds; zero means
+    unlimited. While waiting for an answer, it watches the [cancellation] of a server's
+    run. *)
 
 val stop : session -> unit
 (** Closes and reaps the session. Repeated calls are harmless. *)

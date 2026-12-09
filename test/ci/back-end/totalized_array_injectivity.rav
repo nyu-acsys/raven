@@ -1,0 +1,12 @@
+proc equal_indices(keys: Map[Int, Ref], n: Int, i: Int, j: Int)
+  requires forall a: Int, b: Int ::
+    0 <= a < n && 0 <= b < n && keys[a] == keys[b] ==> a == b
+  requires 0 <= i < n && 0 <= j < n && keys[i] == keys[j]
+{
+  assert i == j;
+}
+
+proc asymmetric_guards(keys: Map[Int, Ref], n: Int, k: Int)
+  requires forall a: Int, b: Int ::
+    0 <= a < n && 0 <= b < k && keys[a] == keys[b] ==> a == b
+{}

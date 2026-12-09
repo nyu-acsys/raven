@@ -4,6 +4,9 @@
 module Lowering = Lowering
 module ResourceProgram = ResourceProgram
 module Smt = Smt
+module SymbolicExecution = SymbolicExecution
+module SymbolicLowering = SymbolicLowering
+module VerificationBackend = VerificationBackend
 
 module Checker = struct
   include Checker

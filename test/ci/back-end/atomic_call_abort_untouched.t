@@ -1,6 +1,9 @@
   $ dune exec -- raven --shh ./atomic_call_abort_untouched.rav
   Verification successful.
 
+  $ dune exec -- raven --shh --backend=symbolic ./atomic_call_abort_untouched.rav
+  Verification successful.
+
 The abort frames the changed field against its snapshot at the one owned cell.
 
   $ dune exec -- raven --shh --only=restores --verbosity=debug ./atomic_call_abort_untouched.rav > /dev/null 2>&1

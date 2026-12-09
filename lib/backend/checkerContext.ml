@@ -131,14 +131,25 @@ let in_focus (proc : Diagnostics.MemberStatus.procedure) : bool t =
 let focused_assertion : string option t =
  fun context -> (context, Option.bind context.focus ~f:(fun focus -> focus.assertion))
 
+(* Ends checking once the errors exceed the limit or the solver is gone. *)
+let stop_if_aborted context =
+  if context.diagnostics.aborted || Session.is_closed context.session then
+    Error.fail_with (Diagnostics.report_errors context.diagnostics)
+  else (context, ())
+
 (** Records the verification error [diag]. Aborts when it is one more than the limit, or
     when the solver was stopped, since nothing more can be checked. *)
 let record_error (diag : Error.t list) : unit t =
  fun context ->
   Diagnostics.record_error context.diagnostics diag;
-  if context.diagnostics.aborted || Session.is_closed context.session then
-    Error.fail_with (Diagnostics.report_errors context.diagnostics)
-  else (context, ())
+  stop_if_aborted context
+
+(** Records what a run with the [tentative] copy of the diagnostics found, as
+    [record_error] would have. *)
+let commit_tentative tentative : unit t =
+ fun context ->
+  Diagnostics.commit context.diagnostics ~tentative;
+  stop_if_aborted context
 
 (** Records the [outcome] of checking the procedure [proc]. *)
 let record_result (proc : Diagnostics.MemberStatus.procedure)
@@ -202,15 +213,6 @@ let write_comment comment : unit t =
 let with_scope (computation : 'a t) : 'a t =
  fun context -> Session.with_scope context.session ~f:(fun () -> computation context)
 
-(** Runs [computation] in a scope of its own, and returns its result with the commands it
-    wrote there. *)
-let in_scope_of_branch (computation : 'a t) : ('a * Session.entry list) t =
- fun context ->
-  let (context, result), commands =
-    Session.scoped_commands context.session ~f:(fun () -> computation context)
-  in
-  (context, (result, commands))
-
 (** Starts a new epoch: the assertions made so far are retired until the current scope is
     closed. A procedure with cuts starts its first epoch on entry. *)
 let new_epoch : unit t =
@@ -218,10 +220,28 @@ let new_epoch : unit t =
   Session.new_epoch context.session;
   (context, ())
 
-(** Writes the [commands] again, in the current scope. *)
-let rewrite commands : unit t =
+let checkpoint_epochs : Session.epoch_checkpoint t =
+ fun context -> (context, Session.checkpoint_epochs context.session)
+
+let resume_epochs checkpoint : unit t =
  fun context ->
-  Session.rewrite context.session commands;
+  Session.resume_epochs context.session checkpoint;
+  (context, ())
+
+(** Writes the [commands] again, in the current scope. *)
+let rewrite ?guard commands : unit t =
+ fun context ->
+  Session.rewrite ?guard context.session commands;
+  (context, ())
+
+let scope_depth : int t = fun context -> (context, Session.scope_depth context.session)
+
+let cut_definitions ~after_depth : Session.entry list t =
+ fun context -> (context, Session.cut_definitions context.session ~after_depth)
+
+let rewrite_cut_alternatives alternatives : unit t =
+ fun context ->
+  Session.rewrite_cut_alternatives context.session alternatives;
   (context, ())
 
 let push_path_condn term =
@@ -239,11 +259,32 @@ let under_path_conditions context expr =
   | [] -> expr
   | conditions -> Expr.mk_impl (Expr.mk_and conditions) expr
 
-let assume_expr ?name expr : unit t =
+let assume_expr ?name ?(totalize_injectivity = false) expr : unit t =
   let open State.Syntax in
   let+ context = get_state in
+  let expr =
+    if totalize_injectivity then
+      ArrayInjectivity.rewrite ~declare:(Session.write context.session) expr
+    else expr
+  in
   let expr = under_path_conditions context expr |> Expr.drop_trivially_true in
   Session.assert_expr ?name context.session expr
+
+(** Runs [computation] in a scope of its own, and returns its result with the commands it
+    wrote there. The scope assumes [guard], which is not among the commands. *)
+let in_scope_of_branch ?include_checks ?guard (computation : 'a t) :
+    ('a * Session.entry list) t =
+ fun context ->
+  let prelude () =
+    Option.iter guard ~f:(fun guard ->
+        let (_ : context * unit) = assume_expr guard context in
+        ())
+  in
+  let (context, result), commands =
+    Session.scoped_commands ?include_checks ~prelude context.session ~f:(fun () ->
+        computation context)
+  in
+  (context, (result, commands))
 
 (** Assumes the definition of a variable's value, which cuts keep. *)
 let assume_definition expr : unit t =
@@ -252,12 +293,12 @@ let assume_definition expr : unit t =
   let expr = under_path_conditions context expr |> Expr.drop_trivially_true in
   Session.keeping context.session ~f:(fun () -> Session.assert_expr context.session expr)
 
-let check_valid ?name expr : SmtSolver.validity_result t =
+let check_valid ?name ?timeout expr : SmtSolver.validity_result t =
   let open State.Syntax in
   let+ context = get_state in
   Logs.debug (fun m -> m "Checking validity of %a" Expr.pr_verbose expr);
   let expr = under_path_conditions context expr in
-  Session.check_valid ?name context.session expr
+  Session.check_valid ?name ?timeout context.session expr
 
 (** What a counterexample of a check made where the variables are at [state] asks for, if
     counterexamples are reported. *)

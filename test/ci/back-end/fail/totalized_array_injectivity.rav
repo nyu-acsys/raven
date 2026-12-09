@@ -1,0 +1,30 @@
+proc outside_domain(keys: Map[Int, Ref])
+  requires forall a: Int, b: Int ::
+    0 <= a < 2 && 0 <= b < 2 && keys[a] == keys[b] ==> a == b
+  requires keys[2] == keys[3]
+{
+  assert false;
+}
+
+proc forgotten_at_cut(keys: Map[Int, Ref])
+  requires forall a: Int, b: Int ::
+    0 <= a < 2 && 0 <= b < 2 && keys[a] == keys[b] ==> a == b
+{
+  cut true;
+  assume keys[0] == keys[1];
+  assert false;
+}
+
+proc conditional_fact(keys: Map[Int, Ref], enabled: Bool)
+  requires enabled ==> (forall a: Int, b: Int ::
+    0 <= a < 2 && 0 <= b < 2 && keys[a] == keys[b] ==> a == b)
+  requires !enabled && keys[0] == keys[1]
+{
+  assert false;
+}
+
+proc unproved_injectivity(keys: Map[Int, Ref])
+{
+  assert forall a: Int, b: Int ::
+    0 <= a < 2 && 0 <= b < 2 && keys[a] == keys[b] ==> a == b;
+}

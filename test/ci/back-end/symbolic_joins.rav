@@ -1,0 +1,167 @@
+field f: Int
+
+proc matching_keys(x: Ref, choice: Bool)
+  requires own(x.f, 0)
+  ensures own(x.f, choice ? 11 : 22)
+{
+  var value: Int;
+  if (choice) {
+    havoc value;
+    assume value == 11;
+    x.f := value;
+  } else {
+    havoc value;
+    assume value == 22;
+    x.f := value;
+  }
+  var actual := x.f;
+  assert actual == value && actual == (choice ? 11 : 22);
+}
+
+proc different_keys(x: Ref, y: Ref, choice: Bool)
+  requires x != null && y != null
+{
+  if (choice) {
+    inhale own(x.f, 3);
+  } else {
+    inhale own(y.f, 4);
+  }
+  exhale choice ? own(x.f, 3) : own(y.f, 4);
+}
+
+proc dead_arm(choice: Bool)
+{
+  if (choice) {
+    assume false;
+  } else {
+    assume !choice;
+  }
+  assert !choice;
+}
+
+proc opposite_facts(choice: Bool)
+{
+  var value: Int;
+  if (choice) {
+    assume value == 11;
+  } else {
+    assume value == 22;
+  }
+  assert value == 11;
+}
+
+proc nested_cut(x: Ref, y: Ref, c: Bool, d: Bool)
+  requires x != null && y != null && x != y
+  requires own(x.f, 0) && own(y.f, 0)
+{
+  var n: Int;
+  if (c) {
+    if (d) {
+      n := 1;
+    } else {
+      n := 2;
+    }
+  } else {
+    n := 3;
+    exhale own(y.f, 0);
+  }
+  x.f := n;
+  cut own(x.f, n);
+  var v := x.f;
+  assert v == n;
+  assert 1 <= n && n <= 3;
+  cut true;
+  assert 1 <= n && n <= 3;
+}
+
+proc failing_cut(x: Ref, c: Bool)
+  requires own(x.f, 0)
+{
+  if (c) {
+    exhale own(x.f, 0);
+  }
+  cut own(x.f, 0);
+}
+
+proc retired_guards(c: Bool)
+{
+  var n: Int;
+  if (c) {
+    n := 1;
+  } else {
+    n := 2;
+  }
+  cut true;
+  assert c ==> n == 1;
+}
+
+proc retired_guards_at_scoped_cut(c: Bool, d: Bool)
+{
+  var n: Int;
+  if (c) {
+    n := 1;
+  } else {
+    n := 2;
+  }
+  if (d) {
+    cut true;
+    assert c ==> n == 1;
+  }
+}
+
+proc restored_guard_after_scoped_cut(c: Bool, d: Bool)
+{
+  var n: Int;
+  if (c) {
+    n := 1;
+  } else {
+    n := 2;
+  }
+  var copy := n;
+  assert c == (n == 1);
+  if (d) {
+    cut true;
+    assert n == 1 || n == 2;
+    assert copy == n;
+  }
+  assert c == (n == 1);
+}
+
+proc transient_key_equality(x: Ref, y: Ref, c: Bool)
+  requires x != null && x == y
+{
+  if (c) {
+    inhale own(x.f, 0);
+  } else {
+    inhale own(y.f, 0);
+  }
+  cut own(x.f, 0);
+  exhale own(x.f, 0);
+}
+
+proc pruned_arm_before_cut(c: Bool, d: Bool)
+{
+  var n: Int;
+  if (c) {
+    n := 1;
+  } else {
+    n := 2;
+  }
+  assume c;
+  if (d) {
+    cut true;
+    assert n == 1;
+  }
+}
+
+proc join_after_cut(c: Bool)
+{
+  cut true;
+  var n: Int;
+  if (c) {
+    n := 1;
+  } else {
+    n := 2;
+  }
+  assert n == (c ? 1 : 2);
+}

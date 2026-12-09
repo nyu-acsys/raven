@@ -1,0 +1,42 @@
+field f: Int
+
+proc fractional_round_trip(r: Ref)
+  requires r != null
+{
+  inhale forall x: Ref :: x != null ==> own(x.f, 7, 0.5);
+  var observed := r.f;
+  assert observed == 7;
+  inhale own(r.f, 7, 0.5);
+  r.f := 8;
+  exhale own(r.f, 8, 1.0);
+  exhale forall x: Ref :: x != null && x != r ==> own(x.f, 7, 0.5);
+}
+
+interface Array {
+  field value: Int
+
+  func cell(i: Int) returns (r: Ref)
+
+  auto lemma cell_injective()
+    ensures forall i: Int, j: Int :: {cell(i), cell(j)} cell(i) == cell(j) ==> i == j
+
+  auto lemma cell_nonnull()
+    ensures forall i: Int :: {cell(i)} cell(i) != null
+
+  proc update(n: Int, k: Int, j: Int)
+    requires 0 <= k < n && 0 <= j < n && j != k
+  {
+    inhale forall i: Int :: {cell(i)} 0 <= i < n ==> own(cell(i).value, i);
+    val updated := cell(k);
+    var observed := updated.value;
+    assert observed == k;
+    updated.value := 42;
+    observed := updated.value;
+    assert observed == 42;
+    val untouched := cell(j);
+    observed := untouched.value;
+    assert observed == j;
+    exhale forall i: Int ::
+      {cell(i)} 0 <= i < n ==> own(cell(i).value, i == k ? 42 : i);
+  }
+}

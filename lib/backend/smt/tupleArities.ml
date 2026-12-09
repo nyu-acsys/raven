@@ -147,7 +147,17 @@ let symbol_arities (sym : Module.symbol) : Set.M(Int).t =
       | ProcDef { proc_body } -> (
           match proc_body with None -> acc | Some s -> Set.union acc (stmt_arities s)))
 
-let of_symbols (symbols : Module.symbol list) : int list =
-  List.fold symbols ~init:empty_arities ~f:(fun acc sym ->
-      Set.union acc (symbol_arities sym))
-  |> Set.to_list
+let of_symbols ?(predicate_keys = false) (symbols : Module.symbol list) : int list =
+  let add_symbol acc sym =
+    let acc = Set.union acc (symbol_arities sym) in
+    match sym with
+    | CallDef
+        { call_decl = { call_decl_kind = Pred | Invariant; call_decl_formals; _ }; _ }
+      when predicate_keys ->
+        let key_type =
+          Type.mk_prod Loc.dummy (List.map call_decl_formals ~f:(fun v -> v.var_type))
+        in
+        Set.union acc (type_arities key_type)
+    | _ -> acc
+  in
+  List.fold symbols ~init:empty_arities ~f:add_symbol |> Set.to_list

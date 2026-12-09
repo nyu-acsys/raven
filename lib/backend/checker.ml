@@ -398,6 +398,8 @@ let declare_and_check_dep ~check_procedure (tbl : SymbolTbl.t) (g : Dependencies
          datatype so it's discovered even when nothing else names the type. Nothing
          further to do for the constructor/destructor symbol itself here. *)
     | ConstrDef _ | DestrDef _ -> Rewriter.return ()
+    (* Resource families are metadata for the procedure runner. *)
+    | FieldDef _ -> Rewriter.return ()
     (* A mask member has no logical meaning; masks are checked before lowering. *)
     | MaskDef _ -> Rewriter.return ()
     | _ ->
@@ -600,11 +602,12 @@ let check_members ~check_procedure (placed : (Ident.t list * QualIdent.t list) l
   in
   walk (PathTree.of_placed placed)
 
-let check_module ~(check_procedure : procedure_runner) (module_defs : Ast.Module.t list)
-    (lemma_calls : Dependencies.Graph.t) (tbl : SymbolTbl.t) (context : context) : context
-    =
+let check_module ?extra_dependencies ~(check_procedure : procedure_runner)
+    (module_defs : Ast.Module.t list) (lemma_calls : Dependencies.Graph.t)
+    (tbl : SymbolTbl.t) (context : context) : context =
   let dependencies, deps_graph, auto_graph, auto_dependencies =
-    Dependencies.analyze tbl module_defs lemma_calls context.auto_dependencies
+    Dependencies.analyze ?extra_dependencies tbl module_defs lemma_calls
+      context.auto_dependencies
   in
   let fingerprints =
     Option.value_map context.fingerprinting ~default:[] ~f:(fun fingerprinting ->

@@ -29,9 +29,10 @@ let verify source =
     List.fold_map [ library; lowering; program ] ~init:tbl ~f:(fun tbl typed ->
         Frontend.Elaboration.elaborate_module ~ext_hooks ~tbl ~diagnostics typed)
   in
+  let (module B) = Backend.VerificationBackend.vcg ~scalarize:true in
   let tbl, processed =
     List.fold_map elaborated ~init:tbl ~f:(fun tbl elaborated ->
-        Driver.lower_cu ~ext_hooks ~diagnostics tbl elaborated None)
+        Driver.lower_cu (module B) ~ext_hooks ~diagnostics tbl elaborated None)
   in
   let module Solver = Backend.Smt.SmtSolver in
   let timeout = 10000 in
@@ -39,12 +40,13 @@ let verify source =
   Stdlib.Fun.protect
     ~finally:(fun () -> Solver.stop session)
     (fun () ->
-      Backend.SmtPreamble.initialize session ~diagnostics:false ~timeout;
+      Backend.SmtPreamble.initialize session ~diagnostics:false;
       Backend.SmtPreamble.declare_tuple_sorts session
         (Backend.Smt.TupleArities.of_symbols (Map.data tbl.tbl_symbols));
       let context = Backend.CheckerContext.create ~diagnostics session in
       ignore
-        (Driver.backend_check_cu tbl context processed : Backend.CheckerContext.context));
+        (Driver.backend_check_cu (module B) tbl context processed
+          : Backend.CheckerContext.context));
   if Util.Diagnostics.has_errors diagnostics then
     failwith
       (String.concat ~sep:"\n"

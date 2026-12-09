@@ -45,3 +45,24 @@ proc nested(x: Ref, y: Ref, c: Bool)
     assert v == 2;
   }
 }
+
+proc nested_arm_facts(c: Bool, d: Bool, p: Bool, q: Bool)
+  requires p
+{
+  if (c) {
+    assume q;
+    if (d) {
+      cut true;
+      assert c && d;
+    }
+    assert p && q;
+  }
+  assert p && (c ==> q);
+}
+
+proc quantified(x: Ref)
+  requires forall r: Ref :: r != null ==> own(r.f, 7, 0.5)
+{
+  cut forall r: Ref :: r != null ==> own(r.f, 7, 0.5);
+  assert x != null ==> own(x.f, 7, 0.5);
+}

@@ -1,0 +1,52 @@
+field f: Int
+
+func nonnegative(x: Int) returns (b: Bool) { x >= 0 }
+field count: Int where nonnegative
+
+proc distinct_halves(x: Ref, y: Ref)
+  requires own(x.f, 7, 0.5) && own(y.f, 7, 0.5)
+{
+  if (x != y) {
+    exhale own(x.f, 7, 1.0);
+  }
+}
+
+proc consumed_alias(x: Ref, y: Ref)
+  requires own(x.f, 7, 0.5) && own(y.f, 7, 0.5) && x == y
+{
+  exhale own(x.f, 7, 1.0);
+  assert consumed: own(y.f, 7, 0.5);
+}
+
+proc havoc_forgets()
+{
+  var x := 1;
+  havoc x;
+  assert x == 1;
+}
+
+pred resource(x: Ref) { true }
+
+proc consumed_predicate(x: Ref)
+{
+  inhale forall r: Ref :: r == x ==> resource(r);
+  exhale forall r: Ref :: r == x ==> resource(r);
+  assert resource(x);
+}
+
+proc read_without_permission(x: Ref) returns (actual: Int)
+{
+  actual := x.f;
+}
+
+proc write_with_partial_permission(x: Ref)
+  requires own(x.f, 7, 0.5)
+{
+  x.f := 8;
+}
+
+proc write_invalid_value(x: Ref)
+  requires own(x.count, 7)
+{
+  x.count := -1;
+}

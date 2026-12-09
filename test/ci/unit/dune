@@ -24,6 +24,16 @@
  (libraries raven base))
 
 (test
+ (name symbolic_lowering_invariants)
+ (modules symbolic_lowering_invariants)
+ (libraries raven base))
+
+(test
+ (name diagnostics_tentative)
+ (modules diagnostics_tentative)
+ (libraries raven base))
+
+(test
  (name congruence_closure)
  (modules congruence_closure)
  (libraries raven base))

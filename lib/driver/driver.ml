@@ -14,6 +14,7 @@ type config = {
   base_dir : string;
   prog_stats : bool;
   smt_timeout : int;
+  backend : Backend.VerificationBackend.choice;
   smt_diagnostics : bool;
   shared_solver : bool;
       (** Whether the procedures are checked in one solver state, rather than each in a
@@ -235,12 +236,12 @@ let drop_unchecked_bodies ?focus ?select_member (md : Ast.Module.t) =
     needs (see [Smt.TupleArities]) can be computed from the fully lowered symbol table --
     of both the library and the main program -- before any backend checking (and hence any
     tuple-sort declaration) begins. *)
-let lower_cu ~ext_hooks ~diagnostics ?(scalarize = true) tbl md lowered_out_chan =
+let lower_cu (type lowered) (backend : lowered Backend.VerificationBackend.t) ~ext_hooks
+    ~diagnostics tbl md lowered_out_chan =
+  let (module B) = backend in
   let printers = Rewriter.printers_of_ext_hooks ext_hooks in
-
-  let tbl, processed_md, lemma_calls =
-    Lowering.lower_module ~tbl ~ext_hooks ~diagnostics ~scalarize md
-  in
+  let tbl, lowered = B.lower ~ext_hooks ~diagnostics tbl md in
+  let processed_md = B.module_def lowered in
 
   Logs.debug (fun m -> m "%a" printers.pr_module processed_md);
   Logs.info (fun m -> m "Front-end processing successful.");
@@ -250,19 +251,21 @@ let lower_cu ~ext_hooks ~diagnostics ?(scalarize = true) tbl md lowered_out_chan
         (Stdlib.Format.formatter_of_out_channel out_chan)
         "%a\n" printers.pr_module processed_md);
 
-  (tbl, (processed_md, lemma_calls))
+  (tbl, lowered)
 
 (** The fingerprints of a run with the solver [session]: this build of Raven, the solver's
-    version, and each symbol's lowered form. *)
-let fingerprinting ~ext_hooks session ~report : Backend.CheckerContext.fingerprinting =
+    version, the backend, and each symbol's lowered form. *)
+let fingerprinting ~ext_hooks ~cache_key session ~report :
+    Backend.CheckerContext.fingerprinting =
   let printers = Rewriter.printers_of_ext_hooks ext_hooks in
   {
     run_key =
       String.concat ~sep:"\n"
-        [
-          Stdlib.Digest.(to_hex (file Stdlib.Sys.executable_name));
-          Smt.SmtSolver.SmtSession.solver_version session;
-        ];
+        ([
+           Stdlib.Digest.(to_hex (file Stdlib.Sys.executable_name));
+           Smt.SmtSolver.SmtSession.solver_version session;
+         ]
+        @ cache_key);
     symbol_text = Stdlib.Format.asprintf "%a" printers.pr_symbol;
     report;
   }
@@ -272,12 +275,10 @@ let fingerprinting ~ext_hooks session ~report : Backend.CheckerContext.fingerpri
     nested inside the other -- see [Backend.Dependencies.analyze]'s doc comment -- so they
     have to be checked as one combined call for [Backend.Checker.check_members]'s
     hierarchical scoping to see both sides of that sharing). *)
-let backend_check_cu tbl context processed =
-  let processed_mds, lemma_calls = List.unzip processed in
-  let lemma_calls =
-    List.fold lemma_calls ~init:Ast.CallGraph.Graph.empty ~f:Ast.CallGraph.Graph.union
-  in
-  Backend.Checker.check_module processed_mds lemma_calls tbl context
+let backend_check_cu (type lowered) (backend : lowered Backend.VerificationBackend.t) tbl
+    context (processed : lowered list) =
+  let (module B) = backend in
+  B.check tbl context processed
 
 (** The named assertions and loop invariants of the statement [stmt], with their kinds and
     locations. [contents] gives the specs and statements of an extension's statement (see
@@ -664,11 +665,13 @@ let check_program ?on_typed ?on_scheduled ?on_progress ?select_member ?library_s
       List.mapi elaborated ~f:(fun i md ->
           if i = last then drop_unchecked_bodies ?focus ?select_member md else md)
   in
+  let (module B) =
+    Backend.VerificationBackend.of_choice ~counterexamples:config.counterexamples
+      config.backend
+  in
   let tbl, processed =
     List.fold_map elaborated ~init:tbl ~f:(fun tbl md ->
-        (* Counterexample queries inspect the original heap versions. *)
-        lower_cu ~ext_hooks ~diagnostics ~scalarize:(not config.counterexamples) tbl md
-          lowered_out_chan)
+        lower_cu (module B) ~ext_hooks ~diagnostics tbl md lowered_out_chan)
   in
 
   (* Logs.debug (fun m -> m "Final symboltbl.tbl_symbols: %a" (Util.Print.pr_list_comma QualIdent.pr) (Map.keys tbl.tbl_symbols)); *)
@@ -679,18 +682,22 @@ let check_program ?on_typed ?on_scheduled ?on_progress ?select_member ?library_s
         elaborated -- do we know every tuple sort ([$tuple_n]) the program actually
         needs (see Smt.TupleArities), so this is the earliest point at which we
         can declare them. *)
-      let arities = Smt.TupleArities.of_symbols (Map.data tbl.tbl_symbols) in
+      let arities =
+        Smt.TupleArities.of_symbols ~predicate_keys:B.predicate_keys
+          (Map.data tbl.tbl_symbols)
+      in
       let solver_session =
         Smt.SmtSolver.init ~logging:external_logging ?cancellation config.smt_timeout
       in
       Stdlib.Fun.protect ~finally:(fun () -> Smt.SmtSolver.stop solver_session)
       @@ fun () ->
-      Backend.SmtPreamble.initialize solver_session ~diagnostics:config.smt_diagnostics
-        ~timeout:config.smt_timeout;
+      Backend.SmtPreamble.initialize solver_session ~diagnostics:config.smt_diagnostics;
       Backend.SmtPreamble.declare_tuple_sorts solver_session arities;
       let fingerprinting =
         if config.fingerprints || Option.is_some config.cache_dir then
-          Some (fingerprinting ~ext_hooks solver_session ~report:config.fingerprints)
+          Some
+            (fingerprinting ~ext_hooks ~cache_key:B.cache_key solver_session
+               ~report:config.fingerprints)
         else None
       in
       let cache = Option.map config.cache_dir ~f:Backend.VerificationCache.load in
@@ -699,7 +706,9 @@ let check_program ?on_typed ?on_scheduled ?on_progress ?select_member ?library_s
           ~counterexamples:config.counterexamples ~renew_solver:(not config.shared_solver)
           ?fingerprinting ?cache ?on_scheduled ?on_progress ~diagnostics solver_session
       in
-      let (_ : Backend.CheckerContext.context) = backend_check_cu tbl context processed in
+      let (_ : Backend.CheckerContext.context) =
+        backend_check_cu (module B) tbl context processed
+      in
       ()
   end
 

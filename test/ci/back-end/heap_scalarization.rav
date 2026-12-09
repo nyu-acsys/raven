@@ -155,3 +155,24 @@ proc congruent_keys(i: Int, j: Int, k: Int)
   var read := indexed_key(i).f;
   assert read == 2;
 }
+
+proc retired_keys(i: Int, j: Int)
+  requires i == j
+  requires own(indexed_key(i).f, 1, 1.0)
+{
+  cut own(indexed_key(i).f, 1, 1.0);
+  assert i == j ==> own(indexed_key(j).f, 1, 1.0);
+}
+
+proc restored_keys(i: Int, j: Int, k: Int, branch: Bool)
+  requires i == j
+  requires own(indexed_key(i).f, 1, 1.0)
+{
+  if (branch) {
+    assume j == k;
+    cut own(indexed_key(i).f, 1, 1.0);
+  } else {
+    assume false;
+  }
+  exhale own(indexed_key(k).f, 1, 1.0);
+}

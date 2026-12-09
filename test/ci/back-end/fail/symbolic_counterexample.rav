@@ -1,0 +1,26 @@
+field f: Int
+
+proc sampled(x: Ref, y: Ref)
+  requires x != null && y != null && x != y
+  requires forall r: Ref :: (r == x || r == y) ==> own(r.f, 4)
+{
+  var value := x.f;
+  assert value == 5;
+}
+
+proc overconsumed(r: Ref)
+  requires own(r.f, 4)
+{
+  exhale own(r.f, 4) && own(r.f, 4);
+}
+
+proc joined(r: Ref, choice: Bool)
+  requires own(r.f, 4)
+{
+  if (choice) {
+    r.f := 5;
+  } else {
+    r.f := 6;
+  }
+  assert false;
+}

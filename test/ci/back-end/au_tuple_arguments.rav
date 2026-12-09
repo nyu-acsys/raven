@@ -33,3 +33,14 @@ lemma help_tuple(token: AtomicToken<tuple_arg>)
   openAU(token, (1, 2));
   commitAU(token, (1, 2), (1, 2));
 }
+
+lemma quantified_tokens(token: AtomicToken<tuple_arg>)
+{
+  inhale forall t: AtomicToken<tuple_arg> :: t == token ==> au<tuple_arg>(t, (1, 2));
+  assert au<tuple_arg>(token, (1, 2));
+  exhale forall t: AtomicToken<tuple_arg> :: t == token ==> au<tuple_arg>(t, (1, 2));
+
+  inhale forall t: AtomicToken<tuple_arg> :: t == token ==> auCommit<tuple_arg>(t, (1, 2), (1, 2));
+  assert auCommit<tuple_arg>(token, (1, 2), (1, 2));
+  exhale forall t: AtomicToken<tuple_arg> :: t == token ==> auCommit<tuple_arg>(t, (1, 2), (1, 2));
+}

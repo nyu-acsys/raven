@@ -31,3 +31,9 @@ lemma quantified_guards(keys: Set[Ref], c: Bool, d: Bool, a: Int, b: Int, p: Int
   ensures forall x: Ref :: x in keys ==> (exists n: Int, m: Int ::
     (c ? n == a : n == b) && (d ? m == p : m == q) && own(x.f, 7))
 {}
+
+lemma quantified_heap_guard(keys: Set[Ref], a: Int, b: Int)
+  requires forall x: Ref :: x in keys ==> own(x.f, 7)
+  ensures forall x: Ref :: x in keys ==> (exists n: Int, m: Int ::
+    own(x.f, m) && (m == 7 ? n == a : n == b))
+{}

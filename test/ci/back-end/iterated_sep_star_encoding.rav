@@ -34,3 +34,14 @@ interface Test {
 
   }
 }
+
+pred counted(x: Ref; value: Int) { value == 7 }
+
+proc counted_round_trip(x: Ref, y: Ref)
+{
+  inhale forall r: Ref :: r == x || r == y ==> counted(r, 7);
+  inhale forall r: Ref :: r == x || r == y ==> counted(r, 7);
+  exhale counted(x, 7);
+  assert counted(x, 7);
+  exhale forall r: Ref :: r == x || r == y ==> counted(r, 7);
+}

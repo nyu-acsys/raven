@@ -30,12 +30,11 @@ let declare_tuple_sort (arity : int) : command =
 
   mk_declare_datatype (tuple_sort_name, params, [ (constr, destrs_sorts) ])
 
-let initialize session ~diagnostics ~timeout =
+let initialize session ~diagnostics =
   let open Session in
   let open PreambleConsts in
   let options_list =
     [
-      SetOption (":timeout", Int.to_string timeout, None);
       SetOption (":auto-config", "false", None);
       SetOption (":smt.mbqi", "false", None);
       SetOption (":smt.case_split", "3", None);

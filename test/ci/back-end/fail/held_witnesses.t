@@ -24,3 +24,8 @@
                                                          ^^^^^^^^^^^^
   Related Location: This predicate may not hold.
   [1]
+
+  $ dune exec -- raven --shh --backend=symbolic ./held_witnesses.rav > symbolic.out 2>&1
+  [1]
+  $ grep -c '^Verification Error: A precondition may not hold for this call\.' symbolic.out
+  2

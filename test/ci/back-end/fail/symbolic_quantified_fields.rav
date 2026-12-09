@@ -1,0 +1,47 @@
+field f: Int
+
+proc write_with_fraction(r: Ref)
+  requires r != null
+{
+  inhale forall x: Ref :: x != null ==> own(x.f, 7, 0.5);
+  r.f := 8;
+}
+
+proc exhale_with_missing_point(r: Ref)
+  requires r != null
+{
+  inhale forall x: Ref :: x != null && x != r ==> own(x.f, 7, 1.0);
+  exhale forall x: Ref :: x != null ==> own(x.f, 7, 1.0);
+}
+
+proc read_after_exhale(r: Ref)
+  requires r != null
+{
+  inhale forall x: Ref :: x != null ==> own(x.f, 7, 1.0);
+  exhale forall x: Ref :: x != null ==> own(x.f, 7, 1.0);
+  var observed := r.f;
+}
+
+proc noninjective(r: Ref)
+  requires r != null
+{
+  inhale forall i: Int :: 0 <= i < 2 ==> own(r.f, i, 0.5);
+}
+
+interface PartialImage {
+  field value: Int
+  val outside: Ref
+  func cell(i: Int) returns (r: Ref)
+
+  auto lemma injective()
+    ensures forall i: Int, j: Int :: {cell(i), cell(j)} cell(i) == cell(j) ==> i == j
+
+  auto lemma image()
+    ensures forall i: Int :: {cell(i)} cell(i) != outside && cell(i) != null
+
+  proc outside_image()
+  {
+    inhale forall i: Int :: {cell(i)} own(cell(i).value, i);
+    var observed := outside.value;
+  }
+}

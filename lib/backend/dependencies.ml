@@ -128,8 +128,8 @@ let compute_placements (symbols : QualIdent.t list list) (g : Graph.t) (full_g :
     (without auto-lemma edges). Only symbols that some proof obligation depends on are
     kept. [tbl] is the symbol table shared by all of [mdefs]. [lemma_calls] adds the
     lemma-to-callee edges that call elaboration removed from the AST. *)
-let analyze (tbl : SymbolTbl.t) (mdefs : Module.t list) (lemma_calls : Graph.t)
-    (root_auto_g : Graph.t) :
+let analyze ?extra_dependencies (tbl : SymbolTbl.t) (mdefs : Module.t list)
+    (lemma_calls : Graph.t) (root_auto_g : Graph.t) :
     (Ident.t list * QualIdent.t list) list * Graph.t * Graph.t * Graph.t =
   let rec inst_dependencies todos covered g auto_g obligations root_auto_g =
     let res =
@@ -198,6 +198,10 @@ let analyze (tbl : SymbolTbl.t) (mdefs : Module.t list) (lemma_calls : Graph.t)
             (Type.symbols constr_def.constr_return_type, Graph.empty_vertex_set)
         | DestrDef destr_def -> (Type.symbols destr_def.destr_arg, Graph.empty_vertex_set)
         | _ -> (Graph.empty_vertex_set, Graph.empty_vertex_set)
+      in
+      let deps =
+        Option.value_map extra_dependencies ~default:deps ~f:(fun extra ->
+            Set.union deps (extra qid reified_sym))
       in
       Logs.debug (fun m ->
           m "Dependencies.analyze: Adding dependencies of %a: %a" QualIdent.pr qid

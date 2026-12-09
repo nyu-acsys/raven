@@ -188,9 +188,12 @@ Other flags useful during development: `--typeonly` (type-check only), `--verbos
 Run `raven --help` for the full, authoritative option list. A few of the most commonly used flags:
 - `--extension=VAL` (`default`, `eris`, or `auto`) — select a front-end extension; `auto` picks it from the extension-specific syntax the program uses.
 - `--typeonly` — type-check the input without running verification.
+- `--backend=vcg|symbolic` — choose verification condition generation (`vcg`, the default) or symbolic execution (`symbolic`).
 - `--smt-timeout=VAL` (default `10000`) — timeout per SMT query, in ms. Use `0` for no timeout.
+- `--branch-timeout=VAL` (default `5`) — Z3 timeout in ms for each symbolic branch feasibility check, capped by `--smt-timeout` when it is positive. Use `0` to skip feasibility checks and explore both arms. The engine also explores an arm whenever its feasibility check times out or is inconclusive.
+- `--symbolic-joins` — experimentally join straight-line branches with matching resource keys and permission snapshots, or join paths after each has proved the same `cut` summary. A failed proof that used an ordinary join before a cut is retried with those joins disabled. Use with `--backend=symbolic`.
 - `--max-errors=VAL` (default `20`, no limit with `--lsp-mode`) — stop after this many errors. Use `0` for no limit.
-- `--counterexamples` — show a counterexample for each failed check.
+- `--counterexamples` — show counterexamples for failed checks. Symbolic execution includes the owned heap at statement entry and available and requested chunks for a failing point transfer.
 - `--cache-dir=DIR` — skip members verified before whose dependencies are unchanged.
 - `--server` — answer runs requested on stdin, for editors, keeping the library checked between them.
 - `--only=NAME` — verify only one member, module or interface, such as `M.p`, or one named assertion, such as `M.p.a` for `assert a: ...` in `M.p`.

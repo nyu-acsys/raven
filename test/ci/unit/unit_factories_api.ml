@@ -78,6 +78,7 @@ let check_emission program =
       base_dir = "";
       prog_stats = false;
       smt_timeout = R.default_options.smt_timeout;
+      backend = Backend.VerificationBackend.Vcg;
       smt_diagnostics = false;
       shared_solver = false;
       max_errors = None;

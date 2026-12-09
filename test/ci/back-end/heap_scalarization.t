@@ -29,3 +29,14 @@ Equal integer arguments make the corresponding reference keys congruent.
   $ grep -Fq '$scalar$Chunk' log.smt2
   $ grep -Fq '(store ' log.smt2
   [1]
+
+Symbolic lookups need an alias test after a cut retires the equality. Exiting an
+arm restores both the earlier equality and the one introduced inside that arm.
+
+  $ has_alias_test () { tr '\n' ' ' < log.smt2 | grep -Eq '\(ite[[:space:]]+\(=[[:space:]]+\(\$Program\.indexed_key'; }
+  $ dune exec -- raven --shh --backend=symbolic --verbosity=debug --only=retired_keys heap_scalarization.rav > /dev/null 2>&1
+  $ has_alias_test
+  $ for member in congruent_keys restored_keys; do
+  >   dune exec -- raven --shh --backend=symbolic --verbosity=debug --only="$member" heap_scalarization.rav > /dev/null 2>&1 || exit 1
+  >   if has_alias_test; then echo "Unexpected alias test in $member"; fi
+  > done
