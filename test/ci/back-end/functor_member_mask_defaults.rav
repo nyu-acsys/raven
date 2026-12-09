@@ -1,0 +1,91 @@
+// A mask member's default leaves out what the callable's other entries give, also when
+// that shows only through another member's default: the client's mask_h is collected
+// from call_h in a functor member, which calls through an adapter whose mask is
+// defaulted to the parameter's.
+
+// The callbacks of h's argument k, as the closures run builds see them.
+interface Run_h_Callbacks {
+  type Carried
+  type Env_k
+  mask mask_k(k: Env_k, carried: Carried)
+  proc call_k(k: Env_k, x: Int, implicit ghost carried: Carried)
+    opens mask_k(k, carried)
+}
+
+interface Run_Callbacks {
+  type Carried
+  type Env_h
+  mask mask_h(h: Env_h, carried: Carried)
+
+  interface H_Signature[K: Run_h_Callbacks] {
+    proc call_h(h: Env_h, k: K.Env_k, implicit ghost carried: Carried,
+                implicit ghost k_carried: K.Carried)
+      opens mask_h(h, carried), K.mask_k(k, k_carried)
+  }
+
+  module H[K: Run_h_Callbacks] : H_Signature[K]
+}
+
+module Run[C: Run_Callbacks] {
+  // The lambda run passes to h.
+  module Closure : Run_h_Callbacks {
+    type Carried = ()
+    type Env_k = ()
+    proc call_k(k: Env_k, x: Int, implicit ghost carried: Carried) {}
+  }
+
+  module HK = C.H[Closure]
+
+  proc run(h: C.Env_h, implicit ghost carried: C.Carried)
+    opens C.mask_h(h, carried)
+  {
+    HK.call_h(h, (), carried, ());
+  }
+}
+
+interface Twice_Callbacks {
+  type Carried
+  type Env_k
+  mask mask_k(k: Env_k, carried: Carried)
+  proc call_k(k: Env_k, x: Int, implicit ghost carried: Carried)
+    opens mask_k(k, carried)
+}
+
+module Twice[C: Twice_Callbacks] {
+  proc twice(k: C.Env_k, implicit ghost carried: C.Carried)
+    opens C.mask_k(k, carried)
+  {
+    C.call_k(k, 1, carried);
+    C.call_k(k, 2, carried);
+  }
+}
+
+// The client passes twice for h.
+module Client_Closure : Run_Callbacks {
+  type Carried = ()
+  type Env_h = ()
+
+  module H[K: Run_h_Callbacks] : H_Signature[K] {
+    module Adapter : Twice_Callbacks {
+      type Carried = K.Carried
+      type Env_k = K.Env_k
+      proc call_k(k: Env_k, x: Int, implicit ghost carried: Carried) {
+        K.call_k(k, x, carried);
+      }
+    }
+
+    module T = Twice[Adapter]
+
+    proc call_h(h: Env_h, k: K.Env_k, implicit ghost carried: Carried,
+                implicit ghost k_carried: K.Carried)
+    {
+      T.twice(k, k_carried);
+    }
+  }
+}
+
+module RunClient = Run[Client_Closure]
+
+proc client() {
+  RunClient.run((), ());
+}

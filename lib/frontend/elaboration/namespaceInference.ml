@@ -925,12 +925,35 @@ let mask_default ~equations (state : collection) callables ~name ~member_formals
           let+ calls =
             Rewriter.List.map seed.calls ~f:(call_needs ~equations state callables)
           in
+          (* What the callable's other entries already give is no part of the member. *)
+          let declared =
+            List.filter (Option.value seed.opens ~default:[]) ~f:(fun (head, _) ->
+                match head with
+                | Callable.MaskHead.Dependencies member ->
+                    not (QualIdent.equal member name)
+                | Invariant _ -> true)
+          in
+          let declared =
+            declared @ NamespaceEquations.expand_required equations declared
+          in
+          let declares (head, args) =
+            List.exists declared ~f:(fun (other, other_args) ->
+                Callable.equal_mask_head head other
+                && List.equal Expr.alpha_equal args other_args)
+          in
+          let given need =
+            declares need
+            || List.for_all
+                 (NamespaceEquations.expand_required equations [ need ])
+                 ~f:declares
+          in
           let needs =
             List.map
               (seed.openings @ List.concat calls)
               ~f:(fun (head, args) ->
                 ( head,
                   Masks.truncate_to_formal_expressible (formal_names seed.formals) args ))
+            |> List.filter ~f:(fun need -> not (given need))
           in
           List.concat_map applications ~f:(fun args ->
               (* The callable's variables the application passes once, by the member's
@@ -1002,27 +1025,40 @@ let infer ?(namespaces = []) ?(callables = []) program =
        Rewriter.current_user_state)
   in
   let imported_callables = Map.of_alist_exn (module QualIdent) callables in
-  (* Defaults expand callees' budgets with the members they define still abstract. *)
-  let* equations =
-    if Set.is_empty state.defaulted then Rewriter.return (NamespaceEquations.solve [])
-    else
+  (* Defaults expand callees' budgets, starting with the members they define still
+     abstract; a default that another one names settles over the rounds. *)
+  let defaults state =
+    let* equations =
       let+ namespaces = complete_namespaces state imported_callables in
       NamespaceEquations.solve (Map.data namespaces)
-  in
-  let* state =
+    in
     Rewriter.List.fold_left (Set.to_list state.defaulted) ~init:state
-      ~f:(fun state name ->
-        let declaration = Map.find_exn state.namespaces name in
+      ~f:(fun (next : collection) name ->
+        let declaration = Map.find_exn next.namespaces name in
         let+ default =
           mask_default ~equations state imported_callables ~name
             ~member_formals:declaration.NamespaceContract.formals
         in
         {
-          state with
+          next with
           namespaces =
-            Map.set state.namespaces ~key:name
+            Map.set next.namespaces ~key:name
               ~data:{ declaration with definition = Defined default };
         })
+  in
+  let rec settle (state : collection) rounds =
+    let* next = defaults state in
+    if
+      rounds = 0
+      || Map.equal
+           (fun left right -> NamespaceContract.compare_namespace_decl left right = 0)
+           state.namespaces next.namespaces
+    then Rewriter.return next
+    else settle next (rounds - 1)
+  in
+  let* state =
+    if Set.is_empty state.defaulted then Rewriter.return state
+    else settle state (Set.length state.defaulted)
   in
   let* namespaces = complete_namespaces state imported_callables in
   let regions =
