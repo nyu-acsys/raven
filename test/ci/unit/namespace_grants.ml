@@ -29,7 +29,7 @@ let verify source =
     List.fold_map [ library; lowering; program ] ~init:tbl ~f:(fun tbl typed ->
         Frontend.Elaboration.elaborate_module ~ext_hooks ~tbl ~diagnostics typed)
   in
-  let (module B) = Backend.VerificationBackend.vcg ~scalarize:true in
+  let (module B) = Backend.VerificationBackend.vcg ~counterexamples:false in
   let tbl, processed =
     List.fold_map elaborated ~init:tbl ~f:(fun tbl elaborated ->
         Driver.lower_cu (module B) ~ext_hooks ~diagnostics tbl elaborated None)

@@ -427,7 +427,9 @@ let rec rewrite_stmt state (stmt : Stmt.t) =
           (stmt, state))
   | Loop _ | StmtExt _ -> Rewriter.return (stmt, state)
 
-let rec prune prunable live (stmt : Stmt.t) =
+(* With [keep_state], an assertion keeps the variables a counterexample reads. *)
+let rec prune ~keep_state prunable live (stmt : Stmt.t) =
+  let prune = prune ~keep_state in
   match stmt.stmt_desc with
   | Block block ->
       let body, live =
@@ -453,13 +455,20 @@ let rec prune prunable live (stmt : Stmt.t) =
       | Some (lhs, rhs) when Set.mem prunable lhs ->
           if Set.mem live lhs then (Some stmt, Expr.symbols ~acc:live rhs)
           else (None, live)
-      | _ -> (Some stmt, Stmt.symbols ~accessed:live stmt))
+      | _ ->
+          let live =
+            match stmt.stmt_desc with
+            | Basic (Spec (Assert, spec)) when keep_state ->
+                List.fold spec.spec_state ~init:live ~f:(fun live var ->
+                    Set.add live (QualIdent.from_ident var.var_name))
+            | _ -> live
+          in
+          (Some stmt, Stmt.symbols ~accessed:live stmt))
 
-let rewrite_callable ~enabled (callable : Callable.t) =
+let rewrite_callable ~keep_state (callable : Callable.t) =
   let open Rewriter.Syntax in
   match callable.call_def with
   | FuncDef _ | ProcDef { proc_body = None } -> Rewriter.return callable
-  | ProcDef { proc_body = Some _ } when not enabled -> Rewriter.return callable
   | ProcDef { proc_body = Some body } ->
       (* Preserve the array terms used to solve set-choice witnesses. *)
       let uses_set_choice =
@@ -467,6 +476,8 @@ let rewrite_callable ~enabled (callable : Callable.t) =
             HeapNames.is_set_choice (QualIdent.unqualify id))
       in
       let+ body, state = rewrite_stmt (empty ~pointwise:(not uses_set_choice)) body in
-      let pruned, _ = prune state.prunable (Set.empty (module QualIdent)) body in
+      let pruned, _ =
+        prune ~keep_state state.prunable (Set.empty (module QualIdent)) body
+      in
       let body = Option.value pruned ~default:(Stmt.mk_skip ~loc:body.stmt_loc) in
       { callable with call_def = ProcDef { proc_body = Some body } }

@@ -42,15 +42,15 @@ let lemma_call_graph units =
   List.fold units ~init:CallGraph.Graph.empty ~f:(fun graph unit ->
       CallGraph.Graph.union graph unit.lemma_calls)
 
-(** Verification condition generation; [scalarize] lets lowering replace heap arrays by
-    their chunks. *)
-let vcg ~scalarize : (module S) =
+(** Verification condition generation; [counterexamples] keeps the heaps a counterexample
+    reads. *)
+let vcg ~counterexamples : (module S) =
   (module struct
     type lowered = lowered_unit
 
     let lower ~ext_hooks ~diagnostics tbl md =
       let tbl, module_def, lemma_calls =
-        Lowering.lower_module ~tbl ~ext_hooks ~diagnostics ~scalarize md
+        Lowering.lower_module ~tbl ~ext_hooks ~diagnostics ~counterexamples md
       in
       (tbl, { module_def; lemma_calls })
 
@@ -87,7 +87,7 @@ let symbolic ~branch_timeout ~joins : (module S) =
         (lemma_call_graph units) tbl context
   end)
 
-(** The backend [choice] selects; counterexamples need the heap arrays kept. *)
+(** The backend [choice] selects. *)
 let of_choice ~counterexamples = function
-  | Vcg -> vcg ~scalarize:(not counterexamples)
+  | Vcg -> vcg ~counterexamples
   | Symbolic { branch_timeout; joins } -> symbolic ~branch_timeout ~joins

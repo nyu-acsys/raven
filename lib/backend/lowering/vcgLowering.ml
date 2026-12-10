@@ -327,7 +327,7 @@ let rec without_resource_aliases (m : Module.t) =
   in
   { m with mod_def }
 
-let lower ~scalarize (program : ResourceProgram.t) : Module.t Rewriter.t =
+let lower ~counterexamples (program : ResourceProgram.t) : Module.t Rewriter.t =
   let open Rewriter.Syntax in
   let* m = VcgHeapUtils.add (ResourceProgram.module_def program) in
 
@@ -366,7 +366,7 @@ let lower ~scalarize (program : ResourceProgram.t) : Module.t Rewriter.t =
 
   let* m =
     Rewriter.Module.rewrite_callables
-      ~f:(HeapScalarization.rewrite_callable ~enabled:scalarize)
+      ~f:(HeapScalarization.rewrite_callable ~keep_state:counterexamples)
       m
   in
   let* m = Rewriter.Module.rewrite_callables ~f:DisjSetSingleton.rewrite_callable m in
