@@ -25,12 +25,25 @@ statement-entry heap.
 
   $ dune exec -- raven --shh --backend=symbolic --counterexamples --only=overconsumed ./symbolic_counterexample.rav > overconsumed.log 2>&1
   [1]
-  $ grep -E '^  (Heap at statement entry|Failing resource check|Ref#1\.f)' overconsumed.log
+  $ grep -E '^  (Heap at statement entry|Failing resource check|Ref#1\.f|available|requested)' overconsumed.log
     Heap at statement entry (model)
     Ref#1.f = 4 (permission 1)
     Failing resource check (model)
-    Ref#1.f available = no permission
-    Ref#1.f requested = 4 (permission 1)
+    available = nothing
+    requested = own(r.f, 4)
+
+A failing check shows the resources available and requested as own predicates, with
+the permission of a fractional field unless it is full, and nothing for none.
+
+  $ dune exec -- raven --shh --backend=symbolic --counterexamples --only=half ./symbolic_counterexample.rav 2>&1 | grep -E '^  (available|requested)'
+    available = own(r.f, 4, 1/2)
+    requested = own(r.f, 4)
+  $ dune exec -- raven --shh --backend=symbolic --counterexamples --only=ghost_field ./symbolic_counterexample.rav 2>&1 | grep -E '^  (available|requested)'
+    available = own(r.g, 3)
+    requested = own(r.g, 5)
+  $ dune exec -- raven --shh --backend=symbolic --counterexamples --only=ghost_elsewhere ./symbolic_counterexample.rav 2>&1 | grep -E '^  (available|requested)'
+    available = nothing
+    requested = own(s.g, 2)
 
 A failing snapshot frame shows the saved resource separately from the entry heap.
 

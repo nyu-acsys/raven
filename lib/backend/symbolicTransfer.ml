@@ -358,7 +358,14 @@ let transfer env stmt spec action =
             in
             let resource_check : Counterexample.resource_check option =
               if path.checker.counterexamples then
-                Some { family = resource.family; key; held; requested = chunk }
+                Some
+                  {
+                    family = resource.family;
+                    key;
+                    held;
+                    held_is_identity = Expr.mk_eq ~loc held (identity resource);
+                    requested = chunk;
+                  }
               else None
             in
             let* () = enforce ~related ?resource_check guard valid in

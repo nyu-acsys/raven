@@ -378,6 +378,7 @@ type resource_check = {
   family : Expr.resource_family;
   key : expr;
   held : expr;
+  held_is_identity : expr;
   requested : expr;
 }
 
@@ -423,7 +424,21 @@ let symbolic_cells ~reference (cells : symbolic_cell list) values =
           end
       | _ -> None)
 
-let symbolic_checks ~reference (checks : resource_check list) values =
+(** A field's chunk at [key] as the [own] predicate that holds it. *)
+let own_field ~reference ~field key (value : Sexp.t) =
+  let own args =
+    Printf.sprintf "own(%s.%s, %s)" key field (String.concat ~sep:", " args)
+  in
+  match value with
+  | List [ Atom chunk; v; p ] when String.equal (base_name chunk) "frac_chunk" ->
+      let p = render ~reference p in
+      own (render ~reference v :: (if String.equal p "1" then [] else [ p ]))
+  | Atom null when String.equal (base_name null) "frac_null" -> "nothing"
+  | value -> own [ render ~reference value ]
+
+(** The resources a failing check finds and asks for. A field's are [own] predicates, with
+    its key named by a [variable] holding it. *)
+let symbolic_checks ~reference ~variable (checks : resource_check list) values =
   let chunk (family : Expr.resource_family) value =
     match family with
     | FieldResource _ ->
@@ -431,9 +446,17 @@ let symbolic_checks ~reference (checks : resource_check list) values =
     | PredicateResource _ | AtomicUpdateResource _ -> render ~reference value
   in
   List.concat_map
-    (List.zip_exn checks (List.chunks_of values ~length:3))
+    (List.zip_exn checks (List.chunks_of values ~length:4))
     ~f:(function
-      | check, [ key; held; requested ] ->
+      | { family = FieldResource field; _ }, [ key; held; held_is_identity; requested ] ->
+          let key = render ~reference key in
+          let key = Option.value (variable key) ~default:key in
+          let own = own_field ~reference ~field:(QualIdent.to_string_user field) key in
+          let available =
+            if Sexp.equal held_is_identity (Atom "true") then "nothing" else own held
+          in
+          [ "available = " ^ available; "requested = " ^ own requested ]
+      | check, [ key; held; _; requested ] ->
           let name = resource_at_key ~reference check.family key in
           [
             name ^ " available = " ^ chunk check.family held;
@@ -447,7 +470,10 @@ let collect_symbolic ~variables ~sequence_functions ~(cells : symbolic_cell list
   let cell_terms =
     List.concat_map cells ~f:(fun c -> [ c.key; c.chunk; c.is_identity ])
   in
-  let check_terms = List.concat_map checks ~f:(fun c -> [ c.key; c.held; c.requested ]) in
+  let check_terms =
+    List.concat_map checks ~f:(fun c ->
+        [ c.key; c.held; c.held_is_identity; c.requested ])
+  in
   let terms =
     List.map variables ~f:snd @ [ Expr.mk_null () ] @ cell_terms @ check_terms
   in
@@ -464,16 +490,27 @@ let collect_symbolic ~variables ~sequence_functions ~(cells : symbolic_cell list
           let sequences =
             collect_sequences (sequence_queries ~sequence_functions variables) ~get_values
           in
-          let variables =
+          let variable_shown =
             variable_lines ~reference ~sequences variables variable_values
           in
           let heap = symbolic_cells ~reference cells cell_values in
-          let checks = symbolic_checks ~reference checks check_values in
+          (* The first variable holding a reference other than null names it. *)
+          let variable shown =
+            if String.equal shown "null" then None
+            else
+              List.find_map (List.zip_exn variables variable_values)
+                ~f:(fun ((name, term), value) ->
+                  Option.some_if
+                    (Type.equal (Expr.to_type term) Type.ref
+                    && String.equal (render ~reference value) shown)
+                    name)
+          in
+          let checks = symbolic_checks ~reference ~variable checks check_values in
           let section title = function [] -> [] | lines -> title :: lines in
           Some
             {
               lines =
-                variables
+                variable_shown
                 @ section "Heap at statement entry (model)" heap
                 @ section "Failing resource check (model)" checks;
               branches = [];
