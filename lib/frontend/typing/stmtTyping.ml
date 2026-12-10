@@ -516,8 +516,29 @@ let rec check_basic call_decl (basic_stmt : Stmt.basic_stmt_desc) (stmt_loc : Lo
   | Use use_desc -> check_use use_desc call_decl stmt_loc disam_tbl
   | New new_desc -> check_new new_desc stmt_loc disam_tbl ~is_ghost_scope
   | Call call_desc -> check_call call_desc call_decl stmt_loc disam_tbl ~is_ghost_scope
-  | AUAction _au_action_kind ->
-      internal_error stmt_loc "Did not expect AU action stmts in AST at this stage."
+  (* The body of a loop is checked again as its procedure's: the action is checked again
+     in its source form. A token belongs to the procedure that binds it, which a loop's
+     procedure never is. *)
+  | AUAction { auaction_kind = BindAU _ } -> expected_atomic_procedure_error stmt_loc
+  | AUAction { auaction_kind } ->
+      let action ident args =
+        Expr.mk_app ~loc:stmt_loc ~typ:Type.any (Var (QualIdent.from_ident ident)) args
+      in
+      let tuple es = Expr.mk_tuple ~loc:stmt_loc es in
+      let lhs, rhs =
+        match auaction_kind with
+        | OpenAU { token; proc_args; lhs; _ } ->
+            ( List.map lhs ~f:Expr.to_qual_ident,
+              action Predefs.openAU_ident [ token; tuple proc_args ] )
+        | CommitAU { token; proc_args; proc_rets } ->
+            ([], action Predefs.commitAU_ident [ token; tuple proc_args; tuple proc_rets ])
+        | AbortAU { token; proc_args } ->
+            ([], action Predefs.abortAU_ident [ token; tuple proc_args ])
+        | BindAU _ -> ([], action Predefs.bindAU_ident [])
+      in
+      check_basic call_decl
+        (Stmt.Assign { assign_lhs = lhs; assign_rhs = rhs; assign_is_init = false })
+        stmt_loc disam_tbl
   | Snapshot _ ->
       internal_error stmt_loc "Did not expect snapshot stmts in AST at this stage."
   | Fpu fpu_desc -> check_fpu fpu_desc disam_tbl

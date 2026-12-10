@@ -1691,6 +1691,25 @@ module Stmt = struct
         | BasicStmtExt (stmt_ext, stmt_args) ->
             let+ stmt_args = List.map stmt_args ~f:(fun expr -> f expr) in
             { stmt with stmt_desc = Basic (BasicStmtExt (stmt_ext, stmt_args)) }
+        | AUAction { auaction_kind } ->
+            let+ auaction_kind =
+              match auaction_kind with
+              | BindAU _ -> return auaction_kind
+              | OpenAU action ->
+                  let+ token = f action.token
+                  and+ proc_args = List.map action.proc_args ~f
+                  and+ lhs = List.map action.lhs ~f in
+                  Stmt.OpenAU { action with token; proc_args; lhs }
+              | CommitAU { token; proc_args; proc_rets } ->
+                  let+ token = f token
+                  and+ proc_args = List.map proc_args ~f
+                  and+ proc_rets = List.map proc_rets ~f in
+                  Stmt.CommitAU { token; proc_args; proc_rets }
+              | AbortAU { token; proc_args } ->
+                  let+ token = f token and+ proc_args = List.map proc_args ~f in
+                  Stmt.AbortAU { token; proc_args }
+            in
+            { stmt with stmt_desc = Basic (AUAction { auaction_kind }) }
         (* TODO: add remaining *)
         | _ -> return stmt)
     | StmtExt stmt_ext ->
