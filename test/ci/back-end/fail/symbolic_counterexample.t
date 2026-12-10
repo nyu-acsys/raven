@@ -60,6 +60,18 @@ A joined heap shows the model's chosen chunk and the two symbolic alternatives.
   $ tr -d '\r' < joined.log | grep -Ec '^  Ref#1\.f = [56] \(permission 1\)$'
   1
   $ grep -Eq 'f\[r\] := choice \?.*frac_chunk\(5, 1\.0\).*frac_chunk\(6, 1\.0\)' joined.log
+  $ grep -Eo 'f = [56] |Branch: [a-z]+ at line 21' joined.log | awk '{print $2 == "=" ? $3 : $2}' | paste -sd' ' | grep -Ecx '5 then|6 else'
+  1
+
+A counterexample shows the arm its path takes at each conditional: on a path of its own,
+or one joined after the conditional or at a cut.
+
+  $ dune exec -- raven --shh --backend=symbolic --counterexamples --only=branched ./symbolic_counterexample.rav 2>&1 | grep -F Branch
+  [Error] Branch: then at line 49
+  [Error] Branch: skipped at line 50
+  $ dune exec -- raven --shh --backend=symbolic --symbolic-joins --counterexamples --only=branched_at_cut ./symbolic_counterexample.rav 2>&1 | grep -F Branch
+  [Error] Branch: then at line 63
+  [Error] Branch: else at line 64
 
 The ordinary failure diagnostic has no counterexample information.
 

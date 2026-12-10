@@ -283,11 +283,11 @@ let has_else (text : string) : bool =
             (String.lstrip (String.drop_prefix text (i + 1)))
             ~prefix:"else")
 
-(** What the arm of [branch] that is taken is called, if it is a source [if] or [while]:
-    lowering generates conditionals of its own. An [if] without [else] skips its [then]
-    arm. *)
-let arm_label (branch : branch) (taken : bool) : string option =
-  Option.bind (Loc.source_text branch.stmt_loc) ~f:(fun text ->
+(** What the arm taken of the conditional at [stmt_loc] is called, if it is a source [if]
+    or [while]: lowering generates conditionals of its own. An [if] without [else] skips
+    its [then] arm. *)
+let arm_label ~(stmt_loc : Loc.t) (taken : bool) : string option =
+  Option.bind (Loc.source_text stmt_loc) ~f:(fun text ->
       let text = String.lstrip text in
       if String.is_prefix text ~prefix:"if" then
         Some (if taken then "then" else if has_else text then "else" else "skipped")
@@ -295,11 +295,12 @@ let arm_label (branch : branch) (taken : bool) : string option =
         Some (if taken then "iterates" else "exits")
       else None)
 
-(** Where to show the arm taken of [branch]: at its condition, if it has a location. *)
-let branch_loc (branch : branch) : Loc.t =
-  let test_loc = Expr.to_loc branch.test in
-  if String.equal (Loc.file_name test_loc) (Loc.file_name branch.stmt_loc) then test_loc
-  else branch.stmt_loc
+(** Where to show the arm taken of the conditional at [stmt_loc]: at its [test], if it has
+    a location. *)
+let branch_loc ~(stmt_loc : Loc.t) (test : expr) : Loc.t =
+  let test_loc = Expr.to_loc test in
+  if String.equal (Loc.file_name test_loc) (Loc.file_name stmt_loc) then test_loc
+  else stmt_loc
 
 (** The arms the failing path takes at the [candidates] of [query], given the values of
     their tests: of those whose enclosing arm is on the path, and are in the source. *)
@@ -316,7 +317,8 @@ let taken_branches (query : query) (test_values : Sexp.t list) : (Loc.t * string
       | Atom (("true" | "false") as truth) when on_path ->
           let truth = String.equal truth "true" in
           Hashtbl.set taken ~key:branch.id ~data:truth;
-          Option.map (arm_label branch truth) ~f:(fun label -> (branch_loc branch, label))
+          Option.map (arm_label ~stmt_loc:branch.stmt_loc truth) ~f:(fun label ->
+              (branch_loc ~stmt_loc:branch.stmt_loc branch.test, label))
       | _ -> None)
 
 type t = { lines : string list; branches : (Loc.t * string) list }
@@ -366,6 +368,23 @@ let collect (query : query) ~(get_values : expr list -> Sexp.t list option) : t 
         lines = lines ~sequences query values;
         branches = taken_branches query test_values;
       }
+
+type path_arm = { stmt_loc : Loc.t; test : expr; on_path : expr; taken : expr }
+(** An arm a symbolic path takes at the conditional at [stmt_loc] with the source [test]:
+    the then arm where [taken] holds, if [on_path] holds. *)
+
+(** The arms the path takes at [arms], in order, given the values of their [on_path] and
+    [taken] terms. *)
+let symbolic_branches (arms : path_arm list) values : (Loc.t * string) list =
+  List.filter_map
+    (List.zip_exn arms (List.chunks_of values ~length:2))
+    ~f:(fun (arm, values) ->
+      match List.map values ~f:expand_lets with
+      | [ Atom "true"; Atom (("true" | "false") as taken) ] ->
+          Option.map
+            (arm_label ~stmt_loc:arm.stmt_loc (String.equal taken "true"))
+            ~f:(fun label -> (branch_loc ~stmt_loc:arm.stmt_loc arm.test, label))
+      | _ -> None)
 
 type symbolic_cell = {
   family : Expr.resource_family;
@@ -465,8 +484,8 @@ let symbolic_checks ~reference ~variable (checks : resource_check list) values =
       | _ -> [])
 
 let collect_symbolic ~variables ~sequence_functions ~(cells : symbolic_cell list)
-    ~(checks : resource_check list) ~(get_values : expr list -> Sexp.t list option) :
-    t option =
+    ~(checks : resource_check list) ~(arms : path_arm list)
+    ~(get_values : expr list -> Sexp.t list option) : t option =
   let cell_terms =
     List.concat_map cells ~f:(fun c -> [ c.key; c.chunk; c.is_identity ])
   in
@@ -474,8 +493,9 @@ let collect_symbolic ~variables ~sequence_functions ~(cells : symbolic_cell list
     List.concat_map checks ~f:(fun c ->
         [ c.key; c.held; c.held_is_identity; c.requested ])
   in
+  let arm_terms = List.concat_map arms ~f:(fun arm -> [ arm.on_path; arm.taken ]) in
   let terms =
-    List.map variables ~f:snd @ [ Expr.mk_null () ] @ cell_terms @ check_terms
+    List.map variables ~f:snd @ [ Expr.mk_null () ] @ cell_terms @ check_terms @ arm_terms
   in
   Option.bind (get_values terms) ~f:(fun values ->
       let values = List.map values ~f:(fun value -> expand_lets value) in
@@ -483,9 +503,8 @@ let collect_symbolic ~variables ~sequence_functions ~(cells : symbolic_cell list
       match rest with
       | [] -> None
       | null :: resource_values ->
-          let cell_values, check_values =
-            List.split_n resource_values (List.length cell_terms)
-          in
+          let cell_values, rest = List.split_n resource_values (List.length cell_terms) in
+          let check_values, arm_values = List.split_n rest (List.length check_terms) in
           let reference = model_reference null in
           let sequences =
             collect_sequences (sequence_queries ~sequence_functions variables) ~get_values
@@ -513,7 +532,7 @@ let collect_symbolic ~variables ~sequence_functions ~(cells : symbolic_cell list
                 variable_shown
                 @ section "Heap at statement entry (model)" heap
                 @ section "Failing resource check (model)" checks;
-              branches = [];
+              branches = symbolic_branches arms arm_values;
             })
 
 (** The diagnostic entries of a counterexample, for the error before them: its values, and

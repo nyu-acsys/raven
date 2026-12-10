@@ -43,3 +43,29 @@ proc ghost_elsewhere(r: Ref, s: Ref)
 {
   exhale own(s.g, 2);
 }
+
+proc branched(x: Int)
+{
+  if (x > 0) {
+    if (x > 5) {
+      x := 0;
+    }
+  } else {
+    x := 1;
+  }
+  assert x != 3;
+}
+
+proc branched_at_cut(r: Ref, c: Bool, d: Bool)
+  requires own(r.f, 0)
+{
+  var n: Int;
+  if (c) {
+    if (d) { n := 1; } else { n := 2; }
+  } else {
+    n := 3;
+  }
+  r.f := n;
+  cut own(r.f, n);
+  assert n != 2;
+}

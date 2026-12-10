@@ -20,6 +20,7 @@ type path = {
   definitions : TermEquality.t option;
   fact_log : fact_log option;
   collecting_cut : bool;
+  arms : Counterexample.path_arm list;  (** The arms taken, latest first. *)
 }
 
 type environment = {
@@ -50,6 +51,7 @@ type continuation =
 type cut_exit = {
   cut_store : expr qual_ident_map;
   cut_snapshots : heap qual_ident_map;
+  cut_arms : Counterexample.path_arm list;
   commands : Smt.SmtSolver.SmtSession.entry list;
 }
 
@@ -84,6 +86,11 @@ let remember facts path =
       Option.map path.fact_log ~f:(fun log ->
           { log with entries = List.rev_append facts log.entries });
   }
+
+(** Records that the path takes the arm of the conditional at [stmt_loc] with the source
+    [test] where [taken] holds, when [on_path] does. *)
+let take_arm ~stmt_loc ?(on_path = Expr.mk_bool true) test taken path =
+  { path with arms = { Counterexample.stmt_loc; test; on_path; taken } :: path.arms }
 
 let retained_equality path = Option.value path.definitions ~default:path.equality
 

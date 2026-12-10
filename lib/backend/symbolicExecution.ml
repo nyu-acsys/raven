@@ -19,7 +19,15 @@ let rec run env continuation = function
       | Collect_cut after_depth ->
           let* path = get_state in
           let+ commands = lift (CheckerContext.cut_definitions ~after_depth) in
-          At_cut [ { cut_store = path.store; cut_snapshots = path.snapshots; commands } ]
+          At_cut
+            [
+              {
+                cut_store = path.store;
+                cut_snapshots = path.snapshots;
+                cut_arms = path.arms;
+                commands;
+              };
+            ]
       | Exit_arm { loc; epochs; equality; fact_log; suffix; outer; _ } ->
           (* A cut inside an arm retires facts only until that arm ends. *)
           let* () = lift (CheckerContext.resume_epochs epochs) in
@@ -44,9 +52,13 @@ let rec run env continuation = function
       match stmt.stmt_desc with
       | Block block -> run env continuation (block.block_body @ rest)
       | Cond { cond_test; cond_then; cond_else; _ } ->
-          let branch guard body =
+          let branch taken guard body =
             with_path
               (let* () = assume guard in
+               let* () =
+                 State.Option.iter cond_test ~f:(fun test ->
+                     map_state ~f:(take_arm ~stmt_loc:loc test (Expr.mk_bool taken)))
+               in
                let* dead = unreachable env in
                if dead then State.return Dead_end
                else if env.has_cut then
@@ -100,10 +112,11 @@ let rec run env continuation = function
                 && (Option.is_some env.joined_before_cut
                    || not (env.has_cut && cuts_remain continuation rest))
               then
-                join_branch ~run env continuation ~loc ~yes ~no cond_then cond_else rest
+                join_branch ~run env continuation ~loc ~test:cond_test ~yes ~no cond_then
+                  cond_else rest
               else
-                let* left = branch yes cond_then in
-                let+ right = branch no cond_else in
+                let* left = branch true yes cond_then in
+                let+ right = branch false no cond_else in
                 combine_outcomes ~loc left right
           end
       | Basic (Assign assignment) ->
@@ -241,6 +254,7 @@ let check ~branch_timeout ~join_paths tbl name (callable : Callable.t) body proc
                definitions = Option.some_if env.has_cut TermEquality.empty;
                fact_log = None;
                collecting_cut = false;
+               arms = [];
              }
          in
          (path.checker, ())

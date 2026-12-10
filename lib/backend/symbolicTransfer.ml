@@ -34,7 +34,8 @@ let prove env stmt (spec : Stmt.spec) ?related ?heap_at_entry ?saved_snapshot
                let cells =
                  counterexample_cells env ~loc ~variables ~checks ~fact path heap
                in
-               Counterexample.collect_symbolic ~variables ~checks ~cells ~get_values
+               Counterexample.collect_symbolic ~variables ~checks ~cells
+                 ~arms:(List.rev path.arms) ~get_values
                  ~sequence_functions:path.checker.sequence_functions))
       else
         let+ result = lift (CheckerContext.check_valid fact) in

@@ -75,7 +75,7 @@ let merge_paths ~loc ~guard ~key_equality before yes no =
   in
   Some (store, heap)
 
-let join_branch ~run env continuation ~loc ~yes ~no cond_then cond_else suffix =
+let join_branch ~run env continuation ~loc ~test ~yes ~no cond_then cond_else suffix =
   let open State.Syntax in
   let capture guard body before =
     let arm checker =
@@ -97,6 +97,10 @@ let join_branch ~run env continuation ~loc ~yes ~no cond_then cond_else suffix =
       | Dead_end -> None
       | At_cut _ -> Error.internal_error loc "Unexpected cut inside a straight-line arm"
     )
+  in
+  let take_arm taken path =
+    Option.value_map test ~default:path ~f:(fun test ->
+        take_arm ~stmt_loc:loc test taken path)
   in
   let* before = get_state in
   let* left = capture yes cond_then in
@@ -140,10 +144,10 @@ let join_branch ~run env continuation ~loc ~yes ~no cond_then cond_else suffix =
           (CheckerContext.write_comment
              ("Joined symbolic paths at " ^ Loc.to_string_simple loc))
       in
-      let* () = map_state ~f:(fun path -> { path with store; heap }) in
+      let* () = map_state ~f:(fun path -> take_arm choice { path with store; heap }) in
       run env continuation suffix
   | None ->
-      let resume guard = function
+      let resume taken guard = function
         | None -> State.return Dead_end
         | Some (exit, commands) ->
             with_path
@@ -151,12 +155,17 @@ let join_branch ~run env continuation ~loc ~yes ~no cond_then cond_else suffix =
                let* () = lift (CheckerContext.rewrite commands) in
                let* () =
                  map_state ~f:(fun path ->
-                     { exit with checker = path.checker; next_symbol = path.next_symbol })
+                     take_arm (Expr.mk_bool taken)
+                       {
+                         exit with
+                         checker = path.checker;
+                         next_symbol = path.next_symbol;
+                       })
                in
                run env continuation suffix)
       in
-      let* left = resume yes left in
-      let+ right = resume no right in
+      let* left = resume true yes left in
+      let+ right = resume false no right in
       combine_outcomes ~loc left right
 
 let join_at_cut ~run env prefix suffix =
@@ -178,7 +187,12 @@ let join_at_cut ~run env prefix suffix =
       (let* () = lift (CheckerContext.rewrite exit.commands) in
        let* () =
          map_state ~f:(fun path ->
-             { path with store = exit.cut_store; snapshots = exit.cut_snapshots })
+             {
+               path with
+               store = exit.cut_store;
+               snapshots = exit.cut_snapshots;
+               arms = exit.cut_arms;
+             })
        in
        run env Done suffix)
   in
@@ -225,7 +239,21 @@ let join_at_cut ~run env prefix suffix =
                        else Expr.mk_ite ~loc guard left value))
               else None)
         in
-        let* () = map_state ~f:(fun path -> { path with store; snapshots }) in
+        (* The arms an exit takes past the conditionals before [prefix] are on the path
+           if the exit is selected. *)
+        let* () =
+          map_state ~f:(fun path ->
+              let before = List.length path.arms in
+              let arms =
+                List.concat_map
+                  (List.rev (guarded @ [ (otherwise, last_exit) ]))
+                  ~f:(fun (guard, exit) ->
+                    List.take exit.cut_arms (List.length exit.cut_arms - before)
+                    |> List.map ~f:(fun (arm : Counterexample.path_arm) ->
+                        { arm with on_path = Expr.mk_and ~loc [ guard; arm.on_path ] }))
+              in
+              { path with store; snapshots; arms = arms @ path.arms })
+        in
         let* () =
           lift
             (CheckerContext.write_comment
