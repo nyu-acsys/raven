@@ -3,3 +3,6 @@
 
 # Format the code base with ocamlformat, at a margin of 90
 ca2519d897c1a38b4ca72357421a825d72388e71
+
+# Format with ocamlformat 0.30.0
+649f5e928555ad1cb9bf607125aabf6f61bef55a
