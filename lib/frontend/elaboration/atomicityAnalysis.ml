@@ -532,7 +532,8 @@ let completed_call decl call (omitted : Type.var_decl list) (vars : Type.var_dec
 
 (* The renaming of [decl]'s formals to the arguments [call] gives them. *)
 let argument_renaming decl call =
-  List.fold (Callable.call_arguments decl call)
+  List.fold
+    (Callable.call_arguments decl call)
     ~init:(Map.empty (module QualIdent))
     ~f:(fun renaming ((formal : Type.var_decl), arg) ->
       Map.set renaming ~key:(QualIdent.from_ident formal.var_name) ~data:arg)
@@ -628,7 +629,8 @@ let unify_omitted_implicit_mask ~(ambient_mask : Callable.mask)
         && List.length cand_args = List.length args
         &&
         match
-          List.for_all2 prefix (List.take cand_args (List.length prefix))
+          List.for_all2 prefix
+            (List.take cand_args (List.length prefix))
             ~f:Expr.alpha_equal
         with
         | Ok b -> b
@@ -668,9 +670,7 @@ let unify_omitted_implicit_mask ~(ambient_mask : Callable.mask)
           in
           Callable.fill_implicit_args call_decl call ~fill:(fun formal ->
               List.find_map pins ~f:(fun ((pinned : Type.var_decl), value) ->
-                  Option.some_if
-                    (Ident.equal pinned.var_name formal.Type.var_name)
-                    value))
+                  Option.some_if (Ident.equal pinned.var_name formal.Type.var_name) value))
       | _ -> call
   in
   let* call = Rewriter.List.fold_left mask ~init:call ~f:pin in

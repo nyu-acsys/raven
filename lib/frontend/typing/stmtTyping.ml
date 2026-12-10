@@ -1140,7 +1140,8 @@ and check_call (call_desc : Stmt.call_desc) (call_decl : Callable.call_decl)
         | None -> Rewriter.return None
         | Some arg ->
             let+ arg =
-              disambiguate_and_check_expr arg (Type.set_ghost true formal.var_type)
+              disambiguate_and_check_expr arg
+                (Type.set_ghost true formal.var_type)
                 disam_tbl
             in
             Some arg)

@@ -14,7 +14,7 @@ depends: [
   "dune" {>= "3.12" & >= "3.12"}
   "menhir" {build & >= "20220210"}
   "z3" {>= "5.1.0"}
-  "ocamlformat" {with-dev-setup & >= "0.29.0"}
+  "ocamlformat" {with-dev-setup & >= "0.30.0"}
   "base" {>= "0.14"}
   "stdio" {>= "0.14"}
   "logs" {>= "0.7.0"}

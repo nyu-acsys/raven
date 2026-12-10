@@ -221,7 +221,9 @@ let call held (stmt : Stmt.t) (call_desc : Stmt.call_desc) =
               List.filter (Callable.omitted_formals call_decl call_desc) ~f:(fun o ->
                   not (List.Assoc.mem found o.Type.var_name ~equal:Ident.equal))
             in
-            let find held = candidate held renaming ~omitted call_decl.call_decl_precond v in
+            let find held =
+              candidate held renaming ~omitted call_decl.call_decl_precond v
+            in
             (* Instances held only under a condition count when no other one fits. *)
             let* argument =
               let* unconditional = find (List.filter held ~f:(fun h -> not h.guarded)) in

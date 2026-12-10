@@ -1657,7 +1657,9 @@ module Stmt = struct
             { stmt with stmt_desc = Basic (Return expr) }
         | Call call ->
             let* call_args = List.map call.call_args ~f in
-            let+ call_implicit_args = List.map call.call_implicit_args ~f:(Option.map ~f) in
+            let+ call_implicit_args =
+              List.map call.call_implicit_args ~f:(Option.map ~f)
+            in
             {
               stmt with
               stmt_desc = Basic (Call { call with call_args; call_implicit_args });

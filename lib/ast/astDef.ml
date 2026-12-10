@@ -2152,9 +2152,7 @@ module Stmt = struct
 
   (** The implicit arguments of [call] up to the last one given. *)
   let given_implicit_args call =
-    List.rev call.call_implicit_args
-    |> List.drop_while ~f:Option.is_none
-    |> List.rev
+    List.rev call.call_implicit_args |> List.drop_while ~f:Option.is_none |> List.rev
 
   (** The expressions that [call] passes. *)
   let call_exprs call = call.call_args @ List.filter_opt call.call_implicit_args
@@ -3698,7 +3696,8 @@ module Callable = struct
           | FieldWrite fw -> of_exprs acc [ fw.field_write_ref; fw.field_write_val ]
           | Havoc h -> of_qi acc h.havoc_var
           | Snapshot x -> of_qi acc x
-          | Call cd -> of_exprs (List.fold cd.call_lhs ~init:acc ~f:of_qi) (Stmt.call_exprs cd)
+          | Call cd ->
+              of_exprs (List.fold cd.call_lhs ~init:acc ~f:of_qi) (Stmt.call_exprs cd)
           | Return e -> of_expr acc e
           | Use u ->
               List.fold u.use_witnesses_or_binds ~init:(of_exprs acc u.use_args)
@@ -3764,7 +3763,8 @@ module Callable = struct
       {
         call with
         call_args = explicit_args;
-        call_implicit_args = List.map implicit_args ~f:Option.some @ call.call_implicit_args;
+        call_implicit_args =
+          List.map implicit_args ~f:Option.some @ call.call_implicit_args;
       }
 
   (** The implicit formals of [decl], each with its argument in [call], if given. *)
@@ -3816,7 +3816,8 @@ module Callable = struct
     let call = normalized decl call in
     {
       call with
-      call_implicit_args = Stmt.given_implicit_args { call with call_implicit_args = filled };
+      call_implicit_args =
+        Stmt.given_implicit_args { call with call_implicit_args = filled };
     }
 
   (** All arguments of [call], in the order of [decl]'s formals, if it gives each. *)

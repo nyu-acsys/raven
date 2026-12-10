@@ -949,13 +949,7 @@ let rec rewrite_contract_ext_call_args (sm : scc_map) (stmt : Stmt.t) : Stmt.t R
           in
           Rewriter.return
             (Stmt.mk_block_stmt ~loc
-               [
-                 bind;
-                 {
-                   stmt with
-                   stmt_desc = Basic (Call completed);
-                 };
-               ])
+               [ bind; { stmt with stmt_desc = Basic (Call completed) } ])
   | _ ->
       Rewriter.Stmt.rewrite_expressions_top ~f:Rewriter.return
         ~c:(rewrite_contract_ext_call_args sm)
