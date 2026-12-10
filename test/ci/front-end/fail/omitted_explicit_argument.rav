@@ -1,0 +1,14 @@
+field lock: Ref
+
+proc touch(x: Ref, implicit ghost m: Ref)
+  requires own(x.lock, m, 1.0)
+  ensures own(x.lock, m, 1.0)
+{
+}
+
+proc client(x: Ref)
+  requires own(x.lock, x, 1.0)
+  ensures own(x.lock, x, 1.0)
+{
+  touch(_, x);
+}

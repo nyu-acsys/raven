@@ -76,6 +76,13 @@ up or a variable they mention changes. If exactly one held instance of `counted`
 call's other arguments, its argument is the call's. This is the call with that argument written
 out, so it is checked like any other; with two such instances, write the argument yourself.
 
+Implicit arguments are written after the explicit ones, in the order of their parameters, and `_`
+leaves one to Raven: `both(x, _, m)` gives `both`'s second implicit argument and infers the first.
+
+An implicit argument can also come from the caller's mask. If the callee's `opens` clause names an
+implicit parameter, as `opens guard(m)` does, and exactly one `guard` instance in the caller's
+mask fits, its argument is the call's. The call is again checked with that argument.
+
 A postcondition can also give an instance only under a condition. In `automation.rav`,
 `tryBump(c)` bumps the count only while it is below 10, and otherwise gives up `counted`:
 

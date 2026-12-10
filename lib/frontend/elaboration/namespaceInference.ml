@@ -26,9 +26,9 @@ type callable_seed = {
       (** Grants that hold only in the cases they are paired with. *)
   opens : Callable.mask option;
   openings : Callable.mask;  (** The invariants the body unfolds. *)
-  calls : (QualIdent.t * QualIdent.subst * Expr.t list) list;
+  calls : (QualIdent.t * QualIdent.subst * Expr.t option list) list;
       (** The callables the body calls, by their original names, with the substitution of
-          the instance named and the arguments. *)
+          the instance named and the arguments, [None] for an omitted one. *)
 }
 
 type collection = {
@@ -303,8 +303,10 @@ let body_uses ~stmt_ext_contents (stmt : Stmt.t) =
         List.fold nested ~init:(openings, calls) ~f:(Fn.flip uses)
     | Basic (Use { use_kind = Unfold; use_name; use_args; _ }) ->
         ((use_name, use_args) :: openings, calls)
-    | Basic (Call { call_name; call_args; _ }) ->
-        (openings, (call_name, call_args) :: calls)
+    | Basic (Call ({ call_name; call_args; _ } as call)) ->
+        ( openings,
+          (call_name, List.map call_args ~f:Option.some @ call.call_implicit_args)
+          :: calls )
     | Basic _ -> (openings, calls)
   in
   uses stmt ([], [])
@@ -898,7 +900,7 @@ let call_needs ~equations (state : collection) callables (original, subst, args)
             in
             (Callable.map_mask_head head ~f:requalify, entry_args))
       in
-      NamespaceEquations.instantiate formals args required
+      NamespaceEquations.instantiate_given formals args required
 
 (** The default of the mask member [name], with parameters [member_formals]: what the
     bodies of the callables whose budgets name it unfold and call, expressed in its

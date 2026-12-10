@@ -1656,8 +1656,12 @@ module Stmt = struct
             let+ expr = f expr in
             { stmt with stmt_desc = Basic (Return expr) }
         | Call call ->
-            let+ call_args = List.map call.call_args ~f in
-            { stmt with stmt_desc = Basic (Call { call with call_args }) }
+            let* call_args = List.map call.call_args ~f in
+            let+ call_implicit_args = List.map call.call_implicit_args ~f:(Option.map ~f) in
+            {
+              stmt with
+              stmt_desc = Basic (Call { call with call_args; call_implicit_args });
+            }
         | Use use_desc ->
             let* use_args = List.map use_desc.use_args ~f in
 
@@ -1851,12 +1855,18 @@ module Stmt = struct
             let+ expr = Expr.rewrite_qual_idents ~f expr in
             { stmt with stmt_desc = Basic (Return expr) }
         | Call call ->
-            let+ call_args = List.map call.call_args ~f:(Expr.rewrite_qual_idents ~f) in
+            let* call_args = List.map call.call_args ~f:(Expr.rewrite_qual_idents ~f) in
+            let+ call_implicit_args =
+              List.map call.call_implicit_args
+                ~f:(Option.map ~f:(Expr.rewrite_qual_idents ~f))
+            in
             let call_lhs = Base.List.map call.call_lhs ~f in
             let call_name = f call.call_name in
             {
               stmt with
-              stmt_desc = Basic (Call { call with call_lhs; call_name; call_args });
+              stmt_desc =
+                Basic
+                  (Call { call with call_lhs; call_name; call_args; call_implicit_args });
             }
         | Use use_desc ->
             let use_name = f use_desc.use_name in

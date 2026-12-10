@@ -12,10 +12,12 @@ All notable changes to this project will be documented in this file.
 - Witness computation falls back to the arguments of held predicate instances, including those a call returns.
 - Interfaces can declare abstract functor members, `module F[X: I] : J[X]`, which implementations define and functors apply.
 - An experimental symbolic-execution backend, selected with `--backend=symbolic`, checks procedures by executing their resource transfers.
+- Calls can write `_` for an omitted implicit argument and give a later one explicitly.
 
 ### Changed
 
 - Calls infer an implicit ghost argument from the one held predicate instance that fits it.
+- A call takes an omitted implicit argument that its callee's `opens` clause names from the one fitting invariant in the caller's mask.
 - Calls may leave out a procedure's or lemma's trailing implicit returns, which its postcondition binds.
 - Scalar resource transfers check validity at the updated heap entry, and heap initialization uses SMT constant arrays.
 - Raven encodes `DisjSet` transfers of singleton sets as point updates and checks disjointness of two singletons by comparing their elements.

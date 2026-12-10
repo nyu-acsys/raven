@@ -263,6 +263,7 @@ module Stmt = struct
            call_lhs = [];
            call_name = callee;
            call_args = args;
+           call_implicit_args = [];
            call_is_spawn = true;
            call_is_init = false;
            call_precond_given = false;

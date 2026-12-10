@@ -1,0 +1,48 @@
+field value: Int
+field lock: Ref
+field count: Int
+
+inv guard(m: Ref) { own(m.value, 0, 1.0) }
+pred handle(x: Ref, m: Ref) { own(x.lock, m, 1.0) }
+
+// The mask names the implicit parameter m.
+proc touch(x: Ref, implicit ghost m: Ref)
+  requires handle(x, m) && guard(m)
+  ensures handle(x, m)
+  opens guard(m)
+{
+  unfold guard(m);
+  fold guard(m);
+}
+
+// The call's m is the one guard instance the caller's mask has.
+proc client(x: Ref, implicit ghost m0: Ref)
+  requires handle(x, m0) && guard(m0)
+  ensures handle(x, m0)
+  opens guard(m0)
+{
+  touch(x);
+}
+
+// An omitted implicit argument may be written _.
+proc underscore(x: Ref, implicit ghost m0: Ref)
+  requires handle(x, m0) && guard(m0)
+  ensures handle(x, m0)
+  opens guard(m0)
+{
+  touch(x, _);
+}
+
+proc both(x: Ref, implicit ghost a: Int, implicit ghost m: Ref)
+  requires own(x.count, a, 1.0) && handle(x, m) && guard(m)
+  ensures own(x.count, a, 1.0) && handle(x, m)
+{
+}
+
+// A later implicit argument given, an earlier one inferred.
+proc later(x: Ref, implicit ghost m0: Ref)
+  requires own(x.count, 3, 1.0) && handle(x, m0) && guard(m0)
+  ensures own(x.count, 3, 1.0) && handle(x, m0)
+{
+  both(x, _, m0);
+}

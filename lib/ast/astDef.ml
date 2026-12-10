@@ -2138,7 +2138,10 @@ module Stmt = struct
   type call_desc = {
     call_lhs : qual_ident list;
     call_name : qual_ident;
-    call_args : expr list;
+    call_args : expr list;  (** The arguments of the explicit parameters. *)
+    call_implicit_args : expr option list;
+        (** The arguments of the implicit parameters, in order, [None] for one omitted
+            (written [_]); trailing omitted ones may be left out. *)
     call_is_spawn : bool;
     call_is_init : bool;
     call_precond_given : bool;
@@ -2146,6 +2149,15 @@ module Stmt = struct
             given up before its abort-check branch. The call must not select another frame
             by giving them up again (see [AtomicityAnalysis.abort_check]). *)
   }
+
+  (** The implicit arguments of [call] up to the last one given. *)
+  let given_implicit_args call =
+    List.rev call.call_implicit_args
+    |> List.drop_while ~f:Option.is_none
+    |> List.rev
+
+  (** The expressions that [call] passes. *)
+  let call_exprs call = call.call_args @ List.filter_opt call.call_implicit_args
 
   type fpu_desc = {
     fpu_ref : expr;
@@ -2468,14 +2480,26 @@ module Stmt = struct
          values. *)
       | Return e -> fprintf ppf "@[<2>return %a@]" Expr.pr e
       | Call cstm -> (
+          let pr_args ppf cstm =
+            let implicit ppf = function
+              | Some e -> Expr.pr ppf e
+              | None -> fprintf ppf "_"
+            in
+            Print.pr_list_comma
+              (fun ppf -> function
+                | `Explicit e -> Expr.pr ppf e | `Implicit e -> implicit ppf e)
+              ppf
+              (List.map cstm.call_args ~f:(fun e -> `Explicit e)
+              @ List.map (given_implicit_args cstm) ~f:(fun e -> `Implicit e))
+          in
           match cstm.call_lhs with
           | [] ->
               fprintf ppf "@[%s%a(@[%a@])@]"
                 (if cstm.call_is_spawn then "spawn " else "")
-                QualIdent.pr cstm.call_name Expr.pr_list cstm.call_args
+                QualIdent.pr cstm.call_name pr_args cstm
           | _ ->
               fprintf ppf "@[<2>%a :=@ @[%a(@[%a@])@]@]" QualIdent.pr_list cstm.call_lhs
-                QualIdent.pr cstm.call_name Expr.pr_list cstm.call_args)
+                QualIdent.pr cstm.call_name pr_args cstm)
       | AUAction { auaction_kind = BindAU token } ->
           fprintf ppf "@[<2>%a := %s()@]" QualIdent.pr token
             (auaction_kind_to_string (BindAU token))
@@ -2758,12 +2782,13 @@ module Stmt = struct
       stmt_loc = loc;
     }
 
-  let mk_call ~loc ?(lhs = []) name args ~is_spawn =
+  let mk_call ~loc ?(lhs = []) ?(implicit = []) name args ~is_spawn =
     let call =
       {
         call_lhs = lhs;
         call_name = name;
         call_args = args;
+        call_implicit_args = implicit;
         call_is_spawn = is_spawn;
         call_is_init = false;
         call_precond_given = false;
@@ -2868,7 +2893,7 @@ module Stmt = struct
              anything walking Callable.symbols, e.g. backend dependency ordering
              (see lib/ast/callGraph.ml). *)
               let accesses = Set.add accesses call_desc.call_name in
-              let accesses = scan_expr_list accesses call_desc.call_args in
+              let accesses = scan_expr_list accesses (call_exprs call_desc) in
               let accesses =
                 if not call_desc.call_is_init then
                   List.fold call_desc.call_lhs ~f:Set.add ~init:accesses
@@ -3673,7 +3698,7 @@ module Callable = struct
           | FieldWrite fw -> of_exprs acc [ fw.field_write_ref; fw.field_write_val ]
           | Havoc h -> of_qi acc h.havoc_var
           | Snapshot x -> of_qi acc x
-          | Call cd -> of_exprs (List.fold cd.call_lhs ~init:acc ~f:of_qi) cd.call_args
+          | Call cd -> of_exprs (List.fold cd.call_lhs ~init:acc ~f:of_qi) (Stmt.call_exprs cd)
           | Return e -> of_expr acc e
           | Use u ->
               List.fold u.use_witnesses_or_binds ~init:(of_exprs acc u.use_args)
@@ -3707,6 +3732,100 @@ module Callable = struct
     match c.call_def with
     | ProcDef { proc_body } -> Option.fold proc_body ~init:acc ~f:of_stmt
     | FuncDef { func_body } -> Option.fold func_body ~init:acc ~f:of_expr
+
+  (** The explicit and the implicit formal parameters of [decl]. *)
+  let explicit_implicit_formals decl =
+    List.partition_tf decl.call_decl_formals ~f:(fun v -> not v.Type.var_implicit)
+
+  (** [formals] with the values [args] that [call] gives the first of them. *)
+  let rec paired acc formals args =
+    match (formals, args) with
+    | f :: formals, a :: args -> paired ((f, a) :: acc) formals args
+    | _ -> List.rev acc
+
+  (** [call] with the arguments it gives implicit parameters of [decl] by position, as
+      written or as a call built after type checking does, among the implicit ones. The
+      positional arguments follow [decl]'s formals, which in a generated procedure may
+      have implicit ones first. *)
+  let normalized decl (call : Stmt.call_desc) =
+    let explicit, _ = explicit_implicit_formals decl in
+    let pairs = paired [] decl.call_decl_formals call.call_args in
+    let covered =
+      List.length call.call_args <= List.length decl.call_decl_formals
+      && List.count pairs ~f:(fun ((f : Type.var_decl), _) -> not f.var_implicit)
+         = List.length explicit
+    in
+    if List.length call.call_args <= List.length explicit || not covered then call
+    else
+      let explicit_args, implicit_args =
+        List.partition_map pairs ~f:(fun ((f : Type.var_decl), a) ->
+            if f.var_implicit then Second a else First a)
+      in
+      {
+        call with
+        call_args = explicit_args;
+        call_implicit_args = List.map implicit_args ~f:Option.some @ call.call_implicit_args;
+      }
+
+  (** The implicit formals of [decl], each with its argument in [call], if given. *)
+  let implicit_arguments decl (call : Stmt.call_desc) =
+    let _, implicit = explicit_implicit_formals decl in
+    let call = normalized decl call in
+    paired [] implicit
+      (call.call_implicit_args
+      @ List.init
+          (List.length implicit - List.length call.call_implicit_args)
+          ~f:(fun _ -> None))
+
+  (** The arguments of [call] by position over [decl]'s formals, up to the first omitted
+      implicit one, and the implicit formals after it with their arguments. *)
+  let positional_args decl (call : Stmt.call_desc) =
+    let call = normalized decl call in
+    let implicit = implicit_arguments decl call in
+    let rec go acc explicit implicit = function
+      | [] -> (List.rev acc, implicit)
+      | (f : Type.var_decl) :: formals when not f.var_implicit -> (
+          match explicit with
+          | a :: explicit -> go (a :: acc) explicit implicit formals
+          | [] -> (List.rev acc, implicit))
+      | _ :: formals -> (
+          match implicit with
+          | (_, Some a) :: implicit -> go (a :: acc) explicit implicit formals
+          | _ -> (List.rev acc @ explicit, implicit))
+    in
+    go [] call.call_args implicit decl.call_decl_formals
+
+  (** The formals of [decl] with the arguments that [call] gives them. *)
+  let call_arguments decl (call : Stmt.call_desc) =
+    let explicit, _ = explicit_implicit_formals decl in
+    paired [] explicit (normalized decl call).call_args
+    @ List.filter_map (implicit_arguments decl call) ~f:(fun (f, a) ->
+        Option.map a ~f:(fun a -> (f, a)))
+
+  (** The implicit formals of [decl] that [call] omits. *)
+  let omitted_formals decl call =
+    List.filter_map (implicit_arguments decl call) ~f:(fun (f, a) ->
+        Option.some_if (Option.is_none a) f)
+
+  (** [call] with the omitted implicit argument of each formal [v] that [fill] gives. *)
+  let fill_implicit_args decl (call : Stmt.call_desc) ~fill =
+    let filled =
+      List.map (implicit_arguments decl call) ~f:(fun (v, a) ->
+          match a with Some _ -> a | None -> fill v)
+    in
+    let call = normalized decl call in
+    {
+      call with
+      call_implicit_args = Stmt.given_implicit_args { call with call_implicit_args = filled };
+    }
+
+  (** All arguments of [call], in the order of [decl]'s formals, if it gives each. *)
+  let complete_args decl (call : Stmt.call_desc) =
+    let arguments = call_arguments decl call in
+    Option.all
+      (List.map decl.call_decl_formals ~f:(fun (formal : Type.var_decl) ->
+           List.find_map arguments ~f:(fun ((f : Type.var_decl), a) ->
+               Option.some_if (Ident.equal f.var_name formal.var_name) a)))
 end
 
 (** Frozen namespace contracts *)

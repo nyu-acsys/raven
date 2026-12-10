@@ -790,9 +790,7 @@ let rec rewrite_call_stmts (stmt : Stmt.t) : Stmt.t Rewriter.t =
       in
 
       let* new_renaming_map, new_dropped_args =
-        let truncated_formal_args, dropped_formal_args =
-          List.split_n call_decl.call_decl_formals (List.length call_desc.call_args)
-        in
+        let dropped_formal_args = Callable.omitted_formals call_decl call_desc in
 
         let fresh_dropped_args =
           List.map dropped_formal_args ~f:(fun var_decl ->
@@ -809,11 +807,12 @@ let rec rewrite_call_stmts (stmt : Stmt.t) : Stmt.t Rewriter.t =
 
         (* Need to ensure that call_decl_returns and call_desc.call_lhs line up *)
         let renaming_map =
-          List.fold2_exn
-            (truncated_formal_args @ dropped_formal_args @ call_decl.call_decl_returns)
-            (call_desc.call_args @ fresh_dropped_args_exprs @ new_lhs_list)
+          List.fold
+            (Callable.call_arguments call_decl call_desc
+            @ List.zip_exn dropped_formal_args fresh_dropped_args_exprs
+            @ List.zip_exn call_decl.call_decl_returns new_lhs_list)
             ~init:(Map.empty (module QualIdent))
-            ~f:(fun map var_decl arg_expr ->
+            ~f:(fun map ((var_decl : Type.var_decl), arg_expr) ->
               Map.add_exn map ~key:(QualIdent.from_ident var_decl.var_name) ~data:arg_expr)
         in
 
@@ -971,7 +970,9 @@ let rec rewrite_call_stmts (stmt : Stmt.t) : Stmt.t Rewriter.t =
             Stmt.mk_assign ~loc:stmt.stmt_loc
               (List.map new_lhs_list ~f:Expr.to_qual_ident)
               (Expr.mk_app ~loc:stmt.stmt_loc ~typ:ret_typ (Expr.Var call_desc.call_name)
-                 call_desc.call_args)
+                 (call_desc.call_args
+                 @ List.filter_opt
+                     (List.take_while call_desc.call_implicit_args ~f:Option.is_some)))
           in
 
           let reassign_lhs_stmt =

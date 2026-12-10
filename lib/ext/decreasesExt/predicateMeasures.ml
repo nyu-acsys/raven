@@ -401,7 +401,7 @@ let rewrite_body ~same_scc ~measure_of call_decl spec body =
             | None -> Rewriter.return []
             | Some measure ->
                 let subst =
-                  List.zip_exn callee.call_decl.call_decl_formals call.call_args
+                  Callable.call_arguments callee.call_decl call
                   |> List.fold
                        ~init:(Map.empty (module QualIdent))
                        ~f:(fun subst (var, arg) ->

@@ -773,6 +773,7 @@ and check_assign (assign_desc : Stmt.assign_desc) (call_decl : Callable.call_dec
                     call_lhs = assign_desc.assign_lhs;
                     call_name = proc_qual_ident;
                     call_args = args;
+                    call_implicit_args = [];
                     call_is_spawn = false;
                     call_is_init = assign_desc.assign_is_init;
                     call_precond_given = false;
@@ -1110,6 +1111,8 @@ and check_call (call_desc : Stmt.call_desc) (call_decl : Callable.call_decl)
     ExprTyping.check_returns stmt_loc ~is_ghost_scope ~is_call:true call_decl
       call_lhs_expr
   in
+  (* The arguments of implicit parameters, [_] for an omitted one, go apart. *)
+  let* call_desc = split_implicit_args call_decl call_desc stmt_loc in
   let is_ghost =
     is_ghost_scope
     ||
@@ -1121,20 +1124,70 @@ and check_call (call_desc : Stmt.call_desc) (call_decl : Callable.call_decl)
   let* _ = Rewriter.enter_ghost is_ghost in
   (* [check_returns] has checked that a ghost result goes to a ghost target. *)
   let returns_ghost = Type.is_ghost (Callable.return_type call_decl) in
+  (* The arguments given by position, up to the first omitted one, are checked as the
+     callee's formals; the implicit ones after it apart. *)
+  let positional, rest = Callable.positional_args call_decl call_desc in
   let* call_expr =
-    Expr.App (Var call_desc.call_name, call_desc.call_args, Expr.mk_attr stmt_loc Type.any)
+    Expr.App (Var call_desc.call_name, positional, Expr.mk_attr stmt_loc Type.any)
     |> fun expr ->
     disambiguate_and_check_expr expr
       (Type.any |> Type.set_ghost (is_ghost || returns_ghost))
       disam_tbl ~allow_proc_call:true
   in
+  let* rest =
+    Rewriter.List.map rest ~f:(fun ((formal : Type.var_decl), arg) ->
+        match arg with
+        | None -> Rewriter.return None
+        | Some arg ->
+            let+ arg =
+              disambiguate_and_check_expr arg (Type.set_ghost true formal.var_type)
+                disam_tbl
+            in
+            Some arg)
+  in
   let+ _ = Rewriter.exit_ghost in
 
   match call_expr with
   | App (Var call_name, call_args, _expr_attr) ->
-      let call_desc = { call_desc with call_lhs; call_name; call_args } in
+      let checked =
+        Callable.normalized call_decl
+          { call_desc with call_args; call_implicit_args = [] }
+      in
+      let call_desc =
+        {
+          checked with
+          call_lhs;
+          call_name;
+          call_implicit_args =
+            Stmt.given_implicit_args
+              { checked with call_implicit_args = checked.call_implicit_args @ rest };
+        }
+      in
       (Stmt.Call call_desc, disam_tbl)
   | _ -> failwith "Unexpected error during type checking."
+
+(** [call_desc] with the arguments written for implicit parameters of [call_decl] apart,
+    [_] for an omitted one. *)
+and split_implicit_args (call_decl : Callable.call_decl) (call_desc : Stmt.call_desc)
+    (loc : location) : Stmt.call_desc t =
+  let omitted = function
+    | Expr.App (Var qual_ident, [], _) ->
+        QualIdent.is_local qual_ident
+        && String.equal (Ident.name (QualIdent.unqualify qual_ident)) "_"
+    | _ -> false
+  in
+  (* Too many or too few arguments are reported with the explicit ones. *)
+  let split = Callable.normalized call_decl call_desc in
+  if List.exists split.call_args ~f:omitted then
+    omitted_explicit_argument_error loc call_decl.call_decl_name
+  else
+    Rewriter.return
+      {
+        split with
+        call_implicit_args =
+          List.map split.call_implicit_args ~f:(fun e ->
+              Option.bind e ~f:(fun e -> Option.some_if (not (omitted e)) e));
+      }
 
 (** A frame-preserving update. *)
 and check_fpu (fpu_desc : Stmt.fpu_desc) (disam_tbl : DisambiguationTbl.t) :

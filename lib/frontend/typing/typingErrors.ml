@@ -88,6 +88,12 @@ let missing_explicit_argument_error loc var_name callable_name =
        !"Explicit argument %s is missing in this call to %{Ident#user}"
        (Ident.name var_name) callable_name
 
+let omitted_explicit_argument_error loc callable_name =
+  Error.type_error loc
+  @@ Printf.sprintf
+       !"Only an implicit argument of %{Ident#user} can be omitted with _"
+       callable_name
+
 let too_many_arguments_error loc callable_name =
   Error.type_error loc
   @@ Printf.sprintf "Too many arguments passed to %s" (Ident.to_string_user callable_name)

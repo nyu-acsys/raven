@@ -206,22 +206,22 @@ let call held (stmt : Stmt.t) (call_desc : Stmt.call_desc) =
   match procedure with
   | Some symbol when not call_desc.call_is_spawn ->
       let* call_decl = Rewriter.Symbol.reify_callable_decl symbol in
-      let formals = call_decl.call_decl_formals in
-      let supplied, omitted = List.split_n formals (List.length call_desc.call_args) in
       let renaming_of pairs =
         List.fold pairs
           ~init:(Map.empty (module QualIdent))
           ~f:(fun renaming ((formal : Type.var_decl), arg) ->
             Map.set renaming ~key:(QualIdent.from_ident formal.var_name) ~data:arg)
       in
-      let renaming = renaming_of (List.zip_exn supplied call_desc.call_args) in
-      (* The omitted parameters are implicit and trailing: a prefix of them can be given. *)
+      let renaming = renaming_of (Callable.call_arguments call_decl call_desc) in
+      (* Each omitted argument is filled independently of the others. *)
       let rec fill renaming found = function
-        | [] -> Rewriter.return (renaming, List.rev found)
-        | (v : Type.var_decl) :: rest when v.var_implicit -> (
-            let find held =
-              candidate held renaming ~omitted:(v :: rest) call_decl.call_decl_precond v
+        | [] -> Rewriter.return (renaming, found)
+        | (v : Type.var_decl) :: rest -> (
+            let omitted =
+              List.filter (Callable.omitted_formals call_decl call_desc) ~f:(fun o ->
+                  not (List.Assoc.mem found o.Type.var_name ~equal:Ident.equal))
             in
+            let find held = candidate held renaming ~omitted call_decl.call_decl_precond v in
             (* Instances held only under a condition count when no other one fits. *)
             let* argument =
               let* unconditional = find (List.filter held ~f:(fun h -> not h.guarded)) in
@@ -239,13 +239,18 @@ let call held (stmt : Stmt.t) (call_desc : Stmt.call_desc) =
             | Some argument ->
                 fill
                   (Map.set renaming ~key:(QualIdent.from_ident v.var_name) ~data:argument)
-                  (argument :: found) rest
-            | None -> Rewriter.return (renaming, List.rev found))
-        | _ -> Rewriter.return (renaming, List.rev found)
+                  ((v.var_name, argument) :: found)
+                  rest
+            | None -> fill renaming found rest)
       in
-      let* renaming, found = fill renaming [] omitted in
-      let call_desc = { call_desc with call_args = call_desc.call_args @ found } in
-      let complete = List.length call_desc.call_args = List.length formals in
+      let* renaming, found =
+        fill renaming [] (Callable.omitted_formals call_decl call_desc)
+      in
+      let call_desc =
+        Callable.fill_implicit_args call_decl call_desc ~fill:(fun v ->
+            List.Assoc.find found v.var_name ~equal:Ident.equal)
+      in
+      let complete = List.is_empty (Callable.omitted_formals call_decl call_desc) in
       let* consumed = instances renaming call_decl.call_decl_precond in
       let held = consume consumed held in
       let assigned = List.map call_desc.call_lhs ~f:QualIdent.unqualify in

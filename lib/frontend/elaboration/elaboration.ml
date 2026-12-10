@@ -896,9 +896,7 @@ let rec rewrite_contract_ext_call_args (sm : scc_map) (stmt : Stmt.t) : Stmt.t R
       if not (same_scc sm caller callee) then Rewriter.return stmt
       else
         let* decl = Rewriter.Symbol.reify_callable_decl symbol in
-        let _, omitted =
-          List.split_n decl.call_decl_formals (List.length call_desc.call_args)
-        in
+        let omitted = Callable.omitted_formals decl call_desc in
         if List.is_empty decl.call_decl_contract_ext || List.is_empty omitted then
           Rewriter.return stmt
         else
@@ -920,9 +918,16 @@ let rec rewrite_contract_ext_call_args (sm : scc_map) (stmt : Stmt.t) : Stmt.t R
                 in
                 var)
           in
-          let args = call_desc.call_args @ List.map witnesses ~f:Expr.from_var_decl in
+          let completed =
+            Callable.fill_implicit_args decl call_desc ~fill:(fun formal ->
+                List.zip_exn omitted witnesses
+                |> List.find_map ~f:(fun ((omitted : Type.var_decl), witness) ->
+                    Option.some_if
+                      (Ident.equal omitted.var_name formal.Type.var_name)
+                      (Expr.from_var_decl witness)))
+          in
           let subst =
-            List.zip_exn decl.call_decl_formals args
+            Callable.call_arguments decl completed
             |> List.map ~f:(fun (var, arg) ->
                 (QualIdent.from_ident var.Type.var_name, arg))
             |> Map.of_alist_exn (module QualIdent)
@@ -948,7 +953,7 @@ let rec rewrite_contract_ext_call_args (sm : scc_map) (stmt : Stmt.t) : Stmt.t R
                  bind;
                  {
                    stmt with
-                   stmt_desc = Basic (Call { call_desc with call_args = args });
+                   stmt_desc = Basic (Call completed);
                  };
                ])
   | _ ->
@@ -994,7 +999,11 @@ let rec rewrite_contract_ext_calls (sm : scc_map) (caller_call_decl : Callable.c
         let same_scc_here = same_scc sm caller_qual_ident callee_qual_ident in
         let+ extra_stmts =
           ext_hooks.rewrite_contract_ext_call caller_call_decl callee_call_decl
-            same_scc_here call_desc.call_args loc
+            same_scc_here
+            (Option.value
+               (Callable.complete_args callee_call_decl call_desc)
+               ~default:call_desc.call_args)
+            loc
         in
         match extra_stmts with
         | [] -> stmt
