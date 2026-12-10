@@ -16,8 +16,9 @@ let version = "1.7.0"
     where the preceding error occurs, and ones of kind ["Branch"] the arms its path takes;
     [--lsp-annotations] also reports the members, modules and named assertions with their
     verification status, and the names the program uses with what they refer to; a client
-    may pass [--cache-dir], and run raven as a server with [--server]. *)
-let lsp_protocol_version = 4
+    may pass [--cache-dir], and run raven as a server with [--server]. 5: a client may
+    pass [--backend]. *)
+let lsp_protocol_version = 5
 
 (** Oldest Z3 raven is known to work against. A client that supplies its own z3 alongside
     a raven it downloaded needs this to tell whether the pair is viable. *)

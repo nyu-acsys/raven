@@ -11,7 +11,7 @@ All notable changes to this project will be documented in this file.
 - `assert e with { ... }` proves resource assertions too, running the proof in place to supply existential witnesses.
 - Witness computation falls back to the arguments of held predicate instances, including those a call returns.
 - Interfaces can declare abstract functor members, `module F[X: I] : J[X]`, which implementations define and functors apply.
-- An experimental symbolic-execution backend, selected with `--backend=symbolic`, checks procedures by executing their resource transfers.
+- An experimental symbolic-execution backend, selected with `--backend=symbolic`, checks procedures by executing their resource transfers. Bumps `lsp_protocol_version` to 5.
 - Calls can write `_` for an omitted implicit argument and give a later one explicitly.
 
 ### Changed
