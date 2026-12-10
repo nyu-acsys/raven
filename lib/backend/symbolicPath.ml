@@ -245,8 +245,9 @@ let assume fact =
   map_state ~f:(remember (TermEquality.facts fact))
 
 (** Replaces the entries of [resource]'s family by a fresh function defined as their chunk
-    at each key, so later lookups do not nest earlier updates. *)
-let version_family ~loc (resource : ResourceDescriptor.t) =
+    at each key, so later lookups do not nest earlier updates. [chunk_at] gives that chunk
+    at a key when it is known without the entries' RA operations. *)
+let version_family ?chunk_at ~loc (resource : ResourceDescriptor.t) =
   let open State.Syntax in
   let* path = get_state in
   let replaced = family_entries resource.family path.heap in
@@ -255,12 +256,16 @@ let version_family ~loc (resource : ResourceDescriptor.t) =
     Type.mk_var_decl ~loc (Ident.fresh loc "$version_key") resource.key_type
   in
   let at = Expr.from_var_decl at_decl in
-  let chunk_at = apply_ra ~loc resource version [ at ] in
+  let version_at = apply_ra ~loc resource version [ at ] in
+  let definition =
+    match chunk_at with
+    | Some chunk_at -> chunk_at at
+    | None -> lookup ~equality:TermEquality.empty ~loc resource at replaced
+  in
   let* () =
     assume
-      (Expr.mk_binder ~loc ~trigs:[ [ chunk_at ] ] Forall [ at_decl ]
-         (Expr.mk_eq ~loc chunk_at
-            (lookup ~equality:TermEquality.empty ~loc resource at replaced)))
+      (Expr.mk_binder ~loc ~trigs:[ [ version_at ] ] Forall [ at_decl ]
+         (Expr.mk_eq ~loc version_at definition))
   in
   map_state ~f:(fun path ->
       let others =

@@ -220,8 +220,29 @@ let quantified_transfer env stmt spec action (quant : QuantifiedIndex.universal_
   let op = match action with Inhale -> resource.comp | _ -> resource.frame in
   let* path = get_state in
   let equality = if List.is_empty vars then path.equality else TermEquality.empty in
-  let result key chunk =
-    apply_ra ~loc resource op [ lookup ~equality ~loc resource key path.heap; chunk ]
+  let held key = lookup ~equality ~loc resource key path.heap in
+  let result key chunk = apply_ra ~loc resource op [ held key; chunk ] in
+  (* Chunks of known shape are transferred without the RA's operations. *)
+  let shaped =
+    if persistent then None
+    else
+      let classified =
+        resolve env
+          (ScalarEncoding.classify ~loc ~element_type:resource.element_type atom)
+      in
+      match classified.encoding with
+      | (Counted _ | Counter) as encoding ->
+          Some (ScalarEncoding.map_terms ~f:value encoding)
+      | Generic | Lattice | Persistent _ -> None
+  in
+  (* When the shaped transfer of [chunk] to [held] applies, and its result. *)
+  let shaped_transfer encoding held chunk =
+    let generic () = apply_ra ~loc resource op [ held; chunk ] in
+    match action with
+    | Inhale -> ScalarEncoding.composition ~loc ~generic ~chunk encoding held
+    | Exhale | Assert | Inspect ->
+        ( ScalarEncoding.consumption ~loc ~generic ~chunk encoding held,
+          ScalarEncoding.remainder ~loc ~generic ~chunk encoding held )
   in
   let validity key result =
     let valid = valid_chunk ~loc resource result in
@@ -241,7 +262,16 @@ let quantified_transfer env stmt spec action (quant : QuantifiedIndex.universal_
       QuantifiedIndex.triggers_for vars key
     else List.map quant.triggers ~f:(List.map ~f:value)
   in
-  let fact = quantify ~loc ~trigs vars guard (validity key (result key chunk)) in
+  let available =
+    match shaped with
+    | None -> validity key (result key chunk)
+    | Some encoding -> (
+        let condition, result = shaped_transfer encoding (held key) chunk in
+        match action with
+        | Inhale -> Expr.mk_and ~loc [ condition; validity key result ]
+        | Exhale | Assert | Inspect -> condition)
+  in
+  let fact = quantify ~loc ~trigs vars guard available in
   let related = (Error.RelatedLoc, loc, "This resource may not be available") in
   let* () =
     match action with
@@ -307,7 +337,23 @@ let quantified_transfer env stmt spec action (quant : QuantifiedIndex.universal_
                 :: path.heap;
             })
       in
-      version_family ~loc resource
+      (* The shaped transfer of [delta]'s chunk at each key. *)
+      let chunk_at =
+        Option.map shaped ~f:(fun encoding at ->
+            let previous =
+              lookup ~equality:TermEquality.empty ~loc resource at path.heap
+            in
+            let transferred = apply_ra ~loc resource delta [ at ] in
+            match encoding with
+            | Counted c ->
+                let value, amount = ScalarEncoding.projections ~loc c transferred in
+                let _, updated =
+                  shaped_transfer (Counted { c with value; amount }) previous transferred
+                in
+                Expr.mk_ite ~loc (Expr.mk_eq ~loc transferred c.empty) previous updated
+            | encoding -> snd (shaped_transfer encoding previous transferred))
+      in
+      version_family ?chunk_at ~loc resource
 
 let rec has_quantified_ownership expr =
   match expr with
