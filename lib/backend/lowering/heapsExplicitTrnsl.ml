@@ -1146,22 +1146,10 @@ let get_or_generate_inv_function ~loc (universal_quants : universal_quants)
 module ParseAssertionLang = ResourceAssertion
 
 module ScalarResource = struct
-  type counted = {
-    constructor : qual_ident;
-    value_projection : qual_ident;
-    amount_projection : qual_ident;
-    value : expr;
-    amount : expr;
-    empty : expr;
-    zero : expr;
-    limit : expr option;
-    amount_first : bool;
-  }
-
-  type encoding = Generic | Lattice | Counted of counted | Counter | Persistent of expr
+  open ScalarEncoding
 
   type t = {
-    encoding : encoding;
+    encoding : ScalarEncoding.t;
     cancellative : bool;
     exclusive : bool;
     heap : expr;
@@ -1182,228 +1170,87 @@ module ScalarResource = struct
     let* decoded = ResourceDescriptor.decode expr in
     match decoded with
     | None -> Rewriter.return None
-    | Some ({ resource; key; payload } as atom) -> (
-        let make ?(cancellative = false) ?(exclusive = false) ?null_identity encoding
-            scratch_name chunk comp frame compare error =
-          let heap_expr name =
-            let* symbol = Rewriter.find (QualIdent.from_ident name) in
-            let+ var_decl = Rewriter.Symbol.reify_var_decl symbol in
-            Expr.from_var_decl var_decl
-          in
-          let* heap = heap_expr (resource_heap_name resource.family) in
-          let+ scratch = heap_expr scratch_name in
-          Some
-            {
-              encoding;
-              cancellative;
-              exclusive;
-              heap;
-              scratch;
-              key;
-              chunk;
-              comp;
-              frame;
-              compare;
-              valid_chunk = resource.valid;
-              null_identity;
-              error;
-            }
+    | Some ({ resource; key; _ } as atom) ->
+        let* (classified : classified) = classify ~loc atom in
+        let heap_expr name =
+          let* symbol = Rewriter.find (QualIdent.from_ident name) in
+          let+ var_decl = Rewriter.Symbol.reify_var_decl symbol in
+          Expr.from_var_decl var_decl
         in
-        let empty chunk =
-          Expr.mk_app ~loc ~typ:(Expr.to_type chunk) (Var resource.id) []
+        let* scratch_name, comp, frame, compare, null_identity, error =
+          match resource.family with
+          | FieldResource name ->
+              let* comp = ProgUtils.get_field_utils_comp name in
+              let* frame = ProgUtils.get_field_utils_frame name in
+              let* compare = ProgUtils.get_field_utils_heapchunk_compare name in
+              let+ null_identity =
+                if resource.null_is_identity then
+                  let+ id = ProgUtils.get_field_utils_id name in
+                  Some id
+                else Rewriter.return None
+              in
+              ( field_heap_name2 name,
+                comp,
+                frame,
+                compare,
+                null_identity,
+                "This own predicate may not hold" )
+          | PredicateResource name ->
+              let* comp = ProgUtils.get_pred_utils_comp name in
+              let* frame = ProgUtils.get_pred_utils_frame name in
+              let+ compare = ProgUtils.get_pred_utils_heapchunk_compare name in
+              ( pred_heap_name2 name,
+                comp,
+                frame,
+                compare,
+                None,
+                "This predicate may not hold" )
+          | AtomicUpdateResource name ->
+              let* comp = ProgUtils.get_au_utils_comp loc name in
+              let* frame = ProgUtils.get_au_utils_frame name in
+              let+ compare = ProgUtils.get_au_utils_heapchunk_compare name in
+              ( au_heap_name2 name,
+                comp,
+                frame,
+                compare,
+                None,
+                "This atomic update predicate may not hold" )
         in
-        match (resource.family, payload) with
-        | FieldResource name, ResourceDescriptor.Field chunk ->
-            let* comp = ProgUtils.get_field_utils_comp name in
-            let* frame = ProgUtils.get_field_utils_frame name in
-            let* compare = ProgUtils.get_field_utils_heapchunk_compare name in
-            let* null_identity =
-              if resource.null_is_identity then
-                let+ id = ProgUtils.get_field_utils_id name in
-                Some id
-              else Rewriter.return None
-            in
-            let ra = resource.ra in
-            let* symbol = Rewriter.find ra in
-            let origin, _, _ = symbol in
-            let implements interface =
-              Rewriter.Symbol.extract symbol ~f:(fun _ _ -> function
-                | ModDef m ->
-                    Set.mem m.mod_decl.mod_decl_interfaces interface
-                    || QualIdent.(origin = interface)
-                | _ -> false)
-            in
-            let lattice = implements Predefs.lib_lattice_ra_mod_qual_ident in
-            let cancellative = implements Predefs.lib_cancellative_ra_mod_qual_ident in
-            let encoding =
-              match chunk with
-              | App (DataConstr constructor, [ value; amount ], _)
-                when Predefs.is_lib_frac_mod origin
-                     && Ident.(
-                          QualIdent.unqualify constructor
-                          = Predefs.lib_frac_chunk_constr_ident) ->
-                  Counted
-                    {
-                      constructor;
-                      value_projection =
-                        QualIdent.append ra Predefs.lib_frac_chunk_destr1_ident;
-                      amount_projection =
-                        QualIdent.append ra Predefs.lib_frac_chunk_destr2_ident;
-                      value;
-                      amount;
-                      empty = empty chunk;
-                      zero = Expr.mk_real ~loc 0.;
-                      limit = Some (Expr.mk_real ~loc 1.);
-                      amount_first = false;
-                    }
-              | _ -> if lattice then Lattice else Generic
-            in
-            (* A full fraction, or an exclusive chunk: two at one key are invalid. *)
-            let exclusive =
-              match (encoding, chunk) with
-              | Counted { amount = App (Real q, [], _); _ }, _ -> Float.equal q 1.
-              | _, App (DataConstr ctor, [ _ ], _) ->
-                  QualIdent.equal origin Predefs.lib_excl_mod_qual_ident
-                  && String.equal (Ident.name (QualIdent.unqualify ctor)) "excl"
-              | _ -> false
-            in
-            make ~cancellative ~exclusive ?null_identity encoding (field_heap_name2 name)
-              chunk comp frame compare "This own predicate may not hold"
-        | PredicateResource name, Predicate { kind; constructor; outputs } ->
-            let* rep = ProgUtils.get_pred_utils_rep_type name in
-            let chunk = ResourceDescriptor.chunk ~loc ~typ:(Type.mk_var rep) atom in
-            let* comp = ProgUtils.get_pred_utils_comp name in
-            let* frame = ProgUtils.get_pred_utils_frame name in
-            let* compare = ProgUtils.get_pred_utils_heapchunk_compare name in
-            let* encoding =
-              match (kind, outputs) with
-              | Invariant, _ -> Rewriter.return (Persistent (empty chunk))
-              | Pred, [] -> Rewriter.return Counter
-              | Pred, _ ->
-                  let* amount_projection =
-                    ProgUtils.pred_ra_count_destr_qual_ident loc name
-                  in
-                  let+ value_projection =
-                    ProgUtils.pred_ra_val_destr_qual_ident loc name
-                  in
-                  Counted
-                    {
-                      constructor;
-                      value_projection;
-                      amount_projection;
-                      value = Expr.mk_tuple ~loc outputs;
-                      amount = Expr.mk_int ~loc 1;
-                      empty = empty chunk;
-                      zero = Expr.mk_int ~loc 0;
-                      limit = None;
-                      amount_first = true;
-                    }
-              | _ -> Rewriter.return Generic
-            in
-            make encoding (pred_heap_name2 name) chunk comp frame compare
-              "This predicate may not hold"
-        | AtomicUpdateResource name, Atomic_update _ ->
-            let* rep = ProgUtils.get_au_utils_rep_type name in
-            let chunk = ResourceDescriptor.chunk ~loc ~typ:(Type.mk_var rep) atom in
-            let* comp = ProgUtils.get_au_utils_comp loc name in
-            let* frame = ProgUtils.get_au_utils_frame name in
-            let* compare = ProgUtils.get_au_utils_heapchunk_compare name in
-            make Generic (au_heap_name2 name) chunk comp frame compare
-              "This atomic update predicate may not hold"
-        | _ -> Error.internal_error loc "Mismatched resource family and payload")
-
-  let apply ~loc fn args = Expr.mk_app ~loc ~typ:Type.bool (Var fn) args
-  let arithmetic ~loc op a b = Expr.mk_app ~loc ~typ:(Expr.to_type a) op [ a; b ]
-  let relation ~loc op a b = Expr.mk_app ~loc ~typ:Type.bool op [ a; b ]
-
-  let construct ~loc c value amount =
-    Expr.mk_app ~loc ~typ:(Expr.to_type c.empty) (DataConstr c.constructor)
-      (if c.amount_first then [ amount; value ] else [ value; amount ])
-
-  let projections ~loc c entry =
-    ( Expr.mk_app ~loc ~typ:(Expr.to_type c.value) (DataDestr c.value_projection) [ entry ],
-      Expr.mk_app ~loc ~typ:(Expr.to_type c.amount) (DataDestr c.amount_projection)
-        [ entry ] )
-
-  let amount_valid ~loc c amount =
-    Expr.mk_and ~loc
-      (relation ~loc Gt amount c.zero
-      :: Option.to_list
-           (Option.map c.limit ~f:(fun limit -> relation ~loc Leq amount limit)))
+        let* heap = heap_expr (resource_heap_name resource.family) in
+        let+ scratch = heap_expr scratch_name in
+        Some
+          {
+            encoding = classified.encoding;
+            cancellative = classified.cancellative;
+            exclusive = classified.exclusive;
+            heap;
+            scratch;
+            key;
+            chunk = classified.chunk;
+            comp;
+            frame;
+            compare;
+            valid_chunk = resource.valid;
+            null_identity;
+            error;
+          }
 
   let consumption ~loc r entry =
-    match r.encoding with
-    | Generic | Lattice ->
-        (* Abstract lattice proofs need the frameCompInv trigger. *)
-        apply ~loc r.compare [ entry; r.chunk ]
-    | Persistent _ -> Expr.mk_eq ~loc entry r.chunk
-    | Counter ->
-        Expr.mk_and ~loc
-          [
-            relation ~loc Geq entry r.chunk;
-            relation ~loc Geq r.chunk (Expr.mk_int ~loc 0);
-          ]
-    | Counted c ->
-        let value, amount = projections ~loc c entry in
-        Expr.mk_and ~loc
-          [
-            Expr.mk_eq ~loc entry (construct ~loc c value amount);
-            amount_valid ~loc c amount;
-            amount_valid ~loc c c.amount;
-            Expr.mk_eq ~loc value c.value;
-            relation ~loc Geq amount c.amount;
-          ]
+    (* Abstract lattice proofs need the frameCompInv trigger. *)
+    let generic () = apply ~loc r.compare [ entry; r.chunk ] in
+    ScalarEncoding.consumption ~loc ~generic ~chunk:r.chunk r.encoding entry
 
   let remainder ~loc r entry =
-    match r.encoding with
-    | Generic ->
-        Expr.mk_app ~loc ~typ:(Expr.to_type entry) (Var r.frame) [ entry; r.chunk ]
-    | Lattice | Persistent _ -> entry
-    | Counter -> arithmetic ~loc Minus entry r.chunk
-    | Counted c ->
-        let value, amount = projections ~loc c entry in
-        Expr.mk_ite ~loc
-          (Expr.mk_eq ~loc amount c.amount)
-          c.empty
-          (construct ~loc c value (arithmetic ~loc Minus amount c.amount))
+    let generic () =
+      Expr.mk_app ~loc ~typ:(Expr.to_type entry) (Var r.frame) [ entry; r.chunk ]
+    in
+    ScalarEncoding.remainder ~loc ~generic ~chunk:r.chunk r.encoding entry
 
   let composition ~loc r entry =
-    match r.encoding with
-    | Generic | Lattice ->
-        ( Expr.mk_bool ~loc true,
-          Expr.mk_app ~loc ~typ:(Expr.to_type entry) (Var r.comp) [ entry; r.chunk ] )
-    | Persistent empty ->
-        ( Expr.mk_or ~loc [ Expr.mk_eq ~loc entry empty; Expr.mk_eq ~loc entry r.chunk ],
-          r.chunk )
-    | Counter ->
-        ( Expr.mk_and ~loc
-            [
-              relation ~loc Geq entry (Expr.mk_int ~loc 0);
-              relation ~loc Geq r.chunk (Expr.mk_int ~loc 0);
-            ],
-          arithmetic ~loc Plus entry r.chunk )
-    | Counted c ->
-        let value, amount = projections ~loc c entry in
-        let empty = Expr.mk_eq ~loc entry c.empty in
-        let total =
-          arithmetic ~loc Plus (Expr.mk_ite ~loc empty c.zero amount) c.amount
-        in
-        ( Expr.mk_and ~loc
-            [
-              amount_valid ~loc c c.amount;
-              amount_valid ~loc c total;
-              Expr.mk_or ~loc
-                [
-                  empty;
-                  Expr.mk_and ~loc
-                    [
-                      Expr.mk_eq ~loc entry (construct ~loc c value amount);
-                      amount_valid ~loc c amount;
-                      Expr.mk_eq ~loc value c.value;
-                    ];
-                ];
-            ],
-          construct ~loc c c.value total )
+    let generic () =
+      Expr.mk_app ~loc ~typ:(Expr.to_type entry) (Var r.comp) [ entry; r.chunk ]
+    in
+    ScalarEncoding.composition ~loc ~generic ~chunk:r.chunk r.encoding entry
 
   let update ~loc r guard chunk =
     Expr.mk_ite ~loc guard (Expr.mk_mapupdate ~loc r.heap r.key chunk) r.heap

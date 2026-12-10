@@ -354,9 +354,30 @@ let transfer env stmt spec action =
             let chunk = value (ResourceDescriptor.chunk ~loc atom) in
             let* path = get_state in
             let held = lookup ~equality:path.equality ~loc resource key path.heap in
-            let op = match action with Inhale -> resource.comp | _ -> resource.frame in
-            let result = apply_ra ~loc resource op [ held; chunk ] in
-            let valid = valid_chunk ~loc resource result in
+            (* A chunk of known shape is transferred without the RA's operations. *)
+            let encoding =
+              ScalarEncoding.map_terms ~f:value
+                (resolve env
+                   (ScalarEncoding.classify ~loc ~element_type:resource.element_type atom))
+                  .encoding
+            in
+            let rest () = apply_ra ~loc resource resource.frame [ held; chunk ] in
+            let valid, result =
+              match action with
+              | Inhale ->
+                  let combined () =
+                    apply_ra ~loc resource resource.comp [ held; chunk ]
+                  in
+                  let condition, result =
+                    ScalarEncoding.composition ~loc ~generic:combined ~chunk encoding held
+                  in
+                  ( Expr.mk_and ~loc [ condition; valid_chunk ~loc resource result ],
+                    result )
+              | Exhale | Assert | Inspect ->
+                  let generic () = valid_chunk ~loc resource (rest ()) in
+                  ( ScalarEncoding.consumption ~loc ~generic ~chunk encoding held,
+                    ScalarEncoding.remainder ~loc ~generic:rest ~chunk encoding held )
+            in
             let related =
               (Error.RelatedLoc, Expr.to_loc expr, "This resource may not be available")
             in
