@@ -292,19 +292,22 @@ let quantified_transfer env stmt spec action (quant : QuantifiedIndex.universal_
       let* () =
         assume (quantify ~loc ~trigs vars guard (Expr.mk_eq ~loc contribution chunk))
       in
-      map_state ~f:(fun path ->
-          let definition =
-            Option.some_if path.checker.counterexamples (at_decl, contribution_at)
-          in
-          {
-            path with
-            heap =
-              {
-                family = resource.family;
-                update = Iterated { operation = op; delta; definition };
-              }
-              :: path.heap;
-          })
+      let* () =
+        map_state ~f:(fun path ->
+            let definition =
+              Option.some_if path.checker.counterexamples (at_decl, contribution_at)
+            in
+            {
+              path with
+              heap =
+                {
+                  family = resource.family;
+                  update = Iterated { operation = op; delta; definition };
+                }
+                :: path.heap;
+            })
+      in
+      version_family ~loc resource
 
 let rec has_quantified_ownership expr =
   match expr with

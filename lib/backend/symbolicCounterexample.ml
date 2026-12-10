@@ -22,6 +22,8 @@ let counterexample_cells env ~loc ~variables ~checks ~fact path heap =
         key_sources (keys, Set.add deltas delta) rest
     | { update = Framed saved; _ } :: rest ->
         key_sources (key_sources (keys, deltas) saved) rest
+    | { update = Version { version; replaced }; _ } :: rest ->
+        key_sources (key_sources (keys, Set.add deltas version) replaced) rest
   in
   let rec checked_keys deltas keys = function
     | App (Var delta, [ key ], _) when Set.mem deltas delta ->
@@ -96,6 +98,7 @@ let symbolic_heap_lines ~show ~title heap =
     | Some expr -> " (defined at update as " ^ show expr ^ ")"
   in
   let rec entries ~depth heap =
+    let heap = updates heap in
     let limit = if depth = 0 then 20 else 8 in
     let prefix = String.make (2 * (depth + 1)) ' ' in
     let show_entry { family; update } =
@@ -132,6 +135,10 @@ let symbolic_heap_lines ~show ~title heap =
           if depth = 0 then
             frame :: entries ~depth:(depth + 1) (family_entries family saved)
           else [ frame; prefix ^ "  Nested saved heap omitted" ]
+      | Version { version; _ } ->
+          [
+            prefix ^ name ^ "[k] := " ^ QualIdent.to_string version ^ "(k) for each key k";
+          ]
     in
     match heap with
     | [] -> [ prefix ^ "empty" ]

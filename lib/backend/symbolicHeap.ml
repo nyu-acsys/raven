@@ -56,6 +56,9 @@ type update =
   | Framed of entry list
       (** Only abort paths exhale a snapshot, and they end right after, so lookups never
           walk through a frame. *)
+  | Version of { version : qual_ident; replaced : entry list }
+      (** The family's chunk at each key is [version] there, defined by the [replaced]
+          entries, which are kept for counterexamples only. *)
 
 and entry = { family : resource_family; update : update }
 
@@ -88,12 +91,19 @@ let rec lookup ~equality ~loc (resource : ResourceDescriptor.t) key = function
         [ lookup ~equality ~loc resource key rest; apply_ra ~loc resource delta [ key ] ]
   | { update = Framed saved; _ } :: rest ->
       frame_at ~equality ~loc resource key rest saved
+  | { update = Version { version; _ }; _ } :: _ -> apply_ra ~loc resource version [ key ]
 
 and frame_at ~equality ~loc (resource : ResourceDescriptor.t) key current saved =
   apply_ra ~loc resource resource.frame
     [
       lookup ~equality ~loc resource key current; lookup ~equality ~loc resource key saved;
     ]
+
+(** The updates [heap] was built from, with each version replaced by its entries. *)
+let rec updates heap =
+  List.concat_map heap ~f:(function
+    | { update = Version { replaced; _ }; _ } -> updates replaced
+    | entry -> [ entry ])
 
 let family_entries family =
   List.filter ~f:(fun entry -> Expr.equal_resource_family family entry.family)
@@ -106,6 +116,7 @@ let support heap =
     | [] -> Finite keys
     | { update = Point { key; _ }; _ } :: rest -> collect (key :: keys) rest
     | { update = Iterated { delta; _ }; _ } :: _ -> Indexed delta
+    | { update = Version { version; _ }; _ } :: _ -> Indexed version
     | { update = Framed saved; _ } :: rest -> (
         match collect keys saved with
         | Finite keys -> collect keys rest

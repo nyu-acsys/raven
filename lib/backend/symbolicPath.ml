@@ -159,7 +159,7 @@ let update_heap ~loc family key chunk =
             | Point { key = at; _ } ->
                 not
                   (Expr.equal_resource_family family old.family && Expr.alpha_equal key at)
-            | Iterated _ | Framed _ -> true)
+            | Iterated _ | Framed _ | Version _ -> true)
       in
       let origin = Option.some_if path.checker.counterexamples chunk in
       { path with heap = { family; update = Point { key; value; origin } } :: heap })
@@ -243,6 +243,32 @@ let assume fact =
   let open State.Syntax in
   let* () = lift (CheckerContext.assume_expr ~totalize_injectivity:true fact) in
   map_state ~f:(remember (TermEquality.facts fact))
+
+(** Replaces the entries of [resource]'s family by a fresh function defined as their chunk
+    at each key, so later lookups do not nest earlier updates. *)
+let version_family ~loc (resource : ResourceDescriptor.t) =
+  let open State.Syntax in
+  let* path = get_state in
+  let replaced = family_entries resource.family path.heap in
+  let* version = fresh_function ~loc resource.key_type resource.element_type in
+  let at_decl =
+    Type.mk_var_decl ~loc (Ident.fresh loc "$version_key") resource.key_type
+  in
+  let at = Expr.from_var_decl at_decl in
+  let chunk_at = apply_ra ~loc resource version [ at ] in
+  let* () =
+    assume
+      (Expr.mk_binder ~loc ~trigs:[ [ chunk_at ] ] Forall [ at_decl ]
+         (Expr.mk_eq ~loc chunk_at
+            (lookup ~equality:TermEquality.empty ~loc resource at replaced)))
+  in
+  map_state ~f:(fun path ->
+      let others =
+        List.filter path.heap ~f:(fun entry ->
+            not (Expr.equal_resource_family resource.family entry.family))
+      in
+      let entry = { family = resource.family; update = Version { version; replaced } } in
+      { path with heap = entry :: others })
 
 let rec arm_guards acc = function
   | Done | Collect_cut _ -> acc
