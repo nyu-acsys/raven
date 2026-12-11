@@ -1915,7 +1915,7 @@ let rec resource_atoms ?(bound = []) ?(guards = []) (expr : expr) :
   match expr with
   | Binder (Exists, vds, _, e, _) -> resource_atoms ~bound:(vds @ bound) ~guards e
   | Binder _ -> []
-  | App ((Var _ | Own), _ :: _, _) when is_resource expr ->
+  | App ((Var _ | Own | AUPredCommit _), _ :: _, _) when is_resource expr ->
       let mentioned =
         Set.union_list (module Ident) (List.map (expr :: guards) ~f:Expr.local_vars)
       in
