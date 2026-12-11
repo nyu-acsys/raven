@@ -84,8 +84,13 @@ jobs:
           gh release download "z3-$Z3_VERSION" --repo Z3Prover/z3 --pattern "${{ matrix.z3_glob }}" --dir z3dl
           cd z3dl
           zipfile=$(ls *.zip)
-          unzip -q "$zipfile"
-          dir=$(unzip -Z1 "$zipfile" | head -1 | cut -d/ -f1)
+          if command -v unzip > /dev/null; then
+            unzip -q "$zipfile"
+          else
+            # Windows images without unzip: the system's bsdtar reads zip files.
+            "$(cygpath "$SYSTEMROOT")/System32/tar.exe" -xf "$zipfile"
+          fi
+          dir=$(basename "$(find . -mindepth 1 -maxdepth 1 -type d | head -1)")
           bin_dir="$PWD/$dir/bin"
           if [ "${RUNNER_OS:-}" = "Windows" ]; then
             # Git Bash's $PWD is an MSYS-style path (/d/...). GITHUB_PATH is
