@@ -38,13 +38,13 @@ let rec cuts_remain continuation statements =
   | Collect_arm { cuts_after; _ } -> cuts_after
   | Exit_arm { suffix; outer; _ } -> cuts_remain outer suffix
 
+type family_join =
+  | Joined of entry list
+  | Diverged of { family : Expr.resource_family; left : entry list; right : entry list }
+
 let merge_paths ~loc ~guard ~key_equality before yes no =
   let join_value left right =
     if Expr.alpha_equal left right then left else Expr.mk_ite ~loc guard left right
-  in
-  (* Preserve the order of potentially aliasing updates within a resource family. *)
-  let by_family =
-    List.stable_sort ~compare:(fun a b -> Expr.compare_resource_family a.family b.family)
   in
   let join_entry left right =
     if phys_equal left right then Some left
@@ -59,16 +59,33 @@ let merge_paths ~loc ~guard ~key_equality before yes no =
           Some { left with update = Point { point with value; origin } }
       | _ -> None
   in
+  let pointwise =
+    List.for_all ~f:(fun entry ->
+        match entry.update with
+        | Point _ -> true
+        | Iterated _ | Framed _ | Version _ -> false)
+  in
+  (* A family whose quantified entries differ joins into a version. *)
+  let merge_family (family, left, right) =
+    match List.map2 left right ~f:join_entry with
+    | Ok entries when List.for_all entries ~f:Option.is_some ->
+        Some (Joined (List.filter_opt entries))
+    | Ok _ | Unequal_lengths ->
+        Option.some_if
+          (not (pointwise left && pointwise right))
+          (Diverged { family; left; right })
+  in
+  let families =
+    List.map (yes.heap @ no.heap) ~f:(fun entry -> entry.family)
+    |> List.dedup_and_sort ~compare:Expr.compare_resource_family
+    |> List.map ~f:(fun family ->
+        (family, family_entries family yes.heap, family_entries family no.heap))
+  in
   let open Util.Option.Syntax in
   let* () =
     Option.some_if (Map.equal (List.equal phys_equal) yes.snapshots no.snapshots) ()
   in
-  let* entries =
-    match List.map2 (by_family yes.heap) (by_family no.heap) ~f:join_entry with
-    | Ok entries -> Some entries
-    | Unequal_lengths -> None
-  in
-  let* heap = Option.all entries in
+  let* heap = Option.all (List.map families ~f:merge_family) in
   let* store =
     Map.fold2 yes.store no.store ~init:(Some before.store) ~f:(fun ~key ~data store ->
         let* store = store in
@@ -174,14 +191,21 @@ let join_branch ~run env continuation ~loc ~test ~yes ~no cond_then cond_else su
             (key, value))
       in
       let store = Map.of_alist_exn (module QualIdent) store in
-      let* heap =
-        State.List.map heap ~f:(fun entry ->
-            match entry.update with
-            | Point point ->
-                let+ value = name point.value in
-                { entry with update = Point { point with value } }
-            | Iterated _ | Framed _ | Version _ -> State.return entry)
+      let join_entries = function
+        | Joined entries ->
+            State.List.map entries ~f:(fun entry ->
+                match entry.update with
+                | Point point ->
+                    let+ value = name point.value in
+                    { entry with update = Point { point with value } }
+                | Iterated _ | Framed _ | Version _ -> State.return entry)
+        | Diverged { family; left; right } ->
+            let resource = resolve env (resource_view family) in
+            let+ entry = join_family ~loc ~guard:choice resource left right in
+            [ entry ]
       in
+      let* heap = State.List.map heap ~f:join_entries in
+      let heap = List.concat heap in
       let* () = map_state ~f:(fun path -> take_arm choice { path with store; heap }) in
       run env continuation suffix
   | None ->

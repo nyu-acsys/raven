@@ -273,26 +273,31 @@ let assume fact =
 (** Replaces the entries of [resource]'s family by a fresh function defined as their chunk
     at each key, so later lookups do not nest earlier updates. [chunk_at] gives that chunk
     at a key when it is known without the entries' RA operations. *)
-let version_family ?chunk_at ~loc (resource : ResourceDescriptor.t) =
+let define_version ~loc (resource : ResourceDescriptor.t) chunk_at =
   let open State.Syntax in
-  let* path = get_state in
-  let replaced = family_entries resource.family path.heap in
   let* version = fresh_function ~loc resource.key_type resource.element_type in
   let at_decl =
     Type.mk_var_decl ~loc (Ident.fresh loc "$version_key") resource.key_type
   in
   let at = Expr.from_var_decl at_decl in
   let version_at = apply_ra ~loc resource version [ at ] in
-  let definition =
-    match chunk_at with
-    | Some chunk_at -> chunk_at at
-    | None -> lookup ~equality:TermEquality.empty ~loc resource at replaced
-  in
-  let* () =
+  let+ () =
     assume
       (Expr.mk_binder ~loc ~trigs:[ [ version_at ] ] Forall [ at_decl ]
-         (Expr.mk_eq ~loc version_at definition))
+         (Expr.mk_eq ~loc version_at (chunk_at at)))
   in
+  version
+
+let version_family ?chunk_at ~loc (resource : ResourceDescriptor.t) =
+  let open State.Syntax in
+  let* path = get_state in
+  let replaced = family_entries resource.family path.heap in
+  let chunk_at =
+    match chunk_at with
+    | Some chunk_at -> chunk_at
+    | None -> fun at -> lookup ~equality:TermEquality.empty ~loc resource at replaced
+  in
+  let* version = define_version ~loc resource chunk_at in
   map_state ~f:(fun path ->
       let others =
         List.filter path.heap ~f:(fun entry ->
@@ -300,6 +305,17 @@ let version_family ?chunk_at ~loc (resource : ResourceDescriptor.t) =
       in
       let entry = { family = resource.family; update = Version { version; replaced } } in
       { path with heap = entry :: others })
+
+(** The entry of [resource]'s family after a join: a version that is [left]'s chunk where
+    [guard] holds and [right]'s elsewhere. *)
+let join_family ~loc ~guard (resource : ResourceDescriptor.t) left right =
+  let open State.Syntax in
+  let chunk_at at =
+    let lookup_in = lookup ~equality:TermEquality.empty ~loc resource at in
+    Expr.mk_ite ~loc guard (lookup_in left) (lookup_in right)
+  in
+  let+ version = define_version ~loc resource chunk_at in
+  { family = resource.family; update = Version { version; replaced = left @ right } }
 
 let rec arm_guards acc = function
   | Done | Collect_cut _ | Collect_arm _ -> acc

@@ -57,3 +57,15 @@ Nested conditionals join from the inside out.
   $ dune exec -- raven --shh --backend=symbolic --symbolic-joins --only=join_after_cut --verbosity=debug symbolic_joins.rav > cut.out 2>&1
   $ grep -Fc 'Joined symbolic paths at' log.smt2
   1
+
+An arm that changes quantified resources joins into a heap version selected by the
+branch condition.
+
+  $ dune exec -- raven --shh --backend=symbolic --symbolic-joins --only=quantified_arm --verbosity=debug symbolic_joins.rav > quantified.out 2>&1
+  $ grep -Fc 'Joined symbolic paths at' log.smt2
+  1
+
+  $ dune exec -- raven --shh --backend=symbolic --symbolic-joins --only=quantified_arm_value symbolic_joins.rav > failure.out 2>&1
+  [1]
+  $ grep -F 'Verification Error: This assertion may be violated.' failure.out
+  Verification Error: This assertion may be violated.

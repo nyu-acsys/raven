@@ -183,3 +183,32 @@ proc join_after_cut(c: Bool)
   }
   assert n == (c ? 1 : 2);
 }
+
+proc set_all(s: Set[Ref], implicit ghost m: Map[Ref, Int])
+  requires forall x: Ref :: x in s ==> own(x.f, m[x])
+  ensures forall x: Ref :: x in s ==> own(x.f, 1)
+{
+  assume false;
+}
+
+proc quantified_arm(s: Set[Ref], y: Ref, c: Bool, implicit ghost m: Map[Ref, Int])
+  requires forall x: Ref :: x in s ==> own(x.f, m[x])
+  requires y in s && m[y] == 1
+{
+  if (c) {
+    set_all(s, m);
+  }
+  var v := y.f;
+  assert v == 1;
+}
+
+proc quantified_arm_value(s: Set[Ref], y: Ref, c: Bool, implicit ghost m: Map[Ref, Int])
+  requires forall x: Ref :: x in s ==> own(x.f, m[x])
+  requires y in s
+{
+  if (c) {
+    set_all(s, m);
+  }
+  var v := y.f;
+  assert v == 1;
+}
