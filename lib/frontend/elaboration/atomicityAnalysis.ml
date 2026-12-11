@@ -425,6 +425,15 @@ let unclosed_error ~(body_loc : location) (state : atomicity_check) : 'a =
         :: (Error.RelatedLoc, rel_loc, rel_msg)
         :: List.map rest ~f:(fun (msg, rel_loc, _) -> (Error.RelatedLoc, rel_loc, msg)))
 
+(* Whether every path through [stmt] ends in a return. *)
+let rec always_returns (stmt : Stmt.t) =
+  match stmt.stmt_desc with
+  | Basic (Return _) -> true
+  | Block { block_body; _ } -> List.exists block_body ~f:always_returns
+  | Cond { cond_then; cond_else; _ } ->
+      always_returns cond_then && always_returns cond_else
+  | _ -> false
+
 let list_remove_first (lst : 'a list) ~(f : 'a -> bool) : 'a list =
   let rec go = function [] -> [] | x :: xs -> if f x then xs else x :: go xs in
   go lst
@@ -2101,6 +2110,12 @@ let rewrite_au_cmnds (stmt : Stmt.t) : (Stmt.t, atomicity_check) Rewriter.t_ext 
         Error.verification_error ~code:Error.Atomicity loc
           "A cut cannot be made while an invariant or atomic update is open"
     | Basic (Return return_expr) ->
+        (* Returning leaves the body: nothing may be open, as at its end. *)
+        if
+          not
+            (List.is_empty atomicity_state.au_opened
+            && List.is_empty atomicity_state.invs_opened)
+        then unclosed_error ~body_loc:stmt.stmt_loc atomicity_state;
         let atomicity_state = take_atomic_step ~loc atomicity_state in
         let* _ = Rewriter.set_user_state atomicity_state in
         Rewriter.return stmt
@@ -2753,6 +2768,22 @@ let rewrite_au_cmnds (stmt : Stmt.t) : (Stmt.t, atomicity_check) Rewriter.t_ext 
         let* else_stmt = rewrite_au_cmnds cond_desc.cond_else in
         let* else_atomicity_state = Rewriter.current_user_state in
 
+        (* What an arm that returns leaves open does not reach the join. *)
+        let skip_opened ~returning ~other =
+          { returning with invs_opened = other.invs_opened; au_opened = other.au_opened }
+        in
+        let then_atomicity_state, else_atomicity_state =
+          match
+            (always_returns cond_desc.cond_then, always_returns cond_desc.cond_else)
+          with
+          | true, false ->
+              ( skip_opened ~returning:then_atomicity_state ~other:else_atomicity_state,
+                else_atomicity_state )
+          | false, true ->
+              ( then_atomicity_state,
+                skip_opened ~returning:else_atomicity_state ~other:then_atomicity_state )
+          | _ -> (then_atomicity_state, else_atomicity_state)
+        in
         let if_else_atomicity_states_equal =
           same_open_invs then_atomicity_state.invs_opened else_atomicity_state.invs_opened
           && List.equal same_au_contract then_atomicity_state.au_opened

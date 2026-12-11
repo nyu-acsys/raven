@@ -1,0 +1,25 @@
+// Returning with an atomic update open is reported at the return.
+
+field fa: Int
+
+pred cell(x: Ref; a: Int) {
+  own(x.fa, a, 1.0)
+}
+
+proc read_au(x: Ref, implicit ghost a: Int)
+  returns (r: Int)
+  atomic requires cell(x, a)
+  atomic ensures cell(x, a) && r == a
+{
+  ghost var phi := bindAU();
+
+  ghost var a0: Int := openAU(phi);
+  unfold cell(x, a0);
+  val v: Int := x.fa;
+  fold cell(x, a0);
+  if (v == 0) {
+    return 0;
+  }
+  commitAU(phi, v);
+  r := v;
+}
