@@ -210,12 +210,9 @@ let quantified_transfer env stmt spec action (quant : QuantifiedIndex.universal_
         QuantifiedIndex.injectivity_spec ~loc quant inverse_conditions
           ~env_local_var_decls:[] key
       in
-      let* () =
-        prove env stmt
-          { obligation with spec_name = spec.spec_name }
-          ~heap_at_entry obligation.spec_form
-      in
-      assume obligation.spec_form
+      prove env stmt
+        { obligation with spec_name = spec.spec_name }
+        ~heap_at_entry obligation.spec_form
   in
   let op = match action with Inhale -> resource.comp | _ -> resource.frame in
   let* path = get_state in
