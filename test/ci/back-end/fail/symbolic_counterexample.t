@@ -60,7 +60,7 @@ A joined heap shows the model's chosen chunk and the two symbolic alternatives.
   $ tr -d '\r' < joined.log | grep -Ec '^  Ref#1\.f = [56] \(permission 1\)$'
   1
   $ grep -Eq 'f\[r\] := choice \?.*frac_chunk\(5, 1\.0\).*frac_chunk\(6, 1\.0\)' joined.log
-  $ grep -Eo 'f = [56] |Branch: [a-z]+ at line 21' joined.log | awk '{print $2 == "=" ? $3 : $2}' | paste -sd' ' | grep -Ecx '5 then|6 else'
+  $ grep -Eo 'f = [56] |Branch: [a-z]+ at line 21' joined.log | awk '{print ($2 == "=" ? $3 : $2)}' | paste -sd' ' - | grep -Ecx '5 then|6 else'
   1
 
 A counterexample shows the arm its path takes at each conditional: on a path of its own,
