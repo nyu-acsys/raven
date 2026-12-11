@@ -38,6 +38,22 @@ proc incremented_early(x: Ref, implicit ghost a: Int) returns (r: Int)
   r := v + 1;
 }
 
+// A private result beside one that the atomic postcondition fixes.
+proc incremented_flagged(x: Ref, implicit ghost a: Int) returns (r: Int, b: Bool)
+  atomic requires cell(x, a)
+  atomic ensures cell(x, a) && b
+  ensures r == a + 1
+{
+  ghost var phi := bindAU();
+  ghost var a0: Int := openAU(phi);
+  unfold cell(x, a0);
+  val v: Int := x.f;
+  fold cell(x, a0);
+  commitAU(phi, (0, true));
+  r := v + 1;
+  b := true;
+}
+
 // Callers see the binder they hold.
 proc client(x: Ref)
   requires cell(x, 3)

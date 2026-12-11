@@ -2006,25 +2006,31 @@ let join_held (test : expr option) (a : held list option) (b : held list option)
     arguments are equal. [None] if it is another predicate or the arguments do not fit. *)
 let held_witnesses ~printers (atom : expr) (vds : var_decl list) (held : expr) :
     ((Ident.t * expr) list * expr list) option =
-  match (atom, held) with
-  | App (c1, args1, _), App (c2, args2, _)
-    when Expr.equal_constr c1 c2 && List.length args1 = List.length args2 ->
-      List.fold2_exn args1 args2
-        ~init:(Some ([], []))
-        ~f:(fun acc a h ->
-          Option.bind acc ~f:(fun (binds, conds) ->
-              let mentioned =
-                List.filter vds ~f:(fun vd -> Set.mem (Expr.local_vars a) vd.var_name)
-              in
-              if List.is_empty mentioned then
+  (* Tuples, such as an update's results, are matched by component. *)
+  let rec arguments args1 args2 acc =
+    List.fold2_exn args1 args2 ~init:acc ~f:(fun acc a h ->
+        Option.bind acc ~f:(fun (binds, conds) ->
+            let mentioned =
+              List.filter vds ~f:(fun vd -> Set.mem (Expr.local_vars a) vd.var_name)
+            in
+            match (a, h) with
+            | _ when List.is_empty mentioned ->
                 if Expr.alpha_equal a h then Some (binds, conds)
                 else Some (binds, Expr.mk_eq ~loc:(Expr.to_loc a) a h :: conds)
-              else
+            | App (Tuple, parts1, _), App (Tuple, parts2, _)
+              when List.length parts1 = List.length parts2 ->
+                arguments parts1 parts2 (Some (binds, conds))
+            | _ ->
                 Option.map (ExpressionMatching.match_up_expr ~printers a h mentioned)
                   ~f:(fun matched ->
                     ( Map.fold matched ~init:binds ~f:(fun ~key ~data:(_, value) binds ->
                           (key, value) :: binds),
                       conds ))))
+  in
+  match (atom, held) with
+  | App (c1, args1, _), App (c2, args2, _)
+    when Expr.equal_constr c1 c2 && List.length args1 = List.length args2 ->
+      arguments args1 args2 (Some ([], []))
   | _ -> None
 
 (** Witnesses of the existentials of [expr] outside universal quantifiers that are
