@@ -33,6 +33,7 @@ All notable changes to this project will be documented in this file.
 - A return from an atomic procedure before its end checks its ordinary postconditions.
 - Inline predicates that a module argument defines expand in the contracts of the module's instances.
 - Inline predicates expand where a call inside an open atomic update infers its omitted implicit arguments.
+- Witnesses that join values of a type and of an alias of it no longer fail to type-check.
 - Auto lemmas may use overloaded library functions, such as `List.len`, in their contracts.
 - A module aliasing a functor parameter shares the functor's instances of the types its interface instantiates.
 - An error in an inherited contract is reported at the failing call or return, with the contract's origin as a related location.

@@ -59,6 +59,14 @@ let is_fallback (x : Ident.t) = String.is_prefix x.ident_name ~prefix:fallback_p
     [held_fallbacks]. *)
 let returned_prefix = "$returned$"
 
+(** The witness [guard ? a : b]. Witnesses of one existential may spell its type
+    differently, as an alias and its definition, whose join is [Any]: it then has [b]'s
+    type. *)
+let witness_ite ?loc guard a b =
+  let ite = Expr.mk_ite ?loc guard a b in
+  if Type.equal (Expr.to_type ite) Type.any then Expr.set_type ite (Expr.to_type b)
+  else ite
+
 type fallback = { existential : Ident.t; value : expr; origin : string }
 (** A witness of [existential] for where none is computed: [value], described by [origin].
 *)
@@ -538,7 +546,7 @@ let resolve_dependencies (vars : var_decl list) (outer_conds : conditions)
                         let default = snd (List.last_exn choices) in
                         List.fold_right choices ~init:default
                           ~f:(fun (guard, value) rest ->
-                            Expr.mk_ite (Expr.mk_and guard) value rest)
+                            witness_ite (Expr.mk_and guard) value rest)
                       in
                       let required =
                         if
@@ -2064,7 +2072,7 @@ let held_fallbacks ~printers (held : held list) (expr : expr) : fallback list =
       | (_, last, _) :: earlier ->
           let value =
             List.fold earlier ~init:last ~f:(fun value (conds, v, _) ->
-                Expr.mk_ite ~loc:(Expr.to_loc v) (Expr.mk_and conds) v value)
+                witness_ite ~loc:(Expr.to_loc v) (Expr.mk_and conds) v value)
           in
           let lines =
             List.map choices ~f:(fun (_, _, loc) -> Int.to_string (Loc.start_line loc))
