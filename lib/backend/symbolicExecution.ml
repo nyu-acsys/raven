@@ -28,6 +28,10 @@ let rec run env continuation = function
                 commands;
               };
             ]
+      | Collect_arm { after_depth; _ } ->
+          let* path = get_state in
+          let+ arm_commands = lift (CheckerContext.scope_commands ~after_depth) in
+          At_arm_end [ { exit = path; arm_commands } ]
       | Exit_arm { loc; epochs; equality; fact_log; suffix; outer; _ } ->
           (* A cut inside an arm retires facts only until that arm ends. *)
           let* () = lift (CheckerContext.resume_epochs epochs) in
@@ -39,7 +43,9 @@ let rec run env continuation = function
                   else resume_facts ~loc equality fact_log log
                 in
                 let fact_log =
-                  match outer with Done | Collect_cut _ -> None | Exit_arm _ -> Some log
+                  match outer with
+                  | Done | Collect_cut _ -> None
+                  | Exit_arm _ | Collect_arm _ -> Some log
                 in
                 { path with equality; fact_log })
           in
@@ -89,7 +95,7 @@ let rec run env continuation = function
             | Done
               when env.join_paths && env.has_cut && not (ResourceProgram.has_cut stmt) ->
                 split_before_cut rest
-            | Done | Exit_arm _ | Collect_cut _ -> None
+            | Done | Exit_arm _ | Collect_cut _ | Collect_arm _ -> None
           in
           begin match common_cut with
           | Some (prefix, suffix) -> join_at_cut ~run env (stmt :: prefix) suffix
@@ -107,8 +113,9 @@ let rec run env continuation = function
               in
               if
                 env.join_paths && Option.is_some cond_test
-                && (not (List.is_empty rest))
-                && straight_line cond_then && straight_line cond_else
+                && ((not (List.is_empty rest))
+                   || match continuation with Collect_arm _ -> true | _ -> false)
+                && joinable cond_then && joinable cond_else
                 && (Option.is_some env.joined_before_cut
                    || not (env.has_cut && cuts_remain continuation rest))
               then

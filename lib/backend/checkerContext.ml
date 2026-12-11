@@ -239,6 +239,9 @@ let scope_depth : int t = fun context -> (context, Session.scope_depth context.s
 let cut_definitions ~after_depth : Session.entry list t =
  fun context -> (context, Session.cut_definitions context.session ~after_depth)
 
+let scope_commands ~after_depth : Session.entry list t =
+ fun context -> (context, Session.scope_commands context.session ~after_depth)
+
 let rewrite_cut_alternatives alternatives : unit t =
  fun context ->
   Session.rewrite_cut_alternatives context.session alternatives;

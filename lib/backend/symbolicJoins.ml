@@ -7,10 +7,12 @@ open Util
 open SymbolicHeap
 open SymbolicPath
 
-let rec straight_line stmt =
+(* An arm that can end in one state: nested conditionals may join in turn. *)
+let rec joinable stmt =
   match stmt.stmt_desc with
-  | Block block -> List.for_all block.block_body ~f:straight_line
-  | Cond _ | Basic (Spec (Cut, _)) | Loop _ | StmtExt _ -> false
+  | Block block -> List.for_all block.block_body ~f:joinable
+  | Cond { cond_then; cond_else; _ } -> joinable cond_then && joinable cond_else
+  | Basic (Spec (Cut, _)) | Loop _ | StmtExt _ -> false
   | Basic _ -> true
 
 (* Look for a cut in the common suffix, allowing nested choices along the way. *)
@@ -33,6 +35,7 @@ let rec cuts_remain continuation statements =
   match continuation with
   | Done -> false
   | Collect_cut _ -> true
+  | Collect_arm { cuts_after; _ } -> cuts_after
   | Exit_arm { suffix; outer; _ } -> cuts_remain outer suffix
 
 let merge_paths ~loc ~guard ~key_equality before yes no =
@@ -77,51 +80,66 @@ let merge_paths ~loc ~guard ~key_equality before yes no =
 
 let join_branch ~run env continuation ~loc ~test ~yes ~no cond_then cond_else suffix =
   let open State.Syntax in
+  let cuts_after = cuts_remain continuation suffix in
   let capture guard body before =
+    let after_depth = snd (CheckerContext.scope_depth before.checker) in
     let arm checker =
       let execute =
         let* () = map_state ~f:(remember (TermEquality.facts guard)) in
         let* dead = unreachable env in
-        if dead then State.return Dead_end else run env Done [ body ]
+        if dead then State.return Dead_end
+        else run env (Collect_arm { after_depth; cuts_after }) [ body ]
       in
-      let final, reaches_end = execute { before with checker } in
-      (final.checker, (final, reaches_end))
+      let final, outcome = execute { before with checker } in
+      (final.checker, (final.next_symbol, outcome))
     in
-    let checker, ((final, outcome), commands) =
+    let checker, ((next_symbol, outcome), _) =
       CheckerContext.in_scope_of_branch ~include_checks:false ~guard arm before.checker
     in
-    (* Both scopes' declarations can survive a join. Reserve their names separately. *)
-    ( { before with checker; next_symbol = final.next_symbol },
+    let exits =
       match outcome with
-      | Reached_end -> Some (final, commands)
-      | Dead_end -> None
-      | At_cut _ -> Error.internal_error loc "Unexpected cut inside a straight-line arm"
-    )
+      | At_arm_end exits -> exits
+      | Dead_end -> []
+      | Reached_end | At_cut _ ->
+          Error.internal_error loc "Unexpected boundary inside a joined arm"
+    in
+    (* Every exit's declarations can survive the join. Reserve their names separately. *)
+    let next_symbol =
+      List.fold exits ~init:next_symbol ~f:(fun highest { exit; _ } ->
+          Int.max highest exit.next_symbol)
+    in
+    ({ before with checker; next_symbol }, exits)
   in
   let take_arm taken path =
     Option.value_map test ~default:path ~f:(fun test ->
         take_arm ~stmt_loc:loc test taken path)
   in
+  (* An arm's facts stay in the log only if the conditional is inside a logged arm. *)
+  let fact_log before exit = Option.bind before.fact_log ~f:(fun _ -> exit.fact_log) in
   let* before = get_state in
-  let* left = capture yes cond_then in
-  let* right = capture no cond_else in
+  let* left_exits = capture yes cond_then in
+  let* right_exits = capture no cond_else in
   let* after = get_state in
   let merged =
-    let open Util.Option.Syntax in
-    let* left, left_commands = left in
-    let* right, right_commands = right in
-    let choice, selector =
-      if env.has_cut && cuts_remain continuation suffix then
-        let state, name = fresh_name ~loc after in
-        (Expr.mk_var ~typ:Type.bool name, Some (state, name))
-      else (yes, None)
-    in
-    (* Permission snapshots can carry heap keys into later epochs. *)
-    let key_equality =
-      if Option.is_some selector then retained_equality before else before.equality
-    in
-    let+ store, heap = merge_paths ~loc ~guard:choice ~key_equality before left right in
-    (store, heap, choice, selector, left_commands, right_commands)
+    match (left_exits, right_exits) with
+    | ( [ { exit = left; arm_commands = left_commands } ],
+        [ { exit = right; arm_commands = right_commands } ] ) ->
+        let open Util.Option.Syntax in
+        let choice, selector =
+          if env.has_cut && cuts_after then
+            let state, name = fresh_name ~loc after in
+            (Expr.mk_var ~typ:Type.bool name, Some (state, name))
+          else (yes, None)
+        in
+        (* Permission snapshots can carry heap keys into later epochs. *)
+        let key_equality =
+          if Option.is_some selector then retained_equality before else before.equality
+        in
+        let+ store, heap =
+          merge_paths ~loc ~guard:choice ~key_equality before left right
+        in
+        (store, heap, choice, selector, left_commands, right_commands)
+    | _ -> None
   in
   match merged with
   | Some (store, heap, choice, selector, left_commands, right_commands) ->
@@ -144,29 +162,52 @@ let join_branch ~run env continuation ~loc ~test ~yes ~no cond_then cond_else su
           (CheckerContext.write_comment
              ("Joined symbolic paths at " ^ Loc.to_string_simple loc))
       in
+      (* Name the merged values, so later terms do not nest the conditionals. *)
+      let name value =
+        match value with
+        | Expr.App (Ite, _, _) -> bind_term ~keep:true ~loc value
+        | _ -> State.return value
+      in
+      let* store =
+        State.List.map (Map.to_alist store) ~f:(fun (key, value) ->
+            let+ value = name value in
+            (key, value))
+      in
+      let store = Map.of_alist_exn (module QualIdent) store in
+      let* heap =
+        State.List.map heap ~f:(fun entry ->
+            match entry.update with
+            | Point point ->
+                let+ value = name point.value in
+                { entry with update = Point { point with value } }
+            | Iterated _ | Framed _ | Version _ -> State.return entry)
+      in
       let* () = map_state ~f:(fun path -> take_arm choice { path with store; heap }) in
       run env continuation suffix
   | None ->
-      let resume taken guard = function
-        | None -> State.return Dead_end
-        | Some (exit, commands) ->
-            with_path
-              (let* () = assume guard in
-               let* () = lift (CheckerContext.rewrite commands) in
-               let* () =
-                 map_state ~f:(fun path ->
-                     take_arm (Expr.mk_bool taken)
-                       {
-                         exit with
-                         checker = path.checker;
-                         next_symbol = path.next_symbol;
-                       })
-               in
-               run env continuation suffix)
+      (* Each exit's commands assume its arm's condition. *)
+      let resume taken { exit; arm_commands } =
+        with_path
+          (let* () = lift (CheckerContext.rewrite arm_commands) in
+           let* () =
+             map_state ~f:(fun path ->
+                 take_arm (Expr.mk_bool taken)
+                   {
+                     exit with
+                     checker = path.checker;
+                     next_symbol = path.next_symbol;
+                     fact_log = fact_log before exit;
+                   })
+           in
+           run env continuation suffix)
       in
-      let* left = resume true yes left in
-      let+ right = resume false no right in
-      combine_outcomes ~loc left right
+      let exits =
+        List.map left_exits ~f:(fun exit -> (true, exit))
+        @ List.map right_exits ~f:(fun exit -> (false, exit))
+      in
+      State.List.fold_left exits ~init:Dead_end ~f:(fun result (taken, exit) ->
+          let+ next = resume taken exit in
+          combine_outcomes ~loc result next)
 
 let join_at_cut ~run env prefix suffix =
   let open State.Syntax in
@@ -198,7 +239,7 @@ let join_at_cut ~run env prefix suffix =
   in
   match exits with
   | Dead_end -> State.return Dead_end
-  | Reached_end ->
+  | Reached_end | At_arm_end _ ->
       Error.internal_error loc "Lost the common cut during symbolic execution"
   | At_cut exits ->
       let snapshots = live_snapshots (List.hd_exn exits) in

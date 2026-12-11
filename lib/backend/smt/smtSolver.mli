@@ -64,6 +64,9 @@ module SmtSession : sig
   (** Declarations and definitions that survive a cut, from the active scopes opened after
       [after_depth]. *)
 
+  val scope_commands : session -> after_depth:int -> entry list
+  (** The commands written in the scopes opened above [after_depth], but checks. *)
+
   val rewrite_cut_alternatives : session -> (Ast.Expr.t * entry list) list -> unit
   (** Replays cut definitions from alternative paths. Declarations and shared definitions
       are emitted once. Other definitions are guarded by the paths that produced them. *)

@@ -38,6 +38,9 @@ type environment = {
 type continuation =
   | Done
   | Collect_cut of int
+  | Collect_arm of { after_depth : int; cuts_after : bool }
+      (** The end of an arm of a joined conditional, whose scope starts above
+          [after_depth]; [cuts_after] tells whether cuts follow the conditional. *)
   | Exit_arm of {
       loc : Loc.t;  (** The conditional's. *)
       guard : expr;
@@ -55,13 +58,24 @@ type cut_exit = {
   commands : Smt.SmtSolver.SmtSession.entry list;
 }
 
-type outcome = Dead_end | Reached_end | At_cut of cut_exit list
+type arm_exit = {
+  exit : path;
+  arm_commands : Smt.SmtSolver.SmtSession.entry list;
+      (** The commands written since the arm began, its condition's included. *)
+}
+
+type outcome =
+  | Dead_end
+  | Reached_end
+  | At_cut of cut_exit list
+  | At_arm_end of arm_exit list
 
 let combine_outcomes ~loc left right =
   match (left, right) with
   | Dead_end, result | result, Dead_end -> result
   | Reached_end, Reached_end -> Reached_end
   | At_cut left, At_cut right -> At_cut (left @ right)
+  | At_arm_end left, At_arm_end right -> At_arm_end (left @ right)
   | _ -> Error.internal_error loc "Paths stopped at different symbolic boundaries"
 
 let lift action path =
@@ -276,7 +290,7 @@ let version_family ?chunk_at ~loc (resource : ResourceDescriptor.t) =
       { path with heap = entry :: others })
 
 let rec arm_guards acc = function
-  | Done | Collect_cut _ -> acc
+  | Done | Collect_cut _ | Collect_arm _ -> acc
   | Exit_arm { guard; outer; _ } -> arm_guards (guard :: acc) outer
 
 let unreachable env =

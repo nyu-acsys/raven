@@ -586,6 +586,13 @@ module SmtSession = struct
             (not entry.check_only)
             && not (Option.exists entry.assertion ~f:(fun a -> a.epoch_guarded))))
 
+  (** The commands written in the scopes opened above [after_depth], but checks. *)
+  let scope_commands session ~after_depth =
+    List.take session.trail (session.stack_height - after_depth)
+    |> List.rev
+    |> List.concat_map ~f:(fun entries ->
+        List.rev_filter entries ~f:(fun entry -> not entry.check_only))
+
   let rewrite_cut_alternatives session alternatives =
     let guards = Hashtbl.create (module String) in
     let alternatives_count = List.length alternatives in

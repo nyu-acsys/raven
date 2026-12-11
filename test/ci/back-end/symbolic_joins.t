@@ -15,6 +15,12 @@
   $ grep -F 'Verification Error: This assertion may be violated.' failure.out
   Verification Error: This assertion may be violated.
 
+Nested conditionals join from the inside out.
+
+  $ dune exec -- raven --shh --backend=symbolic --symbolic-joins --only=nested_arms --verbosity=debug symbolic_joins.rav > nested.out 2>&1
+  $ grep -Fc 'Joined symbolic paths at' log.smt2
+  2
+
   $ dune exec -- raven --shh --backend=symbolic --symbolic-joins --only=nested_cut --verbosity=debug symbolic_joins.rav > cut.out 2>&1
   $ grep 'Joined symbolic paths at cut' log.smt2 | sed 's/.*(\([0-9]*\) paths).*/\1/'
   3

@@ -50,14 +50,32 @@ proc opposite_facts(choice: Bool)
   assert value == 11;
 }
 
-proc nested_cut(x: Ref, y: Ref, c: Bool, d: Bool)
-  requires x != null && y != null && x != y
+proc nested_arms(x: Ref, c: Bool, d: Bool)
+  requires own(x.f, 0)
+{
+  var n: Int;
+  if (c) {
+    if (d) {
+      n := 1;
+    } else {
+      n := 2;
+    }
+  } else {
+    n := 3;
+  }
+  x.f := n;
+  assert 1 <= n && n <= 3;
+}
+
+proc nested_cut(x: Ref, y: Ref, z: Ref, c: Bool, d: Bool)
+  requires x != null && y != null && z != null && x != y
   requires own(x.f, 0) && own(y.f, 0)
 {
   var n: Int;
   if (c) {
     if (d) {
       n := 1;
+      inhale own(z.f, 5);
     } else {
       n := 2;
     }
