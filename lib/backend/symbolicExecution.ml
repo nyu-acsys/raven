@@ -265,6 +265,7 @@ let check ~branch_timeout ~join_paths tbl name (callable : Callable.t) body proc
                collecting_cut = false;
                arms = [];
                fusion = None;
+               inverses = [];
              }
          in
          (path.checker, ())

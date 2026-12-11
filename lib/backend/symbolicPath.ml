@@ -30,6 +30,9 @@ type path = {
   collecting_cut : bool;
   arms : Counterexample.path_arm list;  (** The arms taken, latest first. *)
   fusion : fusion option;
+  inverses : (expr * qual_ident list option) list;
+      (** Per index with canonical variables: the inverses of its unprojected variables if
+          it is injective regardless of guards, or [None] if not shown so. *)
 }
 
 type environment = {

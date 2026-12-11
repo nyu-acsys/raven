@@ -144,7 +144,87 @@ let exhale_snapshot env stmt spec saved =
   in
   map_state ~f:(fun path -> { path with heap = framed @ path.heap })
 
-let select_index ~loc ~key_type ~persistent vars guard key =
+let unprojected vars key =
+  List.filter vars ~f:(fun vd -> Option.is_none (QuantifiedIndex.project_key vd key))
+
+(** Inverses of the unprojected variables of [key], shared by the transfers of a path, if
+    [key] is injective in [vars] regardless of guards. *)
+let shared_inverses env ~loc ~key_type vars key =
+  let open State.Syntax in
+  let missing = unprojected vars key in
+  let rename vars' =
+    List.fold2_exn vars vars'
+      ~init:(Map.empty (module QualIdent))
+      ~f:(fun map vd vd' ->
+        Map.set map
+          ~key:(QualIdent.from_ident vd.Type.var_name)
+          ~data:(Expr.from_var_decl vd'))
+  in
+  let copy name =
+    List.map vars ~f:(fun vd ->
+        Type.mk_var_decl ~loc (Ident.fresh loc name) vd.Type.var_type)
+  in
+  let canonical =
+    List.mapi vars ~f:(fun i vd ->
+        Type.mk_var_decl ~loc (Ident.make loc "$index" i) vd.var_type)
+  in
+  let index = Expr.alpha_renaming key (rename canonical) in
+  let* path = get_state in
+  let known = List.Assoc.find path.inverses index ~equal:Expr.alpha_equal in
+  let* functions =
+    match known with
+    | Some functions -> State.return functions
+    | None when List.is_empty missing -> State.return None
+    | None ->
+        let left = copy "$left" and right = copy "$right" in
+        let claim =
+          Expr.mk_binder ~loc Forall (left @ right)
+            (Expr.mk_impl ~loc
+               (Expr.mk_eq ~loc
+                  (Expr.alpha_renaming key (rename left))
+                  (Expr.alpha_renaming key (rename right)))
+               (Expr.mk_and ~loc
+                  (List.map2_exn left right ~f:(fun l r ->
+                       Expr.mk_eq ~loc (Expr.from_var_decl l) (Expr.from_var_decl r)))))
+        in
+        let* result =
+          lift (CheckerContext.check_valid ~timeout:env.branch_timeout claim)
+        in
+        let* functions =
+          match result with
+          | Valid ->
+              let* functions =
+                State.List.map missing ~f:(fun vd ->
+                    fresh_function ~loc key_type vd.Type.var_type)
+              in
+              let inverse fn vd =
+                Expr.mk_app ~loc ~typ:vd.Type.var_type (Var fn) [ key ]
+              in
+              let equalities =
+                List.map2_exn functions missing ~f:(fun fn vd ->
+                    Expr.mk_eq ~loc (Expr.from_var_decl vd) (inverse fn vd))
+              in
+              let trigs =
+                QuantifiedIndex.triggers_for vars
+                  (inverse (List.hd_exn functions) (List.hd_exn missing))
+              in
+              let+ () =
+                lift
+                  (CheckerContext.assume_definition
+                     (Expr.mk_binder ~loc ~trigs Forall vars (Expr.mk_and ~loc equalities)))
+              in
+              Some functions
+          | Invalid | Inconclusive | Timeout -> State.return None
+        in
+        let+ () =
+          map_state ~f:(fun path ->
+              { path with inverses = (index, functions) :: path.inverses })
+        in
+        functions
+  in
+  State.return (Option.map functions ~f:(List.zip_exn missing))
+
+let select_index ?shared ~loc ~key_type ~persistent vars guard key =
   let open State.Syntax in
   let projected, missing =
     List.partition_map vars ~f:(fun vd ->
@@ -153,10 +233,15 @@ let select_index ~loc ~key_type ~persistent vars guard key =
         | Some (Component i) -> First (vd, fun key -> Expr.mk_tuple_lookup ~loc key i)
         | None -> Second vd)
   in
+  let apply fn vd key = Expr.mk_app ~loc ~typ:vd.Type.var_type (Var fn) [ key ] in
   let* choices =
-    State.List.map missing ~f:(fun vd ->
-        let+ fn = fresh_function ~loc key_type vd.Type.var_type in
-        (vd, fun key -> Expr.mk_app ~loc ~typ:vd.var_type (Var fn) [ key ]))
+    match shared with
+    | Some functions ->
+        State.return (List.map functions ~f:(fun (vd, fn) -> (vd, apply fn vd)))
+    | None ->
+        State.List.map missing ~f:(fun vd ->
+            let+ fn = fresh_function ~loc key_type vd.Type.var_type in
+            (vd, apply fn vd))
   in
   let arguments = projected @ choices in
   let choose key =
@@ -168,7 +253,7 @@ let select_index ~loc ~key_type ~persistent vars guard key =
   let+ () =
     match choices with
     | [] -> State.return ()
-    | _ when persistent -> State.return ()
+    | _ when persistent || Option.is_some shared -> State.return ()
     | (_, first) :: _ ->
         let equalities =
           List.map choices ~f:(fun (vd, at) ->
@@ -203,8 +288,14 @@ let quantified_transfer env stmt spec action (quant : QuantifiedIndex.universal_
     else
       conditions @ List.map (QuantifiedIndex.injectivity_context quant atom.key) ~f:value
   in
+  let* shared =
+    if persistent then State.return None
+    else shared_inverses env ~loc ~key_type:resource.key_type vars key
+  in
   let* () =
-    if persistent || QuantifiedIndex.trivially_injective quant key then State.return ()
+    if
+      persistent || QuantifiedIndex.trivially_injective quant key || Option.is_some shared
+    then State.return ()
     else
       let obligation =
         QuantifiedIndex.injectivity_spec ~loc quant inverse_conditions
@@ -284,7 +375,7 @@ let quantified_transfer env stmt spec action (quant : QuantifiedIndex.universal_
         (Expr.mk_ite ~loc guard (result key chunk) held)
   | Inhale, _ | (Exhale | Assert), false ->
       let* invert =
-        select_index ~loc ~key_type:resource.key_type ~persistent vars
+        select_index ?shared ~loc ~key_type:resource.key_type ~persistent vars
           (Expr.mk_and ~loc inverse_conditions)
           key
       in
