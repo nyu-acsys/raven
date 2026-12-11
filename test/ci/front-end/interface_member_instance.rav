@@ -1,0 +1,28 @@
+// An interface's module member defined as an alias of a functor instance: the
+// interface's types over it denote the module's instances of the same applications.
+interface V {
+  rep type Carrier
+}
+
+module W[A: V] : V {
+  rep type Carrier = List[A.Carrier]
+}
+
+module K {
+  interface I {
+    module A1 : V
+    pred p(x: List[A1.Carrier])
+    proc q(x: List[A1.Carrier])
+      ensures exists y: List[A1.Carrier] :: x == y
+  }
+}
+
+module M[A0: V] {
+  module D : V = W[M.A0]
+
+  module C : K.I {
+    module A1 : V = M.D
+    pred p(x: List[List[M.A0.Carrier]]) { true }
+    proc q(x: List[List[M.A0.Carrier]]) { }
+  }
+}

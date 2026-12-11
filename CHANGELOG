@@ -28,6 +28,7 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- Types in interfaces over a module member that aliases a functor instance match the implementation's types.
 - Loop bodies may open, commit and abort atomic updates.
 - A branch that returns may close atomic updates its sibling keeps open; returning with one open is an error.
 - A return from an atomic procedure before its end checks its ordinary postconditions.

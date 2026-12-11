@@ -86,17 +86,27 @@ let rec local_lookup prefix instrs path =
               let* target = instance_module mi in
               begin match target with
               | None -> Rewriter.return None
-              | Some (target_qi, subst, md) ->
-                  let+ found = local_lookup resolved md.mod_def rest in
-                  Option.map found ~f:(fun (qi, (name, symbol, (_, _, substitutions))) ->
-                      ( qi,
-                        ( name,
-                          symbol,
-                          ( false,
-                            true,
-                            (target_qi, QualIdent.to_list resolved)
-                            :: List.map substitutions ~f:(fun (from, dest) ->
-                                (subst from, dest)) ) ) ))
+              | Some (target_qi, subst, md) -> (
+                  (* The symbol table gives a checked instance's members in terms of its
+                     arguments, not of the functor's formals. *)
+                  let* checked =
+                    CandidateTypes.lookup
+                      (QualIdent.from_list (QualIdent.to_list target_qi @ rest))
+                  in
+                  match checked with
+                  | Some _ -> Rewriter.return checked
+                  | None ->
+                      let+ found = local_lookup resolved md.mod_def rest in
+                      Option.map found
+                        ~f:(fun (qi, (name, symbol, (_, _, substitutions))) ->
+                          ( qi,
+                            ( name,
+                              symbol,
+                              ( false,
+                                true,
+                                (target_qi, QualIdent.to_list resolved)
+                                :: List.map substitutions ~f:(fun (from, dest) ->
+                                    (subst from, dest)) ) ) )))
               end
           | _ -> Rewriter.return None
           end
