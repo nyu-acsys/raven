@@ -29,6 +29,7 @@ All notable changes to this project will be documented in this file.
 
 - Loop bodies may open, commit and abort atomic updates.
 - A branch that returns may close atomic updates its sibling keeps open; returning with one open is an error.
+- A return from an atomic procedure before its end checks its ordinary postconditions.
 - Inline predicates that a module argument defines expand in the contracts of the module's instances.
 - Auto lemmas may use overloaded library functions, such as `List.len`, in their contracts.
 - A module aliasing a functor parameter shares the functor's instances of the types its interface instantiates.

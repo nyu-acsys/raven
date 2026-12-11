@@ -42,8 +42,6 @@ let rec rewrite_ret_stmts (callable_decl : Callable.call_decl) (stmt : Stmt.t) :
         List.map dropped_returns ~f:(fun decl -> QualIdent.from_ident decl.var_name)
       in
 
-      let ret_expr = Expr.mk_tuple (ret_expr_list @ dropped_returns_exprs) in
-
       (* Need to ensure that call_decl_returns and call_desc.call_lhs line up *)
       let renaming_map =
         List.fold2_exn callable_decl.call_decl_returns
@@ -63,7 +61,15 @@ let rec rewrite_ret_stmts (callable_decl : Callable.call_decl) (stmt : Stmt.t) :
       in*)
       let postconds_spec = callable_decl.call_decl_postcond in
 
-      let postcond, spec_error =
+      let postcondition_error =
+        [
+          Stmt.mk_const_spec_error
+            ( Error.Verification Error.Postcondition,
+              loc,
+              "A postcondition may not hold at this return point" );
+        ]
+      in
+      let postconds =
         if Callable.is_atomic callable_decl then
           let atomic_token_var =
             Expr.mk_var
@@ -71,33 +77,39 @@ let rec rewrite_ret_stmts (callable_decl : Callable.call_decl) (stmt : Stmt.t) :
               (QualIdent.from_ident
                  (ProgUtils.callable_au_token_ident ~loc callable_decl.call_decl_name))
           in
-
           let concrete_args =
             List.filter callable_decl.call_decl_formals ~f:(fun var_decl ->
                 not var_decl.var_implicit)
           in
           let concrete_args_expr = List.map concrete_args ~f:Expr.from_var_decl in
-
-          let error =
-            ( Error.Verification Error.Uncommitted,
-              loc,
-              "The atomic specification may not have been committed before reaching this \
-               return point" )
+          let uncommitted =
+            [
+              Stmt.mk_const_spec_error
+                ( Error.Verification Error.Uncommitted,
+                  loc,
+                  "The atomic specification may not have been committed before reaching \
+                   this return point" );
+            ]
           in
-          ( [
-              Expr.mk_app ~loc ~typ:Type.perm (Expr.AUPredCommit curr_proc_name)
-                [ atomic_token_var; Expr.mk_tuple concrete_args_expr; ret_expr ];
-            ],
-            [ Stmt.mk_const_spec_error error ] )
+          let commit =
+            Expr.mk_app ~loc ~typ:Type.perm (Expr.AUPredCommit curr_proc_name)
+              [
+                atomic_token_var;
+                Expr.mk_tuple concrete_args_expr;
+                Expr.mk_tuple (ret_expr_list @ dropped_returns_exprs);
+              ]
+          in
+          (* Returning also proves the ordinary postconditions. *)
+          (commit, uncommitted)
+          :: List.filter_map postconds_spec ~f:(fun spec ->
+              Option.some_if (not spec.spec_atomic)
+                (Expr.alpha_renaming spec.spec_form renaming_map, postcondition_error))
         else
-          ( List.map postconds_spec ~f:(fun spec ->
-                Expr.alpha_renaming spec.spec_form renaming_map),
-            let error =
-              ( Error.Verification Error.Postcondition,
-                loc,
-                "A postcondition may not hold at this return point" )
-            in
-            [ Stmt.mk_const_spec_error error ] )
+          List.map postconds_spec ~f:(fun spec ->
+              (Expr.alpha_renaming spec.spec_form renaming_map, postcondition_error))
+      in
+      let spec_error =
+        match postconds with (_, error) :: _ -> error | [] -> postcondition_error
       in
 
       let bind_stmt =
@@ -107,13 +119,14 @@ let rec rewrite_ret_stmts (callable_decl : Callable.call_decl) (stmt : Stmt.t) :
             Stmt.mk_bind ~loc dropped_returns_vars
               (Stmt.mk_spec ~atomic:false
                  ~cmnt:("bind added for return stmt: " ^ Stmt.to_string stmt)
-                 ~spec_error (Expr.mk_and postcond))
+                 ~spec_error
+                 (Expr.mk_and (List.map postconds ~f:fst)))
       in
 
       let postconds_exhale_stmts =
-        List.map postcond ~f:(fun expr ->
+        List.map postconds ~f:(fun (expr, spec_error) ->
             Stmt.mk_exhale_expr
-              ~cmnt:("exhape added for return stmt: " ^ Stmt.to_string stmt)
+              ~cmnt:("exhale added for return stmt: " ^ Stmt.to_string stmt)
               ~loc ~spec_error expr)
       in
 
