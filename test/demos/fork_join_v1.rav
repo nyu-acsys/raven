@@ -1,0 +1,62 @@
+include "excl.rav"
+
+// The fork/join data structure abstracts from the concrete task.
+interface Task {
+  type R
+
+  pred resource(r: R)
+
+  proc task()
+    returns (r: R)
+    ensures resource(r)
+}
+
+// Implementation and proof of the Fork/Join data structure.
+module ForkJoin[I: Task] {
+  import I._ 
+  import Library.Option
+  import Option._
+
+  field ch: Option[R] // communication channel between worker and client thread
+
+  inv is_forkjoin(p: Ref) {
+    exists o: Option[R] :: 
+      own(p.ch, o)
+  }
+
+  proc fork()
+    returns (p: Ref)
+    ensures is_forkjoin(p)
+  {
+    p := new (ch: none)
+    fold is_forkjoin(p) // allocates invariant
+    spawn worker(p) // implicitly duplicates invariant
+  }
+
+  proc worker(p: Ref)
+    requires is_forkjoin(p)
+  {
+    val r := task()
+    unfold is_forkjoin(p)
+    p.ch := some(r)
+    fold is_forkjoin(p)
+  }
+
+  proc join(p: Ref)
+    returns (r: R)
+    requires is_forkjoin(p)
+  {
+    unfold is_forkjoin(p)
+    var o := p.ch
+    fold is_forkjoin(p)
+
+    if (o == none) {
+      r := join(p)
+    } else {
+      r := o.value
+    }
+    return r
+  }
+
+}
+

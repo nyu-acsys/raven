@@ -1,0 +1,79 @@
+include "excl.rav"
+
+// The fork/join data structure abstracts from the concrete task.
+interface Task {
+  type R
+
+  pred resource(r: R)
+
+  proc task()
+    returns (r: R)
+    ensures resource(r)
+}
+
+// Implementation and proof of the Fork/Join data structure.
+module ForkJoin[I: Task] {
+  import I._ 
+  import Library.Option
+  import Option._
+
+  field ch: Option[R] // communication channel between worker and client thread
+  ghost field ex: Excl // used to implement token(p)
+
+  inline pred token(p: Ref) {
+    own(p.ex, Excl.excl)
+  }
+
+  lemma token_excl(p: Ref)
+    requires token(p) && token(p)
+    ensures false
+  {}
+
+  inv is_forkjoin(p: Ref) {
+    exists o: Option[R], done: Bool :: 
+      own(p.ch, o) &&
+      (match o { 
+        case none => true // Awaiting
+        case some(r) => 
+          done ? token(p) // Done
+               : resource(r) // Complete
+      })
+  }
+  
+  proc fork()
+    returns (p: Ref)
+    ensures is_forkjoin(p) && token(p)
+  {
+    p := new (ch: none, ex: Excl.excl)
+    fold is_forkjoin(p)
+    spawn worker(p)
+  }
+
+  proc worker(p: Ref)
+    requires is_forkjoin(p)
+  {
+    val r := task()
+    unfold is_forkjoin(p)
+    p.ch := some(r)
+    fold is_forkjoin(p)[done := false]
+  }
+
+  proc join(p: Ref)
+    returns (r: R)
+    requires is_forkjoin(p) && token(p)
+    ensures resource(r)
+  {
+    unfold is_forkjoin(p)
+    var o := p.ch
+    fold is_forkjoin(p)[done := true]
+
+    if (o == none) {
+      r := join(p)
+    } else {
+      r := o.value
+    }
+    return r
+  }
+
+}
+
