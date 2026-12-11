@@ -9,6 +9,49 @@ type t = { module_def : Module.t; lemma_calls : CallGraph.Graph.t }
 let module_def prepared = prepared.module_def
 let lemma_calls prepared = prepared.lemma_calls
 
+(** An atomic procedure's ordinary postconditions see its binders as they were when it
+    committed. *)
+let committed_renaming ~loc (decl : Callable.call_decl) =
+  List.fold
+    (ProgUtils.committed_implicits decl)
+    ~init:(Map.empty (module QualIdent))
+    ~f:(fun renaming formal ->
+      Map.set renaming
+        ~key:(QualIdent.from_ident formal.var_name)
+        ~data:
+          (Expr.mk_var ~typ:formal.var_type
+             (QualIdent.from_ident (ProgUtils.au_committed_ident ~loc formal.var_name))))
+
+(** That the atomic procedure [decl] committed its update [token] with arguments [args]
+    and results [rets]. Its atomic postconditions fix only the results they mention; for
+    the others, its private results, the commit may have given any value. *)
+let committed ~loc (decl : Callable.call_decl) callable token args rets =
+  let fixed =
+    List.fold decl.call_decl_postcond
+      ~init:(Set.empty (module Ident))
+      ~f:(fun names (spec : Stmt.spec) ->
+        if spec.spec_atomic then Set.union names (Expr.local_vars spec.spec_form)
+        else names)
+  in
+  let rets, private_vars =
+    List.fold_right (List.zip_exn decl.call_decl_returns rets) ~init:([], [])
+      ~f:(fun ((formal : Type.var_decl), ret) (rets, private_vars) ->
+        if Set.mem fixed formal.var_name then (ret :: rets, private_vars)
+        else
+          let var =
+            {
+              formal with
+              var_name = Ident.fresh loc formal.var_name.ident_name;
+              var_loc = loc;
+              var_implicit = false;
+            }
+          in
+          (Expr.from_var_decl var :: rets, var :: private_vars))
+  in
+  Expr.mk_binder ~loc ~typ:Type.perm Exists private_vars
+    (Expr.mk_app ~loc ~typ:Type.perm (Expr.AUPredCommit callable)
+       [ token; Expr.mk_tuple args; Expr.mk_tuple rets ])
+
 let rec rewrite_ret_stmts (callable_decl : Callable.call_decl) (stmt : Stmt.t) :
     Stmt.t Rewriter.t =
   let open Rewriter.Syntax in
@@ -92,18 +135,19 @@ let rec rewrite_ret_stmts (callable_decl : Callable.call_decl) (stmt : Stmt.t) :
             ]
           in
           let commit =
-            Expr.mk_app ~loc ~typ:Type.perm (Expr.AUPredCommit curr_proc_name)
-              [
-                atomic_token_var;
-                Expr.mk_tuple concrete_args_expr;
-                Expr.mk_tuple (ret_expr_list @ dropped_returns_exprs);
-              ]
+            committed ~loc callable_decl curr_proc_name atomic_token_var
+              concrete_args_expr
+              (ret_expr_list @ dropped_returns_exprs)
           in
-          (* Returning also proves the ordinary postconditions. *)
+          (* Returning also proves the private postconditions. *)
+          let renaming =
+            Map.merge_skewed renaming_map (committed_renaming ~loc callable_decl)
+              ~combine:(fun ~key:_ value _ -> value)
+          in
           (commit, uncommitted)
           :: List.filter_map postconds_spec ~f:(fun spec ->
               Option.some_if (not spec.spec_atomic)
-                (Expr.alpha_renaming spec.spec_form renaming_map, postcondition_error))
+                (Expr.alpha_renaming spec.spec_form renaming, postcondition_error))
         else
           List.map postconds_spec ~f:(fun spec ->
               (Expr.alpha_renaming spec.spec_form renaming_map, postcondition_error))
@@ -1029,11 +1073,17 @@ let rewrite_callable_pre_post_conds (c : Callable.t) : Callable.t Rewriter.t =
                        ~cmnt:("precond: " ^ Expr.to_string spec.spec_form)
                        ~loc:(Expr.to_loc spec.spec_form) spec))
           and post_conds =
+            (* Those of an atomic procedure are private, see [committed_renaming]. *)
+            let renaming = committed_renaming ~loc c.call_decl in
             List.filter_mapi c.call_decl.call_decl_postcond ~f:(fun j spec ->
                 if spec.spec_atomic then None
                 else
                   let spec =
-                    { spec with spec_source = Some (own_qual_ident, num_precond + j) }
+                    {
+                      spec with
+                      spec_source = Some (own_qual_ident, num_precond + j);
+                      spec_form = Expr.alpha_renaming spec.spec_form renaming;
+                    }
                   in
                   Some
                     (Stmt.mk_exhale_spec
@@ -1072,7 +1122,6 @@ let rewrite_callable_pre_post_conds (c : Callable.t) : Callable.t Rewriter.t =
                   List.map c.call_decl.call_decl_returns ~f:(fun var_decl ->
                       Expr.from_var_decl var_decl)
                 in
-                let ret_expr = Expr.mk_tuple ~loc ret_vars in
                 let error =
                   ( Error.Verification Error.Uncommitted,
                     loc |> Loc.to_end,
@@ -1081,9 +1130,8 @@ let rewrite_callable_pre_post_conds (c : Callable.t) : Callable.t Rewriter.t =
                 in
                 Stmt.mk_exhale_expr ~cmnt:"au_postcond" ~loc
                   ~spec_error:[ Stmt.mk_const_spec_error error ]
-                  (Expr.mk_app ~loc ~typ:Type.perm
-                     (Expr.AUPredCommit callable_fully_qual_name)
-                     [ atomic_token_var; Expr.mk_tuple concrete_args_expr; ret_expr ])
+                  (committed ~loc c.call_decl callable_fully_qual_name atomic_token_var
+                     concrete_args_expr ret_vars)
               in
 
               Rewriter.return (inhale_au :: pre_conds, exhale_au :: post_conds)

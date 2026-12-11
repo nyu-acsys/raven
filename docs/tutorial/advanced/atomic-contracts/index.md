@@ -118,6 +118,34 @@ aliases established by assignments or lemma contracts work too. Reassigning the
 source variables does not change the recorded values or the contract to restore.
 At most one atomic update may be open at a time.
 
+## Private postconditions {#sec:private-postconditions}
+
+An atomic procedure often still has work to do after its linearization point, such as
+computing its result from the value it read there. Its ordinary `ensures` clauses say what
+holds when it returns. They form its *private* postcondition: they may relate the results to
+the implicit parameters, which they see as they were when the procedure committed.
+
+```raven
+proc incremented(x: Ref, implicit ghost a: Int) returns (r: Int)
+  atomic requires cell(x, a)
+  atomic ensures cell(x, a)
+  ensures r == a + 1
+{
+  ghost var phi := bindAU();
+  ghost var a0: Int := openAU(phi);
+  unfold cell(x, a0);
+  val v: Int := x.f;
+  fold cell(x, a0);
+  commitAU(phi, 0);
+  r := v + 1;
+}
+```
+
+The atomic postcondition does not mention `r`, so the commit does not fix it: the value given
+to `commitAU` for it does not matter, and `r` is computed after the commit. Every return then
+proves `r == a + 1` for the value `a0` that `a` had at the commit. An implicit parameter that an
+ordinary `requires` clause mentions keeps its value from the call instead.
+
 ## Threading a token through a retry loop directly {#sec:token-direct}
 
 `acquire`'s retry loop is where things get interesting. Drawing a ticket via `cas` can fail

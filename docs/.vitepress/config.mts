@@ -55,6 +55,7 @@ const SIDEBAR_LABELS: Record<string, string> = {
 
   'sec:linearizability-to-client': 'Linearizability, stated to a client',
   'sec:au-mechanics': 'The mechanics: bindAU/openAU/abortAU/commitAU',
+  'sec:private-postconditions': 'Private postconditions',
   'sec:token-direct': 'Threading a token through a retry loop directly',
   'sec:composing-atomic-contracts': 'Composing atomic contracts',
   'sec:atomic-call-during-invariant-access': 'Atomic calls during invariant accesses',

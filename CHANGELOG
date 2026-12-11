@@ -13,6 +13,7 @@ All notable changes to this project will be documented in this file.
 - Interfaces can declare abstract functor members, `module F[X: I] : J[X]`, which implementations define and functors apply.
 - An experimental symbolic-execution backend, selected with `--backend=symbolic`, checks procedures by executing their resource transfers. Bumps `lsp_protocol_version` to 5.
 - Calls can write `_` for an omitted implicit argument and give a later one explicitly.
+- Atomic procedures' ordinary postconditions are private: they see implicit parameters as committed and constrain results computed after the commit.
 
 ### Changed
 

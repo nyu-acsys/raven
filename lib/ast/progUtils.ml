@@ -110,6 +110,31 @@ let au_to_ra_mod_ident ~loc call_ident =
 let callable_au_token_ident ~loc callable_ident =
   Ident.make loc (serialize ("au_token$" ^ Ident.to_string callable_ident)) 0
 
+(** The ghost local of an atomic procedure that holds its implicit parameter [x] as it was
+    when the procedure committed. *)
+let au_committed_ident ~loc (x : Ident.t) =
+  Ident.make loc (serialize (Ident.to_string x ^ "$committed")) 0
+
+(** The implicit parameters of an atomic procedure that its ordinary postconditions see as
+    they were when it committed: those they mention that no ordinary precondition does, as
+    its private postconditions. *)
+let committed_implicits (decl : AstDef.Callable.call_decl) : AstDef.Type.var_decl list =
+  let mentioned specs =
+    Base.List.fold specs
+      ~init:(Set.empty (module Ident))
+      ~f:(fun names (spec : AstDef.Stmt.spec) ->
+        if spec.spec_atomic then names
+        else Set.union names (AstDef.Expr.local_vars spec.spec_form))
+  in
+  if not (AstDef.Callable.is_atomic decl) then []
+  else
+    let in_pre = mentioned decl.call_decl_precond in
+    let in_post = mentioned decl.call_decl_postcond in
+    Base.List.filter decl.call_decl_formals ~f:(fun (formal : AstDef.Type.var_decl) ->
+        formal.var_implicit
+        && Set.mem in_post formal.var_name
+        && not (Set.mem in_pre formal.var_name))
+
 let find_highest_valid_scope_qi loc (qi : qual_ident) : qual_ident t =
   let open Syntax in
   (*Logs.debug (fun m ->

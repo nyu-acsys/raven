@@ -1035,6 +1035,26 @@ let rewrite_atomic_callable_token (c : Callable.t) : Callable.t Rewriter.t =
                 (Module.VarDef
                    { var_decl = atomic_token_var; var_init = None; var_is_free = NotFree })
             in
+            let committed (formal : Type.var_decl) =
+              {
+                formal with
+                var_name = ProgUtils.au_committed_ident ~loc formal.var_name;
+                var_loc = loc;
+                var_implicit = false;
+                var_ghost = true;
+              }
+            in
+            let* () =
+              Rewriter.List.iter (ProgUtils.committed_implicits c.call_decl)
+                ~f:(fun formal ->
+                  Rewriter.introduce_symbol
+                    (Module.VarDef
+                       {
+                         var_decl = committed formal;
+                         var_init = None;
+                         var_is_free = NotFree;
+                       }))
+            in
 
             Rewriter.return c)
   | FuncDef func -> Rewriter.return c

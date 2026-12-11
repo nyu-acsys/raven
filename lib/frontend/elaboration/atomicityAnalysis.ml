@@ -2685,8 +2685,24 @@ let rewrite_au_cmnds (stmt : Stmt.t) : (Stmt.t, atomicity_check) Rewriter.t_ext 
               | _ -> assert false
             in
 
+            (* Committing its own update fixes the binders its private postconditions see. *)
+            let* current = Rewriter.current_scope_id in
+            let committed_stmts =
+              match auaction_desc.auaction_kind with
+              | CommitAU _ when QualIdent.equal current opened_au_token.callable ->
+                  List.map (ProgUtils.committed_implicits callable_decl) ~f:(fun formal ->
+                      Stmt.mk_assign ~loc
+                        [
+                          QualIdent.from_ident
+                            (ProgUtils.au_committed_ident ~loc formal.var_name);
+                        ]
+                        (Map.find_exn alpha_renaming_map
+                           (QualIdent.from_ident formal.var_name)))
+              | _ -> []
+            in
             let new_stmt =
-              Stmt.mk_block_stmt ~loc ((identity_check :: exhale_stmts) @ [ inhale_stmt ])
+              Stmt.mk_block_stmt ~loc
+                ((identity_check :: exhale_stmts) @ (inhale_stmt :: committed_stmts))
             in
 
             let* _ = Rewriter.set_user_state atomicity_state in

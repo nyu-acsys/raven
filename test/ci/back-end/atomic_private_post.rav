@@ -1,0 +1,48 @@
+// An atomic procedure's ordinary postconditions are private: they relate its results to
+// its atomic binders as they were when it committed, and it computes those results after
+// the commit.
+
+field f: Int
+
+pred cell(x: Ref; a: Int) { own(x.f, a, 1.0) }
+
+proc incremented(x: Ref, implicit ghost a: Int) returns (r: Int)
+  atomic requires cell(x, a)
+  atomic ensures cell(x, a)
+  ensures r == a + 1
+{
+  ghost var phi := bindAU();
+  ghost var a0: Int := openAU(phi);
+  unfold cell(x, a0);
+  val v: Int := x.f;
+  fold cell(x, a0);
+  commitAU(phi, 0);
+  r := v + 1;
+}
+
+// A return before the end also proves the ordinary postconditions.
+proc incremented_early(x: Ref, implicit ghost a: Int) returns (r: Int)
+  atomic requires cell(x, a)
+  atomic ensures cell(x, a)
+  ensures r == a + 1
+{
+  ghost var phi := bindAU();
+  ghost var a0: Int := openAU(phi);
+  unfold cell(x, a0);
+  val v: Int := x.f;
+  fold cell(x, a0);
+  commitAU(phi, 0);
+  if (v == 0) {
+    return 1;
+  }
+  r := v + 1;
+}
+
+// Callers see the binder they hold.
+proc client(x: Ref)
+  requires cell(x, 3)
+  ensures cell(x, 3)
+{
+  val r: Int := incremented(x);
+  assert r == 4;
+}
