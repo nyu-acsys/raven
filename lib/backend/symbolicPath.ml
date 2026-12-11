@@ -10,6 +10,14 @@ open SymbolicLowering
 
 type fact_log = { entries : TermEquality.fact list; cuts : int }
 
+type fusion = {
+  incoming : expr;  (** The inhale's atom. *)
+  outgoing : expr;  (** The exhaled chunk. *)
+  outgoing_encoding : ScalarEncoding.t;
+}
+(** An exhale whose chunk stays in the heap until the inhale of [incoming] exchanges it.
+*)
+
 type path = {
   checker : CheckerContext.context;
   store : expr qual_ident_map;
@@ -21,6 +29,7 @@ type path = {
   fact_log : fact_log option;
   collecting_cut : bool;
   arms : Counterexample.path_arm list;  (** The arms taken, latest first. *)
+  fusion : fusion option;
 }
 
 type environment = {

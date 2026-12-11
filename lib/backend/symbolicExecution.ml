@@ -168,10 +168,12 @@ let rec run env continuation = function
           let* () = exhale_snapshot env stmt spec saved in
           run env continuation rest
       | Basic (Spec (kind, spec)) ->
+          (* A chunk the next inhale gives back stays in the heap. *)
+          let fused = match kind with Exhale -> fusion env spec rest | _ -> None in
           let* () =
             match kind with
             | Inhale -> transfer env stmt spec Inhale
-            | Exhale -> transfer env stmt spec Exhale
+            | Exhale -> transfer ?fused env stmt spec Exhale
             | Assert -> transfer env stmt spec Assert
             | Assume -> transfer env stmt spec Inspect
             | Cut ->
@@ -262,6 +264,7 @@ let check ~branch_timeout ~join_paths tbl name (callable : Callable.t) body proc
                fact_log = None;
                collecting_cut = false;
                arms = [];
+               fusion = None;
              }
          in
          (path.checker, ())

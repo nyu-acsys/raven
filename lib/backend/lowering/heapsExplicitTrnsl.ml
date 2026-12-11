@@ -1345,17 +1345,6 @@ module ScalarResource = struct
         in
         Stmt.mk_block_stmt ~loc statements
 
-  let rec stable = function
-    | App ((Read | Own | AUPred _ | AUPredCommit _ | ExprExt _), _, _) | Binder _ -> false
-    | App (Var name, args, _) ->
-        let ident = QualIdent.unqualify name in
-        (* FPU lowering can expose a heap lookup directly in a chunk. *)
-        (not
-           (String.is_suffix ident.ident_name ~suffix:"$Heap"
-           || String.is_suffix ident.ident_name ~suffix:"$Heap2"))
-        && List.for_all args ~f:stable
-    | App (_, args, _) -> List.for_all args ~f:stable
-
   let rec guarded conds = function
     | App (Impl, [ guard; body ], _) -> guarded (guard :: conds) body
     | App (Ite, [ guard; body; App (Bool true, [], _) ], _) ->
@@ -1427,32 +1416,10 @@ module ScalarResource = struct
           let update_stmts =
             if Expr.alpha_equal r.chunk s.chunk then validity None
             else
-              let rest = remainder ~loc r lookup in
-              let condition, chunk =
-                match (r.encoding, s.encoding) with
-                | Counted old, Counted incoming ->
-                    (* A changed value must agree with any unconsumed chunk. *)
-                    let value, amount = projections ~loc old lookup in
-                    let total =
-                      if Expr.alpha_equal old.amount incoming.amount then amount
-                      else
-                        arithmetic ~loc Plus
-                          (arithmetic ~loc Minus amount old.amount)
-                          incoming.amount
-                    in
-                    ( Expr.mk_and ~loc
-                        [
-                          amount_valid ~loc incoming incoming.amount;
-                          amount_valid ~loc incoming total;
-                          Expr.mk_or ~loc
-                            [
-                              Expr.mk_eq ~loc amount old.amount;
-                              Expr.mk_eq ~loc value incoming.value;
-                            ];
-                        ],
-                      construct ~loc incoming incoming.value total )
-                | Persistent _, Persistent _ -> (Expr.mk_eq ~loc r.chunk s.chunk, lookup)
-                | _ -> composition ~loc s rest
+              let condition, replacement =
+                exchange ~loc ~rest:(remainder ~loc r lookup)
+                  ~compose:(composition ~loc s) ~old_chunk:r.chunk ~new_chunk:s.chunk
+                  r.encoding s.encoding lookup
               in
               let assumptions =
                 [
@@ -1460,9 +1427,9 @@ module ScalarResource = struct
                     (Expr.mk_impl ~loc guard_in condition);
                 ]
               in
-              match (r.encoding, s.encoding) with
-              | Persistent _, Persistent _ -> assumptions @ validity None
-              | _ ->
+              match replacement with
+              | None -> assumptions @ validity None
+              | Some chunk ->
                   assumptions
                   @ validity (Some (guard_in, chunk))
                   @ [ assign_entry ~loc r guard_in chunk ]

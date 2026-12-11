@@ -211,3 +211,44 @@ let composition ~loc ~generic ~chunk encoding entry =
               ];
           ],
         construct ~loc c c.value total )
+
+(** Whether [expr] reads no heap, so that it evaluates alike wherever its variables do. *)
+let rec stable : expr -> bool = function
+  | App ((Read | Own | AUPred _ | AUPredCommit _ | ExprExt _ | ResourceView _), _, _)
+  | Binder _ ->
+      false
+  | App (Var name, args, _) ->
+      let ident = QualIdent.unqualify name in
+      (* FPU lowering can expose a heap lookup directly in a chunk. *)
+      (not
+         (String.is_suffix ident.ident_name ~suffix:"$Heap"
+         || String.is_suffix ident.ident_name ~suffix:"$Heap2"))
+      && List.for_all args ~f:stable
+  | App (_, args, _) -> List.for_all args ~f:stable
+
+(** An exhale of [old_chunk] fused with the inhale of a different [new_chunk] at the same
+    key, which holds the valid [held]: the condition to assume, and the chunk that
+    replaces [held] unless it stays. [rest] is [held] without [old_chunk], and [compose]
+    gives the condition and result of adding [new_chunk] to a chunk. *)
+let exchange ~loc ~rest ~compose ~old_chunk ~new_chunk old_encoding new_encoding held =
+  match (old_encoding, new_encoding) with
+  | Counted old, Counted incoming ->
+      (* A changed value must agree with any unconsumed chunk. *)
+      let value, amount = projections ~loc old held in
+      let total =
+        if Expr.alpha_equal old.amount incoming.amount then amount
+        else
+          arithmetic ~loc Plus (arithmetic ~loc Minus amount old.amount) incoming.amount
+      in
+      ( Expr.mk_and ~loc
+          [
+            amount_valid ~loc incoming incoming.amount;
+            amount_valid ~loc incoming total;
+            Expr.mk_or ~loc
+              [ Expr.mk_eq ~loc amount old.amount; Expr.mk_eq ~loc value incoming.value ];
+          ],
+        Some (construct ~loc incoming incoming.value total) )
+  | Persistent _, Persistent _ -> (Expr.mk_eq ~loc old_chunk new_chunk, None)
+  | _ ->
+      let condition, chunk = compose rest in
+      (condition, Some chunk)

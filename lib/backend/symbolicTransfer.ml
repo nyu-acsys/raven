@@ -361,7 +361,62 @@ let rec has_quantified_ownership expr =
   | App ((And | Impl | Ite), args, _) -> List.exists args ~f:has_quantified_ownership
   | _ -> false
 
-let transfer env stmt spec action =
+let rec conjuncts = function
+  | App (And, parts, _) -> List.concat_map parts ~f:conjuncts
+  | expr -> [ expr ]
+
+(** The atoms of an exhale of [spec] and of the inhale that follows it past pure
+    statements, if they are at one stable key, so that the exhale can leave the chunk to
+    the inhale. Being the only resources of their family in either spec, they alias
+    nothing else these take. *)
+let fusion env (spec : Stmt.spec) (rest : Stmt.t list) =
+  let open Util.Option.Syntax in
+  let resources form = List.filter (conjuncts form) ~f:is_permission in
+  let decode expr =
+    let* atom = resolve env (decode_atom expr) in
+    let chunk = ResourceDescriptor.chunk ~loc:(Expr.to_loc expr) atom in
+    Option.some_if
+      (ScalarEncoding.stable atom.key && ScalarEncoding.stable chunk)
+      (atom, expr)
+  in
+  let* outgoing, out_expr =
+    match resources spec.spec_form with [ expr ] -> decode expr | _ -> None
+  in
+  let same_family (atom : ResourceDescriptor.atom) =
+    Expr.equal_resource_family atom.resource.family outgoing.resource.family
+  in
+  let symbols = Expr.symbols outgoing.key in
+  let rec scan = function
+    | { stmt_desc = Block block; _ } :: after -> scan (block.block_body @ after)
+    | { stmt_desc = Basic (Spec (Inhale, post)); _ } :: _ -> (
+        (* Guarded or quantified resources could be at the same key. *)
+        let* atoms =
+          Option.all
+            (List.map (resources post.spec_form) ~f:(fun expr ->
+                 let+ atom = resolve env (decode_atom expr) in
+                 (atom, expr)))
+        in
+        match List.filter atoms ~f:(fun (atom, _) -> same_family atom) with
+        | [ (_, expr) ] ->
+            let* incoming, in_expr = decode expr in
+            Option.some_if (Expr.alpha_equal outgoing.key incoming.key) (out_expr, in_expr)
+        | _ -> None)
+    | { stmt_desc = Basic (Spec ((Exhale | Assert | Assume), pure)); _ } :: after
+      when not (is_permission pure.spec_form) ->
+        scan after
+    | { stmt_desc = Basic (Havoc { havoc_var; _ }); _ } :: after
+      when not (Set.mem symbols havoc_var) ->
+        scan after
+    | { stmt_desc = Basic (Assign { assign_lhs; _ }); _ } :: after
+      when not (List.exists assign_lhs ~f:(Set.mem symbols)) ->
+        scan after
+    | _ -> None
+  in
+  scan rest
+
+(** Transfers the resources of [spec]. An exhale only checks for the chunk of the first
+    atom of [fused], which it leaves for the inhale of the second. *)
+let transfer ?fused env stmt spec action =
   let open State.Syntax in
   let loc = Stmt.to_loc stmt in
   let* entry = get_state in
@@ -378,6 +433,43 @@ let transfer env stmt spec action =
           prove env stmt spec ?related ~heap_at_entry:entry.heap ?resource_check fact
     in
     assume fact
+  in
+  (* The inhale that completes [fusion]: the held chunk still contains the exhaled one. *)
+  let exchange ~guard ~key ~chunk ~held ~encoding (resource : ResourceDescriptor.t) fusion
+      =
+    let* () = map_state ~f:(fun path -> { path with fusion = None }) in
+    if Expr.alpha_equal fusion.outgoing chunk then State.return ()
+    else
+      let rest =
+        ScalarEncoding.remainder ~loc
+          ~generic:(fun () ->
+            apply_ra ~loc resource resource.frame [ held; fusion.outgoing ])
+          ~chunk:fusion.outgoing fusion.outgoing_encoding held
+      in
+      let compose base =
+        ScalarEncoding.composition ~loc
+          ~generic:(fun () -> apply_ra ~loc resource resource.comp [ base; chunk ])
+          ~chunk encoding base
+      in
+      let condition, replacement =
+        ScalarEncoding.exchange ~loc ~rest ~compose ~old_chunk:fusion.outgoing
+          ~new_chunk:chunk fusion.outgoing_encoding encoding held
+      in
+      match replacement with
+      | None -> enforce guard condition
+      | Some result ->
+          let* () =
+            enforce guard
+              (Expr.mk_and ~loc [ condition; valid_chunk ~loc resource result ])
+          in
+          let* () =
+            if resource.null_is_identity then
+              enforce
+                (Expr.mk_and ~loc [ guard; Expr.mk_eq ~loc key (Expr.mk_null ~loc ()) ])
+                (Expr.mk_eq ~loc result (identity resource))
+            else State.return ()
+          in
+          update_heap ~loc resource.family key (Expr.mk_ite ~loc guard result held)
   in
   let rec visit ~value guard expr =
     match expr with
@@ -407,52 +499,77 @@ let transfer env stmt spec action =
                    (ScalarEncoding.classify ~loc ~element_type:resource.element_type atom))
                   .encoding
             in
-            let rest () = apply_ra ~loc resource resource.frame [ held; chunk ] in
-            let valid, result =
-              match action with
-              | Inhale ->
-                  let combined () =
-                    apply_ra ~loc resource resource.comp [ held; chunk ]
-                  in
-                  let condition, result =
-                    ScalarEncoding.composition ~loc ~generic:combined ~chunk encoding held
-                  in
-                  ( Expr.mk_and ~loc [ condition; valid_chunk ~loc resource result ],
-                    result )
-              | Exhale | Assert | Inspect ->
-                  let generic () = valid_chunk ~loc resource (rest ()) in
-                  ( ScalarEncoding.consumption ~loc ~generic ~chunk encoding held,
-                    ScalarEncoding.remainder ~loc ~generic:rest ~chunk encoding held )
+            let pending =
+              match (action, path.fusion) with
+              | Inhale, Some fusion when Expr.alpha_equal expr fusion.incoming ->
+                  Some fusion
+              | _ -> None
             in
-            let related =
-              (Error.RelatedLoc, Expr.to_loc expr, "This resource may not be available")
-            in
-            let resource_check : Counterexample.resource_check option =
-              if path.checker.counterexamples then
-                Some
-                  {
-                    family = resource.family;
-                    key;
-                    held;
-                    held_is_identity = Expr.mk_eq ~loc held (identity resource);
-                    requested = chunk;
-                  }
-              else None
-            in
-            let* () = enforce ~related ?resource_check guard valid in
-            let* () =
-              if Poly.equal action Inhale && resource.null_is_identity then
-                enforce
-                  (Expr.mk_and ~loc [ guard; Expr.mk_eq ~loc key (Expr.mk_null ~loc ()) ])
-                  (Expr.mk_eq ~loc result (identity resource))
-              else State.return ()
-            in
-            match action with
-            (* A resource assumption constrains the current heap. *)
-            | Inspect -> State.return ()
-            | Inhale | Exhale | Assert ->
-                update_heap ~loc resource.family key (Expr.mk_ite ~loc guard result held))
-        )
+            match pending with
+            | Some fusion -> exchange ~guard ~key ~chunk ~held ~encoding resource fusion
+            | None -> (
+                let rest () = apply_ra ~loc resource resource.frame [ held; chunk ] in
+                let valid, result =
+                  match action with
+                  | Inhale ->
+                      let combined () =
+                        apply_ra ~loc resource resource.comp [ held; chunk ]
+                      in
+                      let condition, result =
+                        ScalarEncoding.composition ~loc ~generic:combined ~chunk encoding
+                          held
+                      in
+                      ( Expr.mk_and ~loc [ condition; valid_chunk ~loc resource result ],
+                        result )
+                  | Exhale | Assert | Inspect ->
+                      let generic () = valid_chunk ~loc resource (rest ()) in
+                      ( ScalarEncoding.consumption ~loc ~generic ~chunk encoding held,
+                        ScalarEncoding.remainder ~loc ~generic:rest ~chunk encoding held
+                      )
+                in
+                let related =
+                  ( Error.RelatedLoc,
+                    Expr.to_loc expr,
+                    "This resource may not be available" )
+                in
+                let resource_check : Counterexample.resource_check option =
+                  if path.checker.counterexamples then
+                    Some
+                      {
+                        family = resource.family;
+                        key;
+                        held;
+                        held_is_identity = Expr.mk_eq ~loc held (identity resource);
+                        requested = chunk;
+                      }
+                  else None
+                in
+                let* () = enforce ~related ?resource_check guard valid in
+                let* () =
+                  if Poly.equal action Inhale && resource.null_is_identity then
+                    enforce
+                      (Expr.mk_and ~loc
+                         [ guard; Expr.mk_eq ~loc key (Expr.mk_null ~loc ()) ])
+                      (Expr.mk_eq ~loc result (identity resource))
+                  else State.return ()
+                in
+                match action with
+                (* A resource assumption constrains the current heap. *)
+                | Inspect -> State.return ()
+                | Exhale
+                  when Option.exists fused ~f:(fun (outgoing, _) ->
+                           Expr.alpha_equal expr outgoing) ->
+                    map_state ~f:(fun path ->
+                        let incoming = snd (Option.value_exn fused) in
+                        {
+                          path with
+                          fusion =
+                            Some
+                              { incoming; outgoing = chunk; outgoing_encoding = encoding };
+                        })
+                | Inhale | Exhale | Assert ->
+                    update_heap ~loc resource.family key
+                      (Expr.mk_ite ~loc guard result held))))
   in
   let* () =
     if not (has_quantified_ownership spec.spec_form) then
