@@ -1048,9 +1048,15 @@ let rec rewrite_call_stmts (stmt : Stmt.t) : Stmt.t Rewriter.t =
           Rewriter.return new_stmt)
   | Basic (Spec (((Inhale | Exhale) as kind), spec)) ->
       (* As a call's contract: elaboration gives a call made inside an open atomic update
-         as an exhale and inhales. *)
+         as a bind of its omitted implicit arguments, an exhale and inhales. *)
       let+ spec_form = expand_inline_predicates spec.spec_form in
       { stmt with stmt_desc = Basic (Spec (kind, { spec with spec_form })) }
+  | Basic (Bind bind) ->
+      let+ spec_form = expand_inline_predicates bind.bind_rhs.spec_form in
+      {
+        stmt with
+        stmt_desc = Basic (Bind { bind with bind_rhs = { bind.bind_rhs with spec_form } });
+      }
   | _ -> Rewriter.Stmt.descend stmt ~f:rewrite_call_stmts
 
 let rewrite_callable_pre_post_conds (c : Callable.t) : Callable.t Rewriter.t =
