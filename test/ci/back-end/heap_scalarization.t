@@ -18,10 +18,13 @@ join and after the heap is reconstructed by a cut.
   >   if grep -Fq '(store ' log.smt2; then echo "Unexpected store in $member"; fi
   > done
 
-A write that may target either tracked key preserves the array update.
+A write that may target either tracked key is read back through an alias test on
+the written key, so no heap update remains.
 
   $ dune exec -- raven --shh --verbosity=debug --only=unresolved_update heap_scalarization.rav > /dev/null 2>&1
-  $ grep -Fq '(store ' log.smt2
+  $ grep -Fq '(= x^1 p^1)' log.smt2
+  $ grep -F '(store ' log.smt2
+  [1]
 
 Equal integer arguments make the corresponding reference keys congruent.
 

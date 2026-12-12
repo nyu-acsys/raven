@@ -62,6 +62,7 @@
   (alias ci/back-end/functor_member_mask_defaults)
   (alias ci/back-end/generic_atomic_token_prophecies)
   (alias ci/back-end/generic_instance_placement)
+  (alias ci/back-end/heap_scalarization)
   (alias ci/back-end/implicit_instantiation_aliased_rep)
   (alias ci/back-end/implicit_opens)
   (alias ci/back-end/implicit_returns_fail)
