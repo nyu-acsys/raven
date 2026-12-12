@@ -1,0 +1,30 @@
+// A predicate folded after openAU, before a logically atomic call that takes it: if the
+// call aborts, unfolding it again restores the atomic precondition.
+
+field c: Int
+
+pred cell(x: Ref; v: Int) {
+  own(x.c, v, 1.0)
+}
+
+pred pair(x: Ref, y: Ref; v: Int, w: Int) {
+  cell(x, v) && cell(y, w)
+}
+
+free proc swap_pair(x: Ref, y: Ref, implicit ghost v: Int, implicit ghost w: Int)
+  atomic requires pair(x, y, v, w)
+  atomic ensures pair(x, y, w, v)
+
+proc swap(x: Ref, y: Ref, implicit ghost v: Int, implicit ghost w: Int)
+  atomic requires cell(x, v) && cell(y, w)
+  atomic ensures cell(x, w) && cell(y, v)
+{
+  ghost var phi := bindAU();
+  ghost var v0: Int;
+  ghost var w0: Int;
+  v0, w0 := openAU(phi);
+  fold pair(x, y, v0, w0);
+  swap_pair(x, y);
+  unfold pair(x, y, w0, v0);
+  commitAU(phi, ());
+}

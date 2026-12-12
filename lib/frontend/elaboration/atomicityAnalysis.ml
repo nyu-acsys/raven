@@ -47,9 +47,11 @@ type invs = {
   inv_updated_flag : Expr.t;
 }
 
-(* A predicate instance unfolded while an atomic update or invariant is open, with the
-   witnesses that refold it: the variables the [unfold] bound its existentials to. *)
-type unfolded_pred = {
+(* A predicate instance folded or unfolded while an atomic update or invariant is open,
+   with, for an [unfold], the witnesses that refold it: the variables the [unfold] bound
+   its existentials to. *)
+type pred_step = {
+  pred_kind : Stmt.use_kind;
   pred_name : QualIdent.t;
   pred_args : Expr.t list;
   pred_witnesses : (Ident.t * Expr.t) list;
@@ -79,10 +81,10 @@ type claim = {
 type atomicity_check = {
   au_opened : au_token list;
   invs_opened : invs list;
-  (* Predicate instances unfolded since an update or instance was opened, most recent
-     first, without those folded or whose arguments were reassigned since. If a call
-     aborts, they are refolded (see [abort_check]). *)
-  preds_unfolded : unfolded_pred list;
+  (* Predicate instances folded or unfolded since an update or instance was opened, most
+     recent first, without those an opposite step undid or whose arguments were
+     reassigned since. If a call aborts, each step is undone (see [abort_check]). *)
+  pred_steps : pred_step list;
   atomic_step_taken : bool;
   (* More than one after branches that each opened. *)
   openings : opening list;
@@ -437,6 +439,14 @@ let rec always_returns (stmt : Stmt.t) =
 let list_remove_first (lst : 'a list) ~(f : 'a -> bool) : 'a list =
   let rec go = function [] -> [] | x :: xs -> if f x then xs else x :: go xs in
   go lst
+
+(* [lst] without its first element satisfying [f], if there is one. *)
+let list_find_remove_first (lst : 'a list) ~(f : 'a -> bool) : 'a list option =
+  let rec go before = function
+    | [] -> None
+    | x :: xs -> if f x then Some (List.rev_append before xs) else go (x :: before) xs
+  in
+  go [] lst
 
 let same_au_contract (au1 : au_token) (au2 : au_token) : bool =
   QualIdent.equal au1.callable au2.callable
@@ -951,11 +961,11 @@ let join_claims ~(before : atomicity_check) (then_claims : claim list)
               (Error.RelatedLoc, c1.claim_loc, "The other atomic call");
             ])
 
-(* The common oldest part of two paths' unfolded instances. *)
-let common_preds_unfolded (l1 : unfolded_pred list) (l2 : unfolded_pred list) :
-    unfolded_pred list =
+(* The common oldest part of two paths' predicate steps. *)
+let common_pred_steps (l1 : pred_step list) (l2 : pred_step list) : pred_step list =
   let same p1 p2 =
-    QualIdent.equal p1.pred_name p2.pred_name
+    Poly.equal p1.pred_kind p2.pred_kind
+    && QualIdent.equal p1.pred_name p2.pred_name
     && List.equal Expr.alpha_equal p1.pred_args p2.pred_args
   in
   let rec common acc = function
@@ -979,8 +989,8 @@ let au_renaming (callable_decl : Callable.call_decl) (au : au_token) :
    split there: the ordinary precondition is given up to the callee, and a snapshot of
    the rest is taken, which each abort must restore. Both happen at the opening's
    marker, which this call claims (see [opening]); here, the atomic precondition is given
-   up once, and the checking branch inhales it, refolds the predicates unfolded since the
-   opening, closes the open invariants, aborts the open atomic update and gives up the
+   up once, and the checking branch inhales it, undoes the predicate folds and unfolds
+   since the opening, closes the open invariants, aborts the open atomic update and gives up the
    snapshot. The call itself gives up neither precondition again.
 
    If the ordinary precondition is pure, nothing is given up at the opening, and only if
@@ -1136,45 +1146,78 @@ let abort_check ~loc (call_decl : Callable.call_decl) (call_desc : Stmt.call_des
     let inhale_atomic_stmts =
       List.map atomic_precond ~f:(fun spec -> Stmt.mk_inhale_expr ~loc (instantiate spec))
     in
-    (* Each refolded instance is asserted, which lets a later refold find witnesses in
-       it. *)
+    (* Each step is undone, most recent first; each refolded instance is asserted, which
+       lets a later refold find witnesses in it. *)
+    let undo_unfold pred =
+      let fold =
+        Stmt.
+          {
+            stmt_desc =
+              Basic
+                (Use
+                   {
+                     use_kind = Fold;
+                     use_name = pred.pred_name;
+                     use_args = pred.pred_args;
+                     use_witnesses_or_binds = pred.pred_witnesses;
+                     use_declarations = [];
+                     use_initializations = [];
+                     use_spec_error =
+                       [
+                         Stmt.mk_const_spec_error
+                           ( Error.Verification Error.Abortable_call,
+                             loc,
+                             "A predicate unfolded around this atomic call may not be \
+                              refoldable if the call aborts" );
+                         Stmt.mk_const_spec_error
+                           ( Error.RelatedLoc,
+                             pred.pred_loc,
+                             "This predicate may not be refoldable if the call aborts" );
+                       ];
+                   });
+            stmt_loc = loc;
+          }
+      in
+      [
+        fold;
+        Stmt.mk_assert_expr ~loc
+          (Expr.mk_app ~loc ~typ:Type.perm (Expr.Var pred.pred_name) pred.pred_args);
+      ]
+    in
+    let undo_fold pred =
+      Stmt.
+        {
+          stmt_desc =
+            Basic
+              (Use
+                 {
+                   use_kind = Unfold;
+                   use_name = pred.pred_name;
+                   use_args = pred.pred_args;
+                   use_witnesses_or_binds = [];
+                   use_declarations = [];
+                   use_initializations = [];
+                   use_spec_error =
+                     [
+                       Stmt.mk_const_spec_error
+                         ( Error.Verification Error.Abortable_call,
+                           loc,
+                           "A predicate folded around this atomic call may not be \
+                            unfoldable if the call aborts" );
+                       Stmt.mk_const_spec_error
+                         ( Error.RelatedLoc,
+                           pred.pred_loc,
+                           "This predicate may not be unfoldable if the call aborts" );
+                     ];
+                 });
+          stmt_loc = loc;
+        }
+    in
     let refold_stmts =
-      List.concat_map state.preds_unfolded ~f:(fun pred ->
-          let fold =
-            Stmt.
-              {
-                stmt_desc =
-                  Basic
-                    (Use
-                       {
-                         use_kind = Fold;
-                         use_name = pred.pred_name;
-                         use_args = pred.pred_args;
-                         use_witnesses_or_binds = pred.pred_witnesses;
-                         use_declarations = [];
-                         use_initializations = [];
-                         use_spec_error =
-                           [
-                             Stmt.mk_const_spec_error
-                               ( Error.Verification Error.Abortable_call,
-                                 loc,
-                                 "A predicate unfolded around this atomic call may not \
-                                  be refoldable if the call aborts" );
-                             Stmt.mk_const_spec_error
-                               ( Error.RelatedLoc,
-                                 pred.pred_loc,
-                                 "This predicate may not be refoldable if the call aborts"
-                               );
-                           ];
-                       });
-                stmt_loc = loc;
-              }
-          in
-          [
-            fold;
-            Stmt.mk_assert_expr ~loc
-              (Expr.mk_app ~loc ~typ:Type.perm (Expr.Var pred.pred_name) pred.pred_args);
-          ])
+      List.concat_map state.pred_steps ~f:(fun pred ->
+          match pred.pred_kind with
+          | Unfold -> undo_unfold pred
+          | Fold -> [ undo_fold pred ])
     in
     let* fold_stmts =
       Rewriter.List.map checked ~f:(fun inv ->
@@ -1608,7 +1651,7 @@ let close_inv ~(inv_name : QualIdent.t) ~(inv_args : Expr.t list)
           atomicity_state with
           invs_opened;
           atomic_step_taken = false;
-          preds_unfolded = [];
+          pred_steps = [];
           openings = [];
         }
       else { atomicity_state with invs_opened }
@@ -1630,7 +1673,7 @@ let close_au atomicity_state : atomicity_check =
       atomicity_state with
       au_opened = [];
       atomic_step_taken = false;
-      preds_unfolded = [];
+      pred_steps = [];
       openings = [];
     }
   else { atomicity_state with au_opened = [] }
@@ -1754,8 +1797,8 @@ let rewrite_au_cmnds (stmt : Stmt.t) : (Stmt.t, atomicity_check) Rewriter.t_ext 
               Option.some_if
                 ((not (List.is_empty grants)) && current)
                 { grant with grants });
-        preds_unfolded =
-          List.filter state.preds_unfolded ~f:(fun pred -> not (mentions_assigned pred));
+        pred_steps =
+          List.filter state.pred_steps ~f:(fun pred -> not (mentions_assigned pred));
       }
     in
     let drop_stale ~(qis : QualIdent.t list) (state : atomicity_check) : atomicity_check =
@@ -2155,50 +2198,57 @@ let rewrite_au_cmnds (stmt : Stmt.t) : (Stmt.t, atomicity_check) Rewriter.t_ext 
         | CallDef _ -> (
             let* decl = Rewriter.Symbol.reify_callable_decl symbol in
             match decl.call_decl_kind with
-            | Pred -> (
+            | Pred ->
                 let tracking =
                   not
                     (List.is_empty atomicity_state.au_opened
                     && List.is_empty atomicity_state.invs_opened)
                 in
-                match use_desc.use_kind with
-                | Unfold when tracking ->
-                    let* pred_witnesses =
-                      Rewriter.List.map use_desc.use_witnesses_or_binds
-                        ~f:(fun (local, exist) ->
-                          let+ local_decl =
-                            let* symbol = Rewriter.find (QualIdent.from_ident local) in
-                            Rewriter.Symbol.reify_var_decl symbol
-                          in
-                          (Expr.to_ident exist, Expr.from_var_decl local_decl))
-                    in
-                    let unfolded =
-                      {
-                        pred_name = use_desc.use_name;
-                        pred_args = use_desc.use_args;
-                        pred_witnesses;
-                        pred_loc = loc;
-                      }
-                    in
-                    let* _ =
-                      Rewriter.set_user_state
+                (* A step undoes the latest opposite step on the same instance; otherwise,
+                   while something is open, it is recorded. *)
+                let opposite =
+                  list_find_remove_first atomicity_state.pred_steps ~f:(fun pred ->
+                      (not (Poly.equal pred.pred_kind use_desc.use_kind))
+                      && QualIdent.equal pred.pred_name use_desc.use_name
+                      && List.equal Expr.alpha_equal pred.pred_args use_desc.use_args)
+                in
+                let* pred_steps =
+                  match opposite with
+                  | Some pred_steps -> Rewriter.return (Some pred_steps)
+                  | None when not tracking -> Rewriter.return None
+                  | None ->
+                      let+ pred_witnesses =
+                        match use_desc.use_kind with
+                        | Fold -> Rewriter.return []
+                        | Unfold ->
+                            Rewriter.List.map use_desc.use_witnesses_or_binds
+                              ~f:(fun (local, exist) ->
+                                let+ local_decl =
+                                  let* symbol =
+                                    Rewriter.find (QualIdent.from_ident local)
+                                  in
+                                  Rewriter.Symbol.reify_var_decl symbol
+                                in
+                                (Expr.to_ident exist, Expr.from_var_decl local_decl))
+                      in
+                      let step =
                         {
-                          atomicity_state with
-                          preds_unfolded = unfolded :: atomicity_state.preds_unfolded;
+                          pred_kind = use_desc.use_kind;
+                          pred_name = use_desc.use_name;
+                          pred_args = use_desc.use_args;
+                          pred_witnesses;
+                          pred_loc = loc;
                         }
-                    in
-                    Rewriter.return stmt
-                | Fold ->
-                    let preds_unfolded =
-                      list_remove_first atomicity_state.preds_unfolded ~f:(fun pred ->
-                          QualIdent.equal pred.pred_name use_desc.use_name
-                          && List.equal Expr.alpha_equal pred.pred_args use_desc.use_args)
-                    in
-                    let* _ =
-                      Rewriter.set_user_state { atomicity_state with preds_unfolded }
-                    in
-                    Rewriter.return stmt
-                | Unfold -> Rewriter.return stmt)
+                      in
+                      Some (step :: atomicity_state.pred_steps)
+                in
+                let* _ =
+                  match pred_steps with
+                  | None -> Rewriter.return ()
+                  | Some pred_steps ->
+                      Rewriter.set_user_state { atomicity_state with pred_steps }
+                in
+                Rewriter.return stmt
             | Invariant -> (
                 let all_params = decl.call_decl_formals @ decl.call_decl_returns in
                 match use_desc.use_kind with
@@ -2840,9 +2890,9 @@ let rewrite_au_cmnds (stmt : Stmt.t) : (Stmt.t, atomicity_check) Rewriter.t_ext 
               au_opened =
                 join_au_updates ~from:then_atomicity_state.au_opened
                   else_atomicity_state.au_opened;
-              preds_unfolded =
-                common_preds_unfolded then_atomicity_state.preds_unfolded
-                  else_atomicity_state.preds_unfolded;
+              pred_steps =
+                common_pred_steps then_atomicity_state.pred_steps
+                  else_atomicity_state.pred_steps;
               openings =
                 join_openings then_atomicity_state.openings else_atomicity_state.openings;
               claims =
@@ -2973,7 +3023,7 @@ let analyze ~namespace_draft (c : Callable.t) : (namespace_analysis, 'a) Rewrite
       {
         au_opened = [];
         invs_opened = [];
-        preds_unfolded = [];
+        pred_steps = [];
         atomic_step_taken = false;
         openings = [];
         claims = [];
