@@ -128,7 +128,11 @@ let rec select state ~loc heap index index_key =
           | _ -> Expr.mk_ite ~loc guard slot (select state ~loc heap index index_key))
       | Some { heap; key = written; _ } when distinct state written index_key ->
           select state ~loc heap index index_key
-      | _ -> Expr.mk_maplookup ~loc heap index)
+      | Some { heap = earlier; key = written; guard; slot } ->
+          let rest = select state ~loc earlier index index_key in
+          let hit = Expr.mk_and ~loc [ guard; Expr.mk_eq ~loc index written ] in
+          Expr.mk_ite ~loc hit slot rest
+      | None -> Expr.mk_maplookup ~loc heap index)
 
 let rec rewrite_expr state expr =
   if Map.is_empty state.stores && Map.is_empty state.supports then expr

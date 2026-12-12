@@ -1,0 +1,46 @@
+field f: Int
+
+// The exhale shows that k is a, which the inhale then holds again.
+proc exhaled(a: Ref, k: Ref)
+  requires own(a.f, 1, 1.0)
+  requires k == a || k == null
+  requires k != null
+{
+  exhale own(k.f, 1, 1.0);
+  inhale own(k.f, 1, 1.0);
+  assert false;
+}
+
+// Only one arm keeps a's chunk.
+proc joined(a: Ref, b: Ref, c: Bool)
+  requires own(a.f, 1, 1.0)
+{
+  if (c) {
+  } else {
+    exhale own(a.f, 1, 1.0);
+  }
+  inhale own(b.f, 1, 1.0);
+  assert a != b;
+}
+
+// After the assignment, p names another reference.
+proc reassigned(a: Ref, k: Ref)
+  requires own(a.f, 1, 1.0)
+{
+  var p: Ref := a;
+  exhale own(p.f, 1, 1.0);
+  inhale own(p.f, 1, 1.0);
+  p := k;
+  inhale own(k.f, 2, 1.0);
+  assert false;
+}
+
+// Exclusive chunks at a, b and c, inhaled apart.
+proc separated(a: Ref, b: Ref, c: Ref)
+  requires own(a.f, 1, 1.0)
+{
+  inhale own(b.f, 2, 0.5);
+  inhale own(c.f, 3, 1.0);
+  inhale own(b.f, 2, 0.5);
+  assert a != c && b != c && a != b;
+}

@@ -339,6 +339,10 @@ let lower ~counterexamples (program : ResourceProgram.t) : Module.t Rewriter.t =
     Rewriter.Module.rewrite_expressions ~f:HeapsExplicitTrnsl.lower_resource_views m
   in
 
+  let* m =
+    Rewriter.Module.rewrite_callables
+      ~f:HeapsExplicitTrnsl.separate_exclusive_keys_in_callable m
+  in
   Logs.debug (fun m1 ->
       m1 "Lowering.lower: Starting rewrite_make_heaps_explicit on module %a" Ident.pr
         m.mod_decl.mod_decl_name);

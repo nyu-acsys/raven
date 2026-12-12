@@ -3378,21 +3378,155 @@ let rec inherit_spec_name name stmt =
         { stmt with stmt_desc = Basic (Spec (kind, { spec with spec_name = Some name })) }
   | _ -> Rewriter.Stmt.descend stmt ~f:(inherit_spec_name name)
 
-(** The resource that [stmt] inhales, if it is an exclusive chunk at a reference. *)
-let exclusive_inhale (stmt : Stmt.t) =
+(** The keys of each heap that hold exclusive chunks, and the pairs of keys assumed
+    distinct, along a procedure body before heaps are made explicit. *)
+module ExclusiveKeys = struct
+  type t = { held : (expr * expr list) list; distinct : (expr * expr) list }
+
+  let empty = { held = []; distinct = [] }
+  let mem keys key = List.exists keys ~f:(Expr.alpha_equal key)
+
+  let keys t heap =
+    List.Assoc.find t.held heap ~equal:Expr.alpha_equal |> Option.value ~default:[]
+
+  let set_keys t heap keys =
+    { t with held = List.Assoc.add t.held heap keys ~equal:Expr.alpha_equal }
+
+  let known_distinct t a b =
+    List.exists t.distinct ~f:(fun (x, y) ->
+        (Expr.alpha_equal a x && Expr.alpha_equal b y)
+        || (Expr.alpha_equal a y && Expr.alpha_equal b x))
+
+  (** An exclusive chunk inhaled at [key]: the held keys it is not yet known distinct
+      from, and the state after. *)
+  let inhale t heap key =
+    let held = keys t heap in
+    let unknown =
+      List.filter held ~f:(fun at ->
+          (not (Expr.alpha_equal at key)) && not (known_distinct t at key))
+    in
+    let t =
+      { t with distinct = List.map unknown ~f:(fun at -> (at, key)) @ t.distinct }
+    in
+    (unknown, if mem held key then t else set_keys t heap (key :: held))
+
+  (* An exhale at [key] can take the chunk at any key not known distinct from it. *)
+  let exhale t heap key =
+    set_keys t heap (List.filter (keys t heap) ~f:(fun at -> known_distinct t at key))
+
+  let release_all t = { t with held = [] }
+
+  let forget t vars =
+    let unaffected expr = Set.is_empty (Set.inter (Expr.symbols expr) vars) in
+    {
+      held =
+        List.map t.held ~f:(fun (heap, keys) -> (heap, List.filter keys ~f:unaffected));
+      distinct = List.filter t.distinct ~f:(fun (a, b) -> unaffected a && unaffected b);
+    }
+
+  let join left right =
+    {
+      held =
+        List.map left.held ~f:(fun (heap, held) ->
+            (heap, List.filter held ~f:(mem (keys right heap))));
+      distinct = List.filter left.distinct ~f:(fun (a, b) -> known_distinct right a b);
+    }
+end
+
+(** Before an inhale of exclusive chunks, assumes their keys distinct from the keys that
+    hold exclusive chunks of the same heap. Sound only because each inhale assumes the
+    validity of the chunk it combines, which two exclusive chunks at one key violate. *)
+let rec separate_exclusive_keys state (stmt : Stmt.t) =
   let open Rewriter.Syntax in
+  let loc = stmt.stmt_loc in
   let simple_reference = function
     | Expr.App (Null, [], _) -> true
     | App (Var name, [], attr) ->
         QualIdent.is_local name && Type.equal attr.expr_type Type.ref
     | _ -> false
   in
+  let rec conjuncts = function
+    | Expr.App (And, es, _) -> List.concat_map es ~f:conjuncts
+    | e -> [ e ]
+  in
+  let resources form =
+    List.filter (conjuncts form) ~f:(fun expr ->
+        Type.equal (Type.set_ghost false (Expr.to_type expr)) Type.perm)
+  in
+  let decode atom =
+    let+ decoded = ScalarResource.decode atom in
+    Option.map decoded ~f:(fun (resource : ScalarResource.t) ->
+        (resource, simple_reference resource.key))
+  in
   match stmt.stmt_desc with
-  | Basic (Spec (Inhale, { spec_form = App (Own, [ key; _; _ ], _) as atom; _ }))
-    when simple_reference key ->
-      let+ decoded = ScalarResource.decode atom in
-      Option.filter decoded ~f:(fun resource -> resource.exclusive)
-  | _ -> Rewriter.return None
+  | Block block ->
+      let* _ = Rewriter.enter_block block in
+      let* body, state =
+        Rewriter.List.fold_left block.block_body ~init:([], state)
+          ~f:(fun (body, state) child ->
+            let+ child, state = separate_exclusive_keys state child in
+            (child :: body, state))
+      in
+      let+ () = Rewriter.exit_block in
+      ({ stmt with stmt_desc = Block { block with block_body = List.rev body } }, state)
+  | Cond cond ->
+      let* cond_then, then_state = separate_exclusive_keys state cond.cond_then in
+      let+ cond_else, else_state = separate_exclusive_keys state cond.cond_else in
+      ( { stmt with stmt_desc = Cond { cond with cond_then; cond_else } },
+        ExclusiveKeys.join then_state else_state )
+  | Basic (Spec (Inhale, spec)) ->
+      let+ assumptions, state =
+        Rewriter.List.fold_left (resources spec.spec_form) ~init:([], state)
+          ~f:(fun (assumptions, state) atom ->
+            let+ decoded = decode atom in
+            match decoded with
+            | Some (resource, true) when resource.exclusive ->
+                let unknown, state =
+                  ExclusiveKeys.inhale state resource.heap resource.key
+                in
+                let distinct at =
+                  Stmt.mk_assume_expr ~loc
+                    (Expr.mk_not ~loc (Expr.mk_eq ~loc at resource.key))
+                in
+                (List.rev_map unknown ~f:distinct @ assumptions, state)
+            | _ -> (assumptions, state))
+      in
+      if List.is_empty assumptions then (stmt, state)
+      else (Stmt.mk_block_stmt ~loc (List.rev (stmt :: assumptions)), state)
+  | Basic (Spec (Exhale, spec)) ->
+      let+ state =
+        Rewriter.List.fold_left (resources spec.spec_form) ~init:state
+          ~f:(fun state resource ->
+            let+ decoded = decode resource in
+            match decoded with
+            | Some (resource, true) ->
+                ExclusiveKeys.exhale state resource.heap resource.key
+            | Some (resource, false) -> ExclusiveKeys.set_keys state resource.heap []
+            | None -> ExclusiveKeys.release_all state)
+      in
+      (stmt, state)
+  | Basic (Spec ((Assume | Assert), _)) | Basic (FieldWrite _) ->
+      Rewriter.return (stmt, state)
+  | Basic (Assign { assign_lhs; _ }) ->
+      let vars = Set.of_list (module QualIdent) assign_lhs in
+      Rewriter.return (stmt, ExclusiveKeys.forget state vars)
+  | Basic (Havoc { havoc_var; _ }) ->
+      let vars = Set.singleton (module QualIdent) havoc_var in
+      Rewriter.return (stmt, ExclusiveKeys.forget state vars)
+  | Basic (VarDef { var_decl; _ }) ->
+      let vars =
+        Set.singleton (module QualIdent) (QualIdent.from_ident var_decl.var_name)
+      in
+      Rewriter.return (stmt, ExclusiveKeys.forget state vars)
+  | Basic _ | Loop _ | StmtExt _ -> Rewriter.return (stmt, ExclusiveKeys.empty)
+
+let separate_exclusive_keys_in_callable (callable : Callable.t) =
+  let open Rewriter.Syntax in
+  match callable.call_def with
+  | FuncDef _ | ProcDef { proc_body = None } -> Rewriter.return callable
+  | ProcDef { proc_body = Some body } ->
+      let+ body, _ = separate_exclusive_keys ExclusiveKeys.empty body in
+      { callable with call_def = ProcDef { proc_body = Some body } }
 
 let rec rewrite_make_heaps_explicit (s : Stmt.t) : Stmt.t Rewriter.t =
   let open Rewriter.Syntax in
@@ -3400,7 +3534,7 @@ let rec rewrite_make_heaps_explicit (s : Stmt.t) : Stmt.t Rewriter.t =
   | Stmt.Block block ->
       let* _ = Rewriter.enter_block block in
       let* block_body =
-        translate_resource_sequence None []
+        translate_resource_sequence []
           (List.concat_map
              (flatten_resource_blocks block.block_body)
              ~f:split_conjunctive_spec)
@@ -3540,27 +3674,11 @@ let rec rewrite_make_heaps_explicit (s : Stmt.t) : Stmt.t Rewriter.t =
 
       Rewriter.return s
 
-and translate_resource_sequence previous acc stmts =
+and translate_resource_sequence acc stmts =
   let open Rewriter.Syntax in
   let translate_first first rest =
-    let* current = exclusive_inhale first in
     let* first = rewrite_make_heaps_explicit first in
-    let acc =
-      match (previous, current) with
-      | Some left, Some right
-        when Expr.alpha_equal left.ScalarResource.heap right.heap
-             && not (Expr.alpha_equal left.key right.key) ->
-          (* Sound only because each inhale assumes the validity of the chunk it combines,
-             which two exclusive chunks at one key violate. *)
-          let loc = first.stmt_loc in
-          let disjoint =
-            Stmt.mk_assume_expr ~loc
-              (Expr.mk_not ~loc (Expr.mk_eq ~loc left.key right.key))
-          in
-          disjoint :: first :: acc
-      | _ -> first :: acc
-    in
-    translate_resource_sequence current acc rest
+    translate_resource_sequence (first :: acc) rest
   in
   match stmts with
   | ({ stmt_desc = Basic (Spec (((Exhale | Inhale) as kind), pre)); _ } as first) :: rest
@@ -3587,7 +3705,7 @@ and translate_resource_sequence previous acc stmts =
           | Some (stmt, tail) ->
               let* first = rewrite_make_heaps_explicit first in
               let* stmt = rewrite_make_heaps_explicit stmt in
-              translate_resource_sequence None (stmt :: first :: acc) tail
+              translate_resource_sequence (stmt :: first :: acc) tail
           | None -> (
               let* fused =
                 ScalarResource.fuse
@@ -3597,7 +3715,7 @@ and translate_resource_sequence previous acc stmts =
               match fused with
               | Some fuse ->
                   let* stmt = rewrite_make_heaps_explicit (fuse between) in
-                  translate_resource_sequence None (stmt :: acc) tail
+                  translate_resource_sequence (stmt :: acc) tail
               | None -> translate_first first rest))
       | _ -> translate_first first rest)
   | stmt :: rest -> translate_first stmt rest

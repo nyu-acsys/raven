@@ -102,6 +102,7 @@
   (alias ci/back-end/fail/checked_view_postcondition)
   (alias ci/back-end/fail/commit_au_not_open)
   (alias ci/back-end/fail/counterexample)
+  (alias ci/back-end/fail/exclusive_keys)
   (alias ci/back-end/fail/guarded_witnesses)
   (alias ci/back-end/fail/heap_fusion_failures)
   (alias ci/back-end/fail/invariant_hidden_footprint)
