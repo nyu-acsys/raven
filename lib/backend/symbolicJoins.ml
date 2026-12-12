@@ -56,7 +56,8 @@ let merge_paths ~loc ~guard ~key_equality before yes no =
              || TermEquality.equal key_equality point.key other.key ->
           let value = join_value point.value other.value in
           let origin = Option.map2 point.origin other.origin ~f:join_value in
-          Some { left with update = Point { point with value; origin } }
+          let exclusive = point.exclusive && other.exclusive in
+          Some { left with update = Point { point with value; origin; exclusive } }
       | _ -> None
   in
   let pointwise =

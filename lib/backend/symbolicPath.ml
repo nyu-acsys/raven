@@ -175,7 +175,7 @@ let bind_term ?(keep = false) ~loc term =
   in
   name
 
-let update_heap ~loc family key chunk =
+let update_heap ?(exclusive = false) ~loc family key chunk =
   let open State.Syntax in
   let* value = bind_term ~loc chunk in
   map_state ~f:(fun path ->
@@ -188,7 +188,10 @@ let update_heap ~loc family key chunk =
             | Iterated _ | Framed _ | Version _ -> true)
       in
       let origin = Option.some_if path.checker.counterexamples chunk in
-      { path with heap = { family; update = Point { key; value; origin } } :: heap })
+      {
+        path with
+        heap = { family; update = Point { key; value; origin; exclusive } } :: heap;
+      })
 
 let materialize_view ~equality ~loc heap (resource : ResourceDescriptor.t) =
   let open State.Syntax in

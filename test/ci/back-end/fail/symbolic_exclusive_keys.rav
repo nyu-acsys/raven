@@ -1,0 +1,30 @@
+field f: Int
+
+// The exhale shows that k is a, and the fused inhale gives the chunk back.
+proc fused_exchange(a: Ref, k: Ref)
+  requires own(a.f, 1, 1.0)
+  requires k == a || k == null
+  requires k != null
+{
+  exhale own(k.f, 1, 1.0);
+  inhale own(k.f, 1, 1.0);
+  assert false;
+}
+
+// Two exclusive chunks are at distinct keys.
+proc separated(a: Ref, b: Ref)
+  requires own(a.f, 1, 1.0)
+{
+  inhale own(b.f, 2, 1.0);
+  assert a != b;
+  var x := a.f;
+  assert x == 1;
+}
+
+// Half chunks may share a key.
+proc halves(a: Ref, b: Ref)
+  requires own(a.f, 1, 0.5)
+{
+  inhale own(b.f, 1, 0.5);
+  assert a != b;
+}

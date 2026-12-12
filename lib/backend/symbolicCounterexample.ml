@@ -104,7 +104,7 @@ let symbolic_heap_lines ~show ~title heap =
     let show_entry { family; update } =
       let name = Counterexample.resource_name family in
       match update with
-      | Point { key; value; origin = rhs } ->
+      | Point { key; value; origin = rhs; _ } ->
           [ prefix ^ name ^ "[" ^ show key ^ "] := " ^ show value ^ origin rhs ]
       | Iterated { operation; delta; definition } ->
           let key = "$key" in

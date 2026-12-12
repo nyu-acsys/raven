@@ -47,7 +47,9 @@ let prepare_field_write ~loc field_write =
 (* Point writes replace an aggregate. An iterated transfer contributes a chunk at
    each key. A snapshot exhale frames by the saved aggregate at each key. *)
 type update =
-  | Point of { key : expr; value : expr; origin : expr option }
+  | Point of { key : expr; value : expr; origin : expr option; exclusive : bool }
+      (** [exclusive]: [value] is an exclusive chunk, so no other exclusive chunk of the
+          family can be added at [key]. *)
   | Iterated of {
       operation : qual_ident;
       delta : qual_ident;
@@ -107,6 +109,22 @@ let rec updates heap =
 
 let family_entries family =
   List.filter ~f:(fun entry -> Expr.equal_resource_family family entry.family)
+
+(** The keys of [family] whose chunk in [heap] is known to be exclusive: the latest point
+    entry at the key is, and every later entry at a key not known distinct is too. *)
+let exclusive_keys ~equality family heap =
+  let rec collect keys shadowing = function
+    | { update = Point { key; exclusive; _ }; _ } :: rest ->
+        let shadowed =
+          List.exists shadowing ~f:(fun (at, at_exclusive) ->
+              Expr.alpha_equal key at
+              || ((not at_exclusive) && not (TermEquality.distinct equality key at)))
+        in
+        let keys = if exclusive && not shadowed then key :: keys else keys in
+        collect keys ((key, exclusive) :: shadowing) rest
+    | { update = Iterated _ | Framed _ | Version _; _ } :: _ | [] -> keys
+  in
+  collect [] [] (family_entries family heap)
 
 type support = Finite of expr list | Indexed of qual_ident
 

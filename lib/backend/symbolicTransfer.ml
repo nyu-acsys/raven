@@ -502,6 +502,33 @@ let fusion env (spec : Stmt.spec) (rest : Stmt.t list) =
   in
   scan rest
 
+(** Before an exclusive chunk of [resource] is inhaled at [key]: [key] is distinct from
+    the keys that hold exclusive chunks of the family, since the inhale assumes the
+    validity of the composition, which two exclusive chunks violate. Not while a fused
+    exhale has left its chunk in the heap. *)
+let separate ~loc (resource : ResourceDescriptor.t) key =
+  let open State.Syntax in
+  let* path = get_state in
+  let unrelated at =
+    (not (Expr.alpha_equal key at))
+    && Poly.equal (TermEquality.relate path.equality key at) CongruenceClosure.Unknown
+  in
+  (if Option.is_some path.fusion then []
+   else exclusive_keys ~equality:path.equality resource.family path.heap)
+  |> List.filter ~f:unrelated
+  |> State.List.iter ~f:(fun at -> assume (Expr.mk_not ~loc (Expr.mk_eq ~loc key at)))
+
+(** After a counted chunk is inhaled, the value of the entry it updated is the chunk's,
+    which lets later reads of the key compare equal to that value. *)
+let remember_value ~loc (c : ScalarEncoding.counted) =
+  let open State.Syntax in
+  let* path = get_state in
+  match path.heap with
+  | { update = Point { value = entry; _ }; _ } :: _ ->
+      let value, _ = ScalarEncoding.projections ~loc c entry in
+      map_state ~f:(remember [ TermEquality.definition value c.value ])
+  | _ -> State.return ()
+
 (** Transfers the resources of [spec]. An exhale only checks for the chunk of the first
     atom of [fused], which it leaves for the inhale of the second. *)
 let transfer ?fused env stmt spec action =
@@ -578,15 +605,19 @@ let transfer ?fused env stmt spec action =
             let resource = atom.resource in
             let key = value atom.key in
             let chunk = value (ResourceDescriptor.chunk ~loc atom) in
+            let classified =
+              resolve env
+                (ScalarEncoding.classify ~loc ~element_type:resource.element_type atom)
+            in
+            let exclusive =
+              Poly.equal action Inhale && classified.exclusive
+              && match guard with App (Bool true, [], _) -> true | _ -> false
+            in
+            let* () = if exclusive then separate ~loc resource key else State.return () in
             let* path = get_state in
             let held = lookup ~equality:path.equality ~loc resource key path.heap in
             (* A chunk of known shape is transferred without the RA's operations. *)
-            let encoding =
-              ScalarEncoding.map_terms ~f:value
-                (resolve env
-                   (ScalarEncoding.classify ~loc ~element_type:resource.element_type atom))
-                  .encoding
-            in
+            let encoding = ScalarEncoding.map_terms ~f:value classified.encoding in
             let pending =
               match (action, path.fusion) with
               | Inhale, Some fusion when Expr.alpha_equal expr fusion.incoming ->
@@ -655,9 +686,14 @@ let transfer ?fused env stmt spec action =
                             Some
                               { incoming; outgoing = chunk; outgoing_encoding = encoding };
                         })
-                | Inhale | Exhale | Assert ->
-                    update_heap ~loc resource.family key
-                      (Expr.mk_ite ~loc guard result held))))
+                | Inhale | Exhale | Assert -> (
+                    let* () =
+                      update_heap ~exclusive ~loc resource.family key
+                        (Expr.mk_ite ~loc guard result held)
+                    in
+                    match (action, encoding, guard) with
+                    | Inhale, Counted c, App (Bool true, [], _) -> remember_value ~loc c
+                    | _ -> State.return ()))))
   in
   let* () =
     if not (has_quantified_ownership spec.spec_form) then

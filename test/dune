@@ -121,6 +121,7 @@
   (alias ci/back-end/fail/smt_reserved_names_unsound)
   (alias ci/back-end/fail/smt_unknown)
   (alias ci/back-end/fail/symbolic_backend)
+  (alias ci/back-end/fail/symbolic_exclusive_keys)
   (alias ci/back-end/fail/symbolic_counterexample)
   (alias ci/back-end/fail/totalized_array_injectivity)
   (alias ci/back-end/fail/witness_self_cycle)
