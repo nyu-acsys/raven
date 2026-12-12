@@ -37,9 +37,7 @@ let program ~result =
       Member.callable incr;
     ]
 
-let report program =
-  print_endline (Program.to_string program);
-  let result = verify program in
+let report_result result =
   Printf.printf "verified: %b\n" result.verified;
   List.iter
     (fun (d : Diagnostic.t) ->
@@ -47,6 +45,15 @@ let report program =
         (match d.code with Some code -> Diagnostic.code_name code | None -> "no code")
         (Loc.start d.loc).pos_lnum d.message)
     result.diagnostics
+
+let report program =
+  print_endline (Program.to_string program);
+  report_result (verify program)
+
+(* The programs above, by symbolic execution. *)
+let report_symbolic program =
+  let options = { default_options with backend = Symbolic { joins = false } } in
+  report_result (verify ~options program)
 
 (* type S = data { case some(v: Int); case none }
    proc get(s: S) returns (r: Int)
@@ -104,6 +111,10 @@ let () =
   report (program ~result:1);
   print_newline ();
   report (program ~result:2);
+  print_newline ();
+  print_endline "By symbolic execution:";
+  report_symbolic (program ~result:1);
+  report_symbolic (program ~result:2);
   print_newline ();
   report matching;
   print_newline ();

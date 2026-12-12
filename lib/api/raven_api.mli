@@ -509,8 +509,14 @@ end
 
 type extension = Default | Eris
 
+(** How procedures are verified: by verification condition generation, or by symbolic
+    execution of their resource transfers, which with [joins] merges paths after
+    conditionals. *)
+type backend = Vcg | Symbolic of { joins : bool }
+
 type options = {
   extension : extension;
+  backend : backend;
   smt_timeout : int;  (** In milliseconds. *)
   max_errors : int option;  (** No limit if [None]. *)
 }

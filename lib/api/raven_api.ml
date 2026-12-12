@@ -632,9 +632,17 @@ module Progress = struct
 end
 
 type extension = Default | Eris
-type options = { extension : extension; smt_timeout : int; max_errors : int option }
+type backend = Vcg | Symbolic of { joins : bool }
 
-let default_options = { extension = Default; smt_timeout = 10000; max_errors = None }
+type options = {
+  extension : extension;
+  backend : backend;
+  smt_timeout : int;
+  max_errors : int option;
+}
+
+let default_options =
+  { extension = Default; backend = Vcg; smt_timeout = 10000; max_errors = None }
 
 type result = { verified : bool; diagnostics : Diagnostic.t list }
 
@@ -647,7 +655,12 @@ let config_of (options : options) : Driver.config =
     base_dir = "";
     prog_stats = false;
     smt_timeout = options.smt_timeout;
-    backend = Backend.VerificationBackend.Vcg;
+    backend =
+      (match options.backend with
+      | Vcg -> Backend.VerificationBackend.Vcg
+      | Symbolic { joins } ->
+          Backend.VerificationBackend.Symbolic
+            { branch_timeout = Backend.VerificationBackend.default_branch_timeout; joins });
     smt_diagnostics = false;
     shared_solver = false;
     max_errors = options.max_errors;
