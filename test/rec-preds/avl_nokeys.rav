@@ -1,0 +1,536 @@
+// AVL tree without keys in the specification: the AVLTree.nokeys example of the
+// Chalice test suite (via Viper's port), with heights and balance factors as values.
+
+field root: Ref
+
+field key: Int
+field height: Int
+field left: Ref
+field right: Ref
+ghost field balanceFactor: Int
+
+pred valid(x: Ref) {
+  exists k: Int, h: Int, bf: Int, l: Ref, r: Ref, lh: Int, rh: Int, lbf: Int, rbf: Int ::
+    own(x.key, k) && own(x.height, h, 0.5) && own(x.left, l) && own(x.right, r)
+    && own(x.balanceFactor, bf, 0.5)
+    && (l == null ? lh == 0 && lbf == 0
+        : valid(l) && own(l.height, lh, 0.5) && own(l.balanceFactor, lbf, 0.5) && lh > 0)
+    && (r == null ? rh == 0 && rbf == 0
+        : valid(r) && own(r.height, rh, 0.5) && own(r.balanceFactor, rbf, 0.5) && rh > 0)
+    && h == (lh > rh ? lh + 1 : rh + 1)
+    && bf == lh - rh && bf <= 1 && bf >= -1 && h > 0
+}
+
+pred headvalid(t: Ref) {
+  exists rt: Ref, h: Int, bf: Int ::
+    own(t.root, rt)
+    && (rt == null ? h == 0 && bf == 0
+        : valid(rt) && own(rt.height, h, 0.5) && own(rt.balanceFactor, bf, 0.5))
+}
+
+// The tree object
+
+proc headinit(t: Ref)
+  requires exists v: Ref :: own(t.root, v)
+  ensures headvalid(t)
+{
+  t.root := null;
+  fold headvalid(t);
+}
+
+proc headinsert(t: Ref, k: Int)
+  requires headvalid(t)
+  ensures headvalid(t)
+{
+  unfold headvalid(t);
+  var rt := t.root;
+  if (rt == null) {
+    var n: Ref := new(key: 0, height: 0, left: null, right: null, balanceFactor: 0);
+    init(n, k);
+    t.root := n;
+  } else {
+    var r := insert(rt, k);
+    t.root := r;
+  }
+  fold headvalid(t);
+}
+
+proc headremove(t: Ref, k: Int)
+  requires headvalid(t)
+  ensures headvalid(t)
+{
+  unfold headvalid(t);
+  var rt := t.root;
+  if (rt != null) {
+    var r := remove(rt, k);
+    t.root := r;
+  }
+  fold headvalid(t);
+}
+
+proc headhas(t: Ref, k: Int) returns (b: Bool)
+  requires headvalid(t)
+  ensures headvalid(t)
+{
+  unfold headvalid(t);
+  var rt := t.root;
+  if (rt == null) {
+    b := false;
+  } else {
+    var bb := has(rt, k);
+    b := bb;
+  }
+  fold headvalid(t);
+}
+
+// Tree nodes
+
+proc init(x: Ref, k: Int)
+  requires exists v1: Int, v2: Int, v3: Ref, v4: Ref, v5: Int ::
+    own(x.key, v1) && own(x.height, v2) && own(x.left, v3) && own(x.right, v4)
+    && own(x.balanceFactor, v5)
+  ensures valid(x) && own(x.height, 1, 0.5) && own(x.balanceFactor, 0, 0.5)
+{
+  x.left := null;
+  x.right := null;
+  x.key := k;
+  close(x);
+}
+
+proc insert(x: Ref, k: Int, implicit ghost h: Int, implicit ghost bf: Int) returns (r: Ref)
+  requires valid(x) && own(x.height, h, 0.5) && own(x.balanceFactor, bf, 0.5)
+  ensures r != null && valid(r)
+  ensures exists rh: Int, rbf: Int ::
+    own(r.height, rh, 0.5) && own(r.balanceFactor, rbf, 0.5) && (rh == h || rh == h + 1)
+{
+  unfold valid(x);
+  var xk := x.key;
+  if (xk == k) {
+    r := x;
+    close(r);
+  } else {
+    if (k < xk) {
+      var xl := x.left;
+      var nl: Ref;
+      if (xl == null) {
+        nl := new(key: 0, height: 0, left: null, right: null, balanceFactor: 0);
+        init(nl, k);
+      } else {
+        nl := insert(xl, k);
+      }
+      x.left := nl;
+      var bf1 := getBalanceFactorI(x);
+      if (bf1 == 2) {
+        r := rebalanceLeft(x);
+      } else {
+        r := x;
+        close(r);
+      }
+    } else {
+      var xr := x.right;
+      var nr: Ref;
+      if (xr == null) {
+        nr := new(key: 0, height: 0, left: null, right: null, balanceFactor: 0);
+        init(nr, k);
+      } else {
+        nr := insert(xr, k);
+      }
+      x.right := nr;
+      var bf1 := getBalanceFactorI(x);
+      if (bf1 == -2) {
+        r := rebalanceRight(x);
+      } else {
+        r := x;
+        close(r);
+      }
+    }
+  }
+}
+
+proc remove(x: Ref, k: Int, implicit ghost h: Int, implicit ghost bf: Int) returns (r: Ref)
+  requires valid(x) && own(x.height, h, 0.5) && own(x.balanceFactor, bf, 0.5)
+  ensures r != null ==> valid(r)
+  ensures h > 1 ==> r != null
+  ensures r != null ==> (exists rh: Int, rbf: Int ::
+    own(r.height, rh, 0.5) && own(r.balanceFactor, rbf, 0.5) && (rh == h || rh + 1 == h))
+{
+  unfold valid(x);
+  var xk := x.key;
+  var xl := x.left;
+  var xr := x.right;
+  if (xk == k) {
+    if (xl == null || xr == null) {
+      if (xl == null) {
+        r := xr;
+      } else {
+        r := xl;
+      }
+    } else {
+      var nl: Ref := xl;
+      var nr: Ref := xr;
+      var bf1 := getBalanceFactorI(x);
+      if (bf1 > 0) {
+        nl, r := pruneMax(xl);
+      } else {
+        nr, r := pruneMin(xr);
+      }
+      unfold valid(r);
+      r.left := nl;
+      r.right := nr;
+      close(r);
+    }
+  } else {
+    if (k < xk) {
+      if (xl != null) {
+        var nl := remove(xl, k);
+        x.left := nl;
+        var bf1 := getBalanceFactorI(x);
+        if (bf1 == -2) {
+          r := rebalanceRight(x);
+        } else {
+          close(x);
+          r := x;
+        }
+      } else {
+        r := x;
+        close(r);
+      }
+    } else {
+      if (xr != null) {
+        var nr := remove(xr, k);
+        x.right := nr;
+        var bf1 := getBalanceFactorI(x);
+        if (bf1 == 2) {
+          r := rebalanceLeft(x);
+        } else {
+          r := x;
+          close(r);
+        }
+      } else {
+        r := x;
+        close(r);
+      }
+    }
+  }
+}
+
+proc pruneMax(x: Ref, implicit ghost h: Int, implicit ghost bf: Int) returns (r: Ref, m: Ref)
+  requires valid(x) && own(x.height, h, 0.5) && own(x.balanceFactor, bf, 0.5)
+  ensures r != null ==> valid(r)
+  ensures h > 1 ==> r != null
+  ensures h == 1 ==> r == null
+  ensures r != null ==> (exists rh: Int, rbf: Int ::
+    own(r.height, rh, 0.5) && own(r.balanceFactor, rbf, 0.5) && (rh == h || rh + 1 == h))
+  ensures m != null && valid(m) && own(m.height, 1, 0.5)
+  ensures exists mbf: Int :: own(m.balanceFactor, mbf, 0.5)
+{
+  unfold valid(x);
+  var xr := x.right;
+  if (xr == null) {
+    r := x.left;
+    x.left := null;
+    close(x);
+    m := x;
+  } else {
+    var nr: Ref;
+    nr, m := pruneMax(xr);
+    x.right := nr;
+    var bf1 := getBalanceFactorI(x);
+    if (bf1 == 2) {
+      r := rebalanceLeft(x);
+    } else {
+      close(x);
+      r := x;
+    }
+  }
+}
+
+proc pruneMin(x: Ref, implicit ghost h: Int, implicit ghost bf: Int) returns (r: Ref, m: Ref)
+  requires valid(x) && own(x.height, h, 0.5) && own(x.balanceFactor, bf, 0.5)
+  ensures r != null ==> valid(r)
+  ensures h > 1 ==> r != null
+  ensures h == 1 ==> r == null
+  ensures r != null ==> (exists rh: Int, rbf: Int ::
+    own(r.height, rh, 0.5) && own(r.balanceFactor, rbf, 0.5) && (rh == h || rh == h - 1))
+  ensures m != null && valid(m) && own(m.height, 1, 0.5)
+  ensures exists mbf: Int :: own(m.balanceFactor, mbf, 0.5)
+{
+  unfold valid(x);
+  var xl := x.left;
+  if (xl == null) {
+    r := x.right;
+    x.right := null;
+    close(x);
+    m := x;
+  } else {
+    var nl: Ref;
+    nl, m := pruneMin(xl);
+    x.left := nl;
+    var bf1 := getBalanceFactorI(x);
+    if (bf1 == -2) {
+      r := rebalanceRight(x);
+    } else {
+      close(x);
+      r := x;
+    }
+  }
+}
+
+proc has(x: Ref, k: Int) returns (b: Bool)
+  requires valid(x)
+  ensures valid(x)
+{
+  unfold valid(x);
+  var xk := x.key;
+  if (k == xk) {
+    b := true;
+  } else {
+    if (k < xk) {
+      var xl := x.left;
+      if (xl != null) {
+        b := has(xl, k);
+      } else {
+        b := false;
+      }
+    } else {
+      var xr := x.right;
+      if (xr != null) {
+        b := has(xr, k);
+      } else {
+        b := false;
+      }
+    }
+  }
+  fold valid(x);
+}
+
+proc getBalanceFactor(x: Ref, implicit ghost b: Int) returns (bf: Int)
+  requires valid(x) && own(x.balanceFactor, b, 0.25)
+  ensures valid(x) && own(x.balanceFactor, b, 0.25) && bf == b
+  ensures bf <= 1 && bf >= -1
+{
+  unfold valid(x);
+  var xl := x.left;
+  var xr := x.right;
+  var lh: Int := 0;
+  var rh: Int := 0;
+  if (xl != null) { lh := xl.height; }
+  if (xr != null) { rh := xr.height; }
+  bf := lh - rh;
+  fold valid(x);
+}
+
+proc getBalanceFactorI(x: Ref, implicit ghost l: Ref, implicit ghost r: Ref,
+                       implicit ghost lh: Int, implicit ghost rh: Int,
+                       implicit ghost lbf: Int, implicit ghost rbf: Int) returns (bf: Int)
+  requires own(x.left, l, 0.5) && own(x.right, r, 0.5)
+  requires l == null ? lh == 0 && lbf == 0
+    : valid(l) && own(l.height, lh, 0.5) && own(l.balanceFactor, lbf, 0.5)
+  requires r == null ? rh == 0 && rbf == 0
+    : valid(r) && own(r.height, rh, 0.5) && own(r.balanceFactor, rbf, 0.5)
+  ensures own(x.left, l, 0.5) && own(x.right, r, 0.5)
+  ensures l == null ? lh == 0 && lbf == 0
+    : valid(l) && own(l.height, lh, 0.5) && own(l.balanceFactor, lbf, 0.5)
+  ensures r == null ? rh == 0 && rbf == 0
+    : valid(r) && own(r.height, rh, 0.5) && own(r.balanceFactor, rbf, 0.5)
+  ensures bf == lh - rh
+  ensures bf > 0 ==> l != null
+{
+  var xl := x.left;
+  var xr := x.right;
+  var lh1: Int := 0;
+  var rh1: Int := 0;
+  if (xl != null) { lh1 := xl.height; }
+  if (xr != null) {
+    rh1 := xr.height;
+    // From the body: the right subtree's height is positive.
+    unfold valid(xr);
+    fold valid(xr);
+  }
+  bf := lh1 - rh1;
+}
+
+proc close(x: Ref, implicit ghost l: Ref, implicit ghost r: Ref,
+           implicit ghost lh: Int, implicit ghost rh: Int,
+           implicit ghost lbf: Int, implicit ghost rbf: Int)
+  requires exists k: Int, h: Int, bf: Int ::
+    own(x.key, k) && own(x.height, h) && own(x.balanceFactor, bf)
+  requires own(x.left, l) && own(x.right, r)
+  requires l == null ? lh == 0 && lbf == 0
+    : valid(l) && own(l.height, lh, 0.5) && own(l.balanceFactor, lbf, 0.5)
+  requires r == null ? rh == 0 && rbf == 0
+    : valid(r) && own(r.height, rh, 0.5) && own(r.balanceFactor, rbf, 0.5)
+  requires lh - rh <= 1 && lh - rh >= -1
+  ensures valid(x)
+  ensures own(x.height, (lh > rh ? lh + 1 : rh + 1), 0.5)
+  ensures own(x.balanceFactor, lh - rh, 0.5)
+{
+  var xl := x.left;
+  var xr := x.right;
+  var lh1: Int := 0;
+  var rh1: Int := 0;
+  if (xl != null) {
+    lh1 := xl.height;
+    // From the body: the left subtree's height is positive.
+    unfold valid(xl);
+    fold valid(xl);
+  }
+  if (xr != null) {
+    rh1 := xr.height;
+    unfold valid(xr);
+    fold valid(xr);
+  }
+  x.height := lh1 > rh1 ? lh1 + 1 : rh1 + 1;
+  x.balanceFactor := lh1 - rh1;
+  fold valid(x);
+}
+
+proc rebalanceLeft(x: Ref, implicit ghost l: Ref, implicit ghost r: Ref,
+                   implicit ghost lh: Int, implicit ghost rh: Int,
+                   implicit ghost lbf: Int, implicit ghost rbf: Int) returns (res: Ref)
+  requires exists k: Int, h: Int, bf: Int ::
+    own(x.key, k) && own(x.height, h) && own(x.balanceFactor, bf)
+  requires own(x.left, l) && own(x.right, r)
+  requires l != null && valid(l) && own(l.height, lh, 0.5) && own(l.balanceFactor, lbf, 0.5)
+  requires r == null ? rh == 0 && rbf == 0
+    : valid(r) && own(r.height, rh, 0.5) && own(r.balanceFactor, rbf, 0.5)
+  requires lh - rh == 2
+  ensures res != null && valid(res)
+  ensures exists h1: Int, bf1: Int ::
+    own(res.height, h1, 0.5) && own(res.balanceFactor, bf1, 0.5) && (h1 == lh || h1 == lh + 1)
+{
+  var xl := x.left;
+  var lbf1 := getBalanceFactor(xl);
+  if (lbf1 < 0) {
+    res := rebalanceRL(x);
+  } else {
+    res := rebalanceRR(x);
+  }
+}
+
+proc rebalanceRL(x: Ref, implicit ghost l: Ref, implicit ghost r: Ref,
+                 implicit ghost lh: Int, implicit ghost rh: Int,
+                 implicit ghost rbf: Int) returns (res: Ref)
+  requires exists k: Int, h: Int, bf: Int ::
+    own(x.key, k) && own(x.height, h) && own(x.balanceFactor, bf)
+  requires own(x.left, l) && own(x.right, r)
+  requires l != null && valid(l) && own(l.height, lh, 0.5) && own(l.balanceFactor, -1, 0.5)
+  requires r == null ? rh == 0 && rbf == 0
+    : valid(r) && own(r.height, rh, 0.5) && own(r.balanceFactor, rbf, 0.5)
+  requires lh - rh == 2
+  ensures res != null && valid(res)
+  ensures exists bf1: Int :: own(res.height, lh, 0.5) && own(res.balanceFactor, bf1, 0.5)
+{
+  var xl := x.left;
+  unfold valid(xl);
+  res := xl.right;
+  unfold valid(res);
+  var resl := res.left;
+  xl.right := resl;
+  close(xl);
+  res.left := xl;
+  var resr := res.right;
+  x.left := resr;
+  close(x);
+  res.right := x;
+  close(res);
+}
+
+proc rebalanceRR(x: Ref, implicit ghost l: Ref, implicit ghost r: Ref,
+                 implicit ghost lh: Int, implicit ghost rh: Int,
+                 implicit ghost lbf: Int, implicit ghost rbf: Int) returns (res: Ref)
+  requires exists k: Int, h: Int, bf: Int ::
+    own(x.key, k) && own(x.height, h) && own(x.balanceFactor, bf)
+  requires own(x.left, l) && own(x.right, r)
+  requires l != null && valid(l) && own(l.height, lh, 0.5) && own(l.balanceFactor, lbf, 0.5)
+  requires r == null ? rh == 0 && rbf == 0
+    : valid(r) && own(r.height, rh, 0.5) && own(r.balanceFactor, rbf, 0.5)
+  requires lh - rh == 2 && lbf >= 0
+  ensures res != null && valid(res)
+  ensures exists h1: Int, bf1: Int ::
+    own(res.height, h1, 0.5) && own(res.balanceFactor, bf1, 0.5) && (h1 == lh || h1 == lh + 1)
+{
+  var xl := x.left;
+  unfold valid(xl);
+  res := xl;
+  var resr := res.right;
+  x.left := resr;
+  close(x);
+  res.right := x;
+  close(res);
+}
+
+proc rebalanceRight(x: Ref, implicit ghost l: Ref, implicit ghost r: Ref,
+                    implicit ghost lh: Int, implicit ghost rh: Int,
+                    implicit ghost lbf: Int, implicit ghost rbf: Int) returns (res: Ref)
+  requires exists k: Int, h: Int, bf: Int ::
+    own(x.key, k) && own(x.height, h) && own(x.balanceFactor, bf)
+  requires own(x.left, l) && own(x.right, r)
+  requires l == null ? lh == 0 && lbf == 0
+    : valid(l) && own(l.height, lh, 0.5) && own(l.balanceFactor, lbf, 0.5)
+  requires r != null && valid(r) && own(r.height, rh, 0.5) && own(r.balanceFactor, rbf, 0.5)
+  requires lh - rh == -2
+  ensures res != null && valid(res)
+  ensures exists h1: Int, bf1: Int ::
+    own(res.height, h1, 0.5) && own(res.balanceFactor, bf1, 0.5) && (h1 == rh || h1 == rh + 1)
+{
+  var xr := x.right;
+  var rbf1 := getBalanceFactor(xr);
+  if (rbf1 > 0) {
+    res := rebalanceLR(x);
+  } else {
+    res := rebalanceLL(x);
+  }
+}
+
+proc rebalanceLR(x: Ref, implicit ghost l: Ref, implicit ghost r: Ref,
+                 implicit ghost lh: Int, implicit ghost rh: Int,
+                 implicit ghost lbf: Int) returns (res: Ref)
+  requires exists k: Int, h: Int, bf: Int ::
+    own(x.key, k) && own(x.height, h) && own(x.balanceFactor, bf)
+  requires own(x.left, l) && own(x.right, r)
+  requires l == null ? lh == 0 && lbf == 0
+    : valid(l) && own(l.height, lh, 0.5) && own(l.balanceFactor, lbf, 0.5)
+  requires r != null && valid(r) && own(r.height, rh, 0.5) && own(r.balanceFactor, 1, 0.5)
+  requires lh - rh == -2
+  ensures res != null && valid(res)
+  ensures exists bf1: Int :: own(res.height, rh, 0.5) && own(res.balanceFactor, bf1, 0.5)
+{
+  var xr := x.right;
+  unfold valid(xr);
+  res := xr.left;
+  unfold valid(res);
+  var resr := res.right;
+  xr.left := resr;
+  close(xr);
+  res.right := xr;
+  var resl := res.left;
+  x.right := resl;
+  close(x);
+  res.left := x;
+  close(res);
+}
+
+proc rebalanceLL(x: Ref, implicit ghost l: Ref, implicit ghost r: Ref,
+                 implicit ghost lh: Int, implicit ghost rh: Int,
+                 implicit ghost lbf: Int, implicit ghost rbf: Int) returns (res: Ref)
+  requires exists k: Int, h: Int, bf: Int ::
+    own(x.key, k) && own(x.height, h) && own(x.balanceFactor, bf)
+  requires own(x.left, l) && own(x.right, r)
+  requires l == null ? lh == 0 && lbf == 0
+    : valid(l) && own(l.height, lh, 0.5) && own(l.balanceFactor, lbf, 0.5)
+  requires r != null && valid(r) && own(r.height, rh, 0.5) && own(r.balanceFactor, rbf, 0.5)
+  requires lh - rh == -2 && rbf <= 0
+  ensures res != null && valid(res)
+  ensures exists h1: Int, bf1: Int ::
+    own(res.height, h1, 0.5) && own(res.balanceFactor, bf1, 0.5) && (h1 == rh || h1 == rh + 1)
+{
+  var xr := x.right;
+  unfold valid(xr);
+  res := xr;
+  var resl := res.left;
+  x.right := resl;
+  close(x);
+  res.left := x;
+  close(res);
+}
