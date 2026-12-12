@@ -101,14 +101,14 @@ let var_decl_arities (vd : var_decl) : Set.M(Int).t = type_arities vd.var_type
 let var_decls_arities (vds : var_decl list) : Set.M(Int).t =
   List.fold vds ~init:empty_arities ~f:(fun acc vd -> Set.union acc (var_decl_arities vd))
 
-(** Tuple arity of the combined return value that [Backend.Checker] synthesizes for a
+(** Tuple arities of the combined return value that [Backend.Checker] synthesizes for a
     [Func]/[Pred]/[Invariant] declaration (see [declare_fn] and [check_callable] in
-    checker.ml) -- mirrors [Type.mk_prod]/[Expr.mk_tuple], which only actually build a
-    tuple when there are 2 or more return values. *)
+    checker.ml): a single return value is not wrapped, and no return values give the empty
+    tuple. *)
 let return_tuple_arity (call_decl : Callable.call_decl) : Set.M(Int).t =
-  match call_decl.call_decl_returns with
-  | [] | [ _ ] -> empty_arities
-  | returns -> Set.singleton (module Int) (List.length returns)
+  type_arities
+    (Type.mk_prod call_decl.call_decl_loc
+       (List.map call_decl.call_decl_returns ~f:(fun var -> var.var_type)))
 
 let call_decl_arities (call_decl : Callable.call_decl) : Set.M(Int).t =
   let acc =
