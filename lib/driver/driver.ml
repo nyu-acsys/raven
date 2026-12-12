@@ -88,15 +88,15 @@ let normalizeFilename base_dir file_name =
   String.concat ~sep:"/" (List.rev remaining)
 
 (** Parse a single compilation unit from file [file_name] as a module named
-    [top_level_md_ident]. *)
-let parse_cu ~diagnostics ~includes file_dir top_level_md_ident lexbuf =
+    [top_level_md_ident]. The spelling of every token is added to [tokens]. *)
+let parse_cu ?tokens ~diagnostics ~includes file_dir top_level_md_ident lexbuf =
   let token_text = ref None in
-  let token =
-    Lexer.make_token
-      ~warn:(Diagnostics.warning diagnostics)
-      ~on_token:(fun text -> token_text := text)
-      ()
+  let on_token text =
+    token_text := text;
+    Option.iter tokens ~f:(fun tokens ->
+        Hash_set.add tokens (Option.value text ~default:(Lexing.lexeme lexbuf)))
   in
+  let token = Lexer.make_token ~warn:(Diagnostics.warning diagnostics) ~on_token () in
   let incls, md =
     try Parser.main token lexbuf
     with Parser.Error ->
@@ -439,9 +439,9 @@ let focus_of members groups (name : string) : Backend.CheckerContext.focus =
 
 (** Parses the files [file_names] and those they include, as a program; the files
     themselves are trusted, as included files are, if [free]. The sites of the includes
-    are recorded in [includes]. *)
-let parse_program ?(free = false) ~includes ~diagnostics config file_names : Ast.Module.t
-    =
+    are recorded in [includes], the spelling of their tokens in [tokens]. *)
+let parse_program ?(free = false) ?tokens ~includes ~diagnostics config file_names :
+    Ast.Module.t =
   let rec parse_prog parsed to_parse prog =
     match to_parse with
     | [] -> prog
@@ -459,7 +459,7 @@ let parse_program ?(free = false) ~includes ~diagnostics config file_names : Ast
                    file_name)
           in
           let new_includes, md =
-            parse_cu ~diagnostics ~includes file_dir Predefs.prog_ident lexbuf
+            parse_cu ?tokens ~diagnostics ~includes file_dir Predefs.prog_ident lexbuf
           in
 
           if config.strict then warn_free_usage ~diagnostics md;
@@ -510,9 +510,12 @@ let parse_program ?(free = false) ~includes ~diagnostics config file_names : Ast
     which are, and [on_progress] with those left after each check. With
     [library_snapshots], the type-checked library is kept there and reused by later runs.
     [cancellation] is how the solver learns that the run is cancelled. The sites of the
-    library's includes are recorded in [includes]. *)
+    library's includes are recorded in [includes]. Given the spelling of the program's
+    tokens, [tokens], and no [library_snapshots], the library modules the program cannot
+    name are not type-checked (see [LibraryPruning]). *)
 let check_program ?on_typed ?on_scheduled ?on_progress ?select_member ?library_snapshots
-    ?cancellation ~includes ~extension_mode ~diagnostics config (md : Ast.Module.t) =
+    ?cancellation ?tokens ~includes ~extension_mode ~diagnostics config
+    (md : Ast.Module.t) =
   (* Variable which controls whether the
     - `front_end_output.log` (the elaborated program)
     - `lowered_output.log` (the lowered program)
@@ -569,14 +572,15 @@ let check_program ?on_typed ?on_scheduled ?on_progress ?select_member ?library_s
     Option.bind library_snapshots ~f:(fun snapshots ->
         Hashtbl.find snapshots snapshot_key)
   in
-  let tbl, lib_typed =
-    if config.no_library then (tbl, [])
+  let library_roots = Predefs.library_roots @ ChosenExt.library_roots in
+  let tbl, lib_typed, lib_kept =
+    if config.no_library then (tbl, [], fun _ -> true)
     else
       match kept with
       | Some kept ->
           Ident.restore ~saved:kept.lib_counters ();
           Diagnostics.replay diagnostics kept.lib_recorded;
-          (SymbolTbl.copy kept.lib_tbl, kept.lib_typed)
+          (SymbolTbl.copy kept.lib_tbl, kept.lib_typed, fun _ -> true)
       | None ->
           let parse_lib_source cu_ident (lib_file_name, lib_source) =
             let lib_source_lexbuf = Lexing.from_string lib_source in
@@ -609,10 +613,22 @@ let check_program ?on_typed ?on_scheduled ?on_progress ?select_member ?library_s
               (Predefs.lowering_ident, [ Library.lowering_source ]);
             ]
           in
+          let parsed =
+            List.map units ~f:(fun (cu_ident, sources) -> parse_unit cu_ident sources)
+          in
+          let parsed, lib_kept =
+            match (tokens, parsed) with
+            | Some tokens, library :: units when Option.is_none library_snapshots ->
+                let library, kept =
+                  LibraryPruning.prune_parsed ~tokens ~prelude:Library.prelude
+                    ~roots:library_roots ~units library
+                in
+                (library :: units, kept)
+            | _ -> (parsed, fun _ -> true)
+          in
           let mark = Diagnostics.mark diagnostics in
           let tbl, lib_typed =
-            List.fold_map units ~init:tbl ~f:(fun tbl (cu_ident, sources) ->
-                type_cu ~ext_hooks ~diagnostics config tbl (parse_unit cu_ident sources))
+            List.fold_map parsed ~init:tbl ~f:(type_cu ~ext_hooks ~diagnostics config)
           in
           Option.iter library_snapshots ~f:(fun snapshots ->
               Hashtbl.set snapshots ~key:snapshot_key
@@ -623,7 +639,7 @@ let check_program ?on_typed ?on_scheduled ?on_progress ?select_member ?library_s
                     lib_counters = Ident.save ();
                     lib_recorded = Diagnostics.recorded_since diagnostics mark;
                   });
-          (tbl, lib_typed)
+          (tbl, lib_typed, lib_kept)
   in
 
   let md =
@@ -641,7 +657,10 @@ let check_program ?on_typed ?on_scheduled ?on_progress ?select_member ?library_s
             import_loc = Loc.dummy;
           }
       in
-      { md with mod_def = List.map Library.prelude ~f:import @ md.mod_def }
+      let prelude =
+        List.filter Library.prelude ~f:(fun path -> lib_kept (List.hd_exn path))
+      in
+      { md with mod_def = List.map prelude ~f:import @ md.mod_def }
   in
   let tbl, prog_typed = type_cu ~ext_hooks ~diagnostics config tbl md in
   if not (config.typecheck_only || Diagnostics.has_errors diagnostics) then
@@ -651,6 +670,14 @@ let check_program ?on_typed ?on_scheduled ?on_progress ?select_member ?library_s
      elaborated before any is lowered -- see [elaborate_cu]. The library goes first
      each time, since processing the program needs the artifacts the library's own
      processing generates. *)
+  let lib_typed =
+    match lib_typed with
+    | library :: units ->
+        LibraryPruning.prune_typed ~roots:library_roots ~units:(units @ [ prog_typed ])
+          tbl library
+        :: units
+    | [] -> []
+  in
   let typed = lib_typed @ [ prog_typed ] in
   let tbl, elaborated =
     List.fold_map typed ~init:tbl ~f:(fun tbl md ->
@@ -718,6 +745,7 @@ let parse_and_check_all ?on_typed ?on_scheduled ?on_progress ?library_snapshots
     ?cancellation ~includes ~extension_mode ~diagnostics config file_names =
   Ident.restore ();
   Hashtbl.clear includes;
-  let md = parse_program ~includes ~diagnostics config file_names in
+  let tokens = Hash_set.create (module String) in
+  let md = parse_program ~tokens ~includes ~diagnostics config file_names in
   check_program ?on_typed ?on_scheduled ?on_progress ?library_snapshots ?cancellation
-    ~includes ~extension_mode ~diagnostics config md
+    ~tokens ~includes ~extension_mode ~diagnostics config md

@@ -8,11 +8,10 @@ type operation = Compose | Frame | Compare
 let member module_name name =
   QualIdent.append module_name (Ident.make (QualIdent.to_loc module_name) name 0)
 
-let library_module name = member (QualIdent.from_ident Predefs.lib_ident) name
-let disj_set = library_module "DisjSet"
+let disj_set = Predefs.lib_disj_set_mod_qual_ident
 
 let set_singleton =
-  member (library_module "Sets") (Expr.enumeration_name "{" ~singleton:true)
+  member Predefs.lib_sets_mod_qual_ident (Expr.enumeration_name "{" ~singleton:true)
 
 let lookup name = Rewriter.resolve_and_find_opt name
 

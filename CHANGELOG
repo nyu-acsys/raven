@@ -26,6 +26,7 @@ All notable changes to this project will be documented in this file.
 - Atomic-call abort checks undo predicate folds since the opening, as well as unfolds.
 - Failures in inline predicates are reported at their application and in their definition.
 - Raven uses scalar values for tracked heap entries, including atomic-update tokens, and inlines existential witnesses that return a known input.
+- Raven skips the standard library modules a program cannot use, which shortens every run.
 
 ### Fixed
 

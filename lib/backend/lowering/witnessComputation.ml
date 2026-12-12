@@ -1481,11 +1481,7 @@ and core_witness_comp ?(ra_hint : qual_ident option = None) ?(resource_fallback 
                 else Rewriter.return (Map.empty (module Ident))
             | _ ->
                 Error.type_error (Expr.to_loc given_expr) "Expected a data constructor."
-          else if
-            QualIdent.(
-              orig_name
-              = QualIdent.from_list [ Predefs.lib_ident; Ident.make Loc.dummy "SetRA" 0 ])
-          then
+          else if QualIdent.(orig_name = Predefs.lib_set_ra_mod_qual_ident) then
             begin match given_expr with
             | App (DataConstr constructor, [ elements ], _)
               when String.equal (Ident.name (QualIdent.unqualify constructor)) "set" ->
@@ -1617,11 +1613,7 @@ and core_witness_comp ?(ra_hint : qual_ident option = None) ?(resource_fallback 
                  && List.exists exists ~f:(fun vd ->
                      Set.mem (Expr.local_vars pattern) vd.var_name) ->
               let* original, _, _ = Rewriter.find singleton in
-              if
-                QualIdent.(
-                  pop original
-                  = from_list [ Predefs.lib_ident; Ident.make Loc.dummy "Sets" 0 ])
-              then
+              if QualIdent.(pop original = Predefs.lib_sets_mod_qual_ident) then
                 let* chosen = singleton_choice exists concrete_expr pattern in
                 begin match chosen with
                 | None -> Rewriter.return (Map.empty (module Ident))

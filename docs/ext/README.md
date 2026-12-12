@@ -293,6 +293,9 @@ This value can optionally contain a Raven library file, such as `sampleExt_lib.r
 
 Please take a look at [sampleExt.ml](../../lib/ext/sampleExt/sampleExt.ml) for an example of how to include an optional library file.
 
+- `val library_roots : QualIdent.t list`
+The library modules your extension's code names itself, such as an instance it creates of `Library.Array`. Raven drops the library modules a program cannot use before checking it, and keeps these even when the program does not mention them. Prepend yours to `Cont.library_roots`, as [decreasesExt.ml](../../lib/ext/decreasesExt/decreasesExt.ml) does; `include Cont` keeps the others' roots if you name none.
+
 If your extension needs its own local variables to reliably encode new constructs during rewriting (e.g. a scratch ghost local), don't reach for a config value here -- there isn't one, on purpose. See `rewrite_callable_entry` under [Rewrites](#rewrites): it lets you introduce (via `Rewriter.introduce_symbol`) and initialize whatever locals a specific callable needs, sized/typed/named however that callable requires, rather than a fixed set added uniformly (and mostly unused) to every callable in the program.
 
 ### AstDef

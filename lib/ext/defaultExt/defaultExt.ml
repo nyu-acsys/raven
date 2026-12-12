@@ -7,6 +7,7 @@ open Util
 
 module DefaultExt = struct
   let lib_source = None
+  let library_roots = []
 
   (* AstDef *)
   let type_ext_to_name type_ext =

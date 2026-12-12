@@ -11,6 +11,7 @@ module ExtName (Cont : Ext) = struct
   let lib_source = _
   (* let lib_source =
        Some (ExtApi.Library_unit, ("extName_lib.rav", [%blob "extName_lib.rav"])) *)
+  (* let library_roots = QualIdent.from_list [ ... ] :: Cont.library_roots *)
 
   (* Declare whichever of these your extension actually needs -- delete the rest.
      See docs/ext/README.md's Overview and "Statement-bodied extensions" sections for

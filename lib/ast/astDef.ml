@@ -5001,6 +5001,39 @@ module Predefs = struct
   let lib_nat_mod_qual_ident =
     QualIdent.from_list [ lib_ident; Ident.make Loc.dummy "Nat" 0 ]
 
+  let lib_sets_mod_qual_ident =
+    QualIdent.from_list [ lib_ident; Ident.make Loc.dummy "Sets" 0 ]
+
+  let lib_set_ra_mod_qual_ident =
+    QualIdent.from_list [ lib_ident; Ident.make Loc.dummy "SetRA" 0 ]
+
+  let lib_disj_set_mod_qual_ident =
+    QualIdent.from_list [ lib_ident; Ident.make Loc.dummy "DisjSet" 0 ]
+
+  (** The library modules the verifier names itself, which library pruning keeps even when
+      a program does not mention them. *)
+  let library_roots =
+    [
+      lib_type_mod_qual_ident;
+      lib_list_mod_qual_ident;
+      lib_ra_mod_qual_ident;
+      lib_cancellative_ra_mod_qual_ident;
+      lib_lattice_ra_mod_qual_ident;
+      lib_excl_mod_qual_ident;
+      lib_frac_mod_qual_ident;
+      lib_constrained_frac_mod_qual_ident;
+      lib_value_constraint_mod_qual_ident;
+      lib_word_sized_mod_qual_ident;
+      lib_fraction_mod_qual_ident;
+      lib_auth_mod_qual_ident;
+      lib_agree_mod_qual_ident;
+      lib_countAgreeRA_mod_qual_ident;
+      lib_nat_mod_qual_ident;
+      lib_sets_mod_qual_ident;
+      lib_set_ra_mod_qual_ident;
+      lib_disj_set_mod_qual_ident;
+    ]
+
   let lowering_atomic_token_ra_mod_qual_ident =
     QualIdent.from_list [ lowering_ident; Ident.make Loc.dummy "AtomicTokenRA" 0 ]
 
