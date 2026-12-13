@@ -16,3 +16,7 @@
                                                   ^^^^^^^^^^^^^^^^^^^^^^^^^
   Related Location: This own predicate may not hold.
   [1]
+
+  $ dune exec -- raven --shh --backend=symbolic ./atomic_call_abort_unclosable_invariant.rav > symbolic.out 2>&1
+  [1]
+  $ grep -Fq 'Verification Error: An invariant open around this atomic call may not be closable if the call aborts' symbolic.out

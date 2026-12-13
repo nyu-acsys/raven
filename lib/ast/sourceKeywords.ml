@@ -69,6 +69,7 @@ type t =
   | With
   | Within
   | Depends
+  | Mask
   | While
   | Proph_type
   | Resolve
@@ -169,7 +170,8 @@ let entries =
     ("in", In);
   ]
 
-(* These words only act as keywords in a callable header. *)
-let contextual_entries = [ ("within", Within); ("depends", Depends) ]
+(* These words only act as keywords in a callable header, or for [mask], a member
+   declaration. *)
+let contextual_entries = [ ("within", Within); ("depends", Depends); ("mask", Mask) ]
 let by_name = Map.of_alist_exn (module String) entries
 let is_keyword name = Map.mem by_name name

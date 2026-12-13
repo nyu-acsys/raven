@@ -252,6 +252,7 @@ let config : Driver.config =
     base_dir = "";
     prog_stats = false;
     smt_timeout = 10000;
+    backend = Backend.VerificationBackend.Vcg;
     smt_diagnostics = false;
     shared_solver = false;
     max_errors = None;

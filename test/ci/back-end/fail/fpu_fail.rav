@@ -4,5 +4,5 @@ proc p(x:Ref, v:Int)
   requires own(x.f, v, 0.75)
 
 {
-  fpu(x.f, 4);
+  fpu(x.f, 4)
 }

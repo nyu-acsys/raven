@@ -1,0 +1,40 @@
+// A generic callee's existential has an alias of the type that the caller's spells out: the witness that joins them keeps that type.
+interface V { rep type Carrier }
+
+module Box_t[A0: Library.Type]
+{
+  free rep type T
+}
+
+module P[A: V] {
+  free pred logged(r: Ref) returns (implicit ghost before: A.Carrier, implicit ghost now: A.Carrier)
+}
+
+module Q[A: V] {
+  module I : P = P[A]
+
+  free proc update(r: Ref, implicit ghost before: A.Carrier, implicit ghost now: A.Carrier)
+    requires I.logged(r, before, now)
+    ensures exists next: A.Carrier :: I.logged(r, before, next)
+}
+
+module Box_V[A0: V] : V {
+  rep type Carrier = Box_t[A0.Carrier]
+}
+
+module G[B: V] {
+  module BV : V = Box_V[B]
+  module I : P = P[BV]
+  module U : Q = Q[BV]
+
+  free proc w() returns (raised: Bool)
+
+  proc p(r: Ref, implicit ghost t: Box_t[B.Carrier], implicit ghost u: Box_t[B.Carrier]) returns (raised: Bool)
+    requires I.logged(r, t, u)
+    ensures exists v: Box_t[B.Carrier] :: !raised ==> I.logged(r, t, v)
+  {
+    U.update(r);
+    raised := w();
+    if (raised) { return raised; }
+  }
+}

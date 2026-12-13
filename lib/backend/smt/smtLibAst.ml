@@ -227,6 +227,9 @@ let rec pr_term ppf (term : term) =
       | _ ->
           Error.internal_error (Expr.to_loc term)
             ("pr_term: unexpected term: " ^ Expr.to_string term))
+  | Binder (Compr, [ v ], [], body, _)
+    when not (Map.mem (Expr.signature body) (QualIdent.from_ident v.var_name)) ->
+      fprintf ppf "@[<2>((as const %a)@ %a)@]" pr_sort (Expr.to_type term) pr_term body
   | Binder (Compr, [ v ], _, body, _) when ProgUtils.is_pointwise_body v.var_name body ->
       pr_pointwise v.var_name (Expr.to_type term) ppf body
   | Binder (Compr, [ v ], _, (App (Var f, args, _) as body), _)

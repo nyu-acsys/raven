@@ -29,3 +29,19 @@ proc keep(c: Ref, n: Int, xs: Map[Int, Ref])
 {
   keep(c, n, xs);
 }
+
+proc repeated_key(x: Ref, c: Ref)
+{
+  inhale forall j: Int :: tag(x, (c, 0));
+  assert tag(x, (c, 0));
+  exhale forall j: Int :: tag(x, (c, 0));
+  exhale tag(x, (c, 0));
+}
+
+proc disagreeing_outputs(x: Ref, c: Ref)
+{
+  inhale forall j: Int :: 0 <= j < 2 ==> tag(x, (c, j));
+  assert tag(x, (c, 0));
+  assert tag(x, (c, 1));
+  assert false;
+}

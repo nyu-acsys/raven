@@ -1,0 +1,51 @@
+// A callback whose budget is open at the call is rejected.
+
+field v: Int
+
+inv cell(x: Ref) {
+  exists n: Int :: own(x.v, n, 1.0)
+}
+
+inv other(x: Ref) {
+  exists n: Int :: own(x.v, n, 1.0)
+}
+
+interface Callback {
+  rep type Env
+  mask footprint(e: Env)
+  lemma call(e: Env)
+    opens footprint(e)
+}
+
+module Apply[C: Callback] {
+  lemma apply(e: C.Env)
+    opens C.footprint(e)
+  {
+    C.call(e);
+  }
+}
+
+module Touch : Callback {
+  rep type Env = Ref
+
+  lemma call(e: Env)
+    opens footprint(e)
+  {
+    assume cell(e);
+    unfold cell(e);
+    fold cell(e);
+  }
+}
+
+module ApplyTouch = Apply[Touch]
+
+// The callback opens cell(x), which is already open.
+lemma reentrant(x: Ref)
+  requires cell(x)
+  opens cell(x)
+{
+  unfold cell(x);
+  ApplyTouch.apply(x);
+  fold cell(x);
+}
+

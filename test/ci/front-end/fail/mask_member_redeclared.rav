@@ -1,0 +1,9 @@
+// A mask member an interface defines cannot be redeclared without its definition.
+field v: Int
+inv cell(x: Ref) { exists n: Int :: own(x.v, n, 1.0) }
+interface Callback {
+  mask footprint(e: Ref) { cell(e) }
+}
+module M : Callback {
+  mask footprint(e: Ref)
+}

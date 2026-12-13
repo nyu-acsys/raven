@@ -1,0 +1,75 @@
+field value: Int
+field entries: Int
+
+inv cell(x: Ref) { exists v: Int :: own(x.value, v) }
+inv log(x: Ref) { exists n: Int :: own(x.entries, n) }
+
+// The interface of callbacks: each implementation chooses its environment, and what
+// `call` may open.
+interface Callback {
+  rep type Env
+  pred env(e: Env)
+  mask footprint(e: Env)
+  lemma call(e: Env) requires env(e) ensures env(e) opens footprint(e)
+}
+
+// Verified once, for every callback.
+module Apply[C: Callback] {
+  lemma apply(e: C.Env)
+    requires C.env(e)
+    ensures C.env(e)
+    opens C.footprint(e)
+  {
+    C.call(e)
+  }
+}
+
+// `footprint` is left to its default: what `call` opens, `cell(e)`, although `env(e)`
+// also holds `log(e)`.
+module Touch : Callback {
+  rep type Env = Ref
+  pred env(e: Env) { cell(e) && log(e) }
+  lemma call(e: Env) {
+    unfold env(e)
+    unfold cell(e)
+    fold cell(e)
+    fold env(e)
+  }
+}
+
+module ApplyTouch = Apply[Touch]
+
+// The instance needs `cell(x)` only, so `log(x)` may stay open across it.
+lemma record(x: Ref)
+  requires Touch.env(x) && log(x)
+  ensures Touch.env(x) && log(x)
+  opens cell(x), log(x)
+{
+  unfold log(x)
+  ApplyTouch.apply(x)
+  fold log(x)
+}
+
+// An interface may define a member itself. Its implementations inherit the definition,
+// and clients see it even behind sealing.
+interface Fixed {
+  mask footprint(x: Ref) { cell(x) }
+  lemma call(x: Ref) requires cell(x) ensures cell(x) opens footprint(x)
+}
+
+module Sealed :> Fixed {
+  lemma call(x: Ref) {
+    unfold cell(x)
+    fold cell(x)
+  }
+}
+
+lemma record_sealed(x: Ref)
+  requires cell(x) && log(x)
+  ensures cell(x) && log(x)
+  opens cell(x), log(x)
+{
+  unfold log(x)
+  Sealed.call(x)
+  fold log(x)
+}

@@ -1,0 +1,84 @@
+field f: Int
+
+func nonnegative(x: Int) returns (b: Bool) { x >= 0 }
+field count: Int where nonnegative
+
+proc fractional_read(x: Ref, value: Int) returns (actual: Int)
+  requires own(x.f, value, 0.5)
+  ensures actual == value && own(x.f, value, 0.5)
+{
+  actual := x.f;
+}
+
+proc write_via_alias(x: Ref, y: Ref, z: Ref, value: Int)
+  requires x == y && x != z && value >= 0
+  requires own(x.count, 7) && own(z.count, 9)
+  ensures own(x.count, value) && own(z.count, 9)
+{
+  y.count := value;
+  var actual := x.count;
+  assert actual == value;
+}
+
+proc combine_halves(x: Ref, y: Ref)
+  requires own(x.f, 7, 0.5) && own(y.f, 7, 0.5)
+{
+  if (x == y) {
+    assert owns_full: own(x.f, 7, 1.0);
+    exhale own(x.f, 7, 1.0);
+  } else {
+    exhale own(x.f, 7, 0.5) && own(y.f, 7, 0.5);
+  }
+}
+
+proc branch_suffix(choice: Bool)
+{
+  var result := 0;
+  if (choice) {
+    result := 1;
+  } else {
+    result := 2;
+  }
+  assert suffix: result == (choice ? 1 : 2);
+  havoc result;
+  assume result == 9;
+  assert result == 9;
+}
+
+proc guarded_transfer(x: Ref, take: Bool)
+  requires own(x.f, 7, 1.0)
+{
+  exhale take ==> own(x.f, 7, 1.0);
+  assert !take ==> own(x.f, 7, 1.0);
+  exhale !take ==> own(x.f, 7, 1.0);
+}
+
+proc inferred_witness(x: Ref, value: Int)
+  requires own(x.f, value, 1.0)
+{
+  exhale exists v: Int :: own(x.f, v, 1.0);
+}
+
+pred bounded(x: Ref) {
+  exists v: Int, k: Int :: own(x.f, v, 1.0) && v <= k
+}
+
+proc refold(x: Ref)
+  requires bounded(x)
+  ensures bounded(x)
+{
+  unfold bounded(x);
+  fold bounded(x);
+}
+
+module AbstractLattice[M: Library.LatticeResourceAlgebra] {
+  ghost field resource: M
+
+  proc persistent_chunk(x: Ref, chunk: M)
+    requires own(x.resource, chunk)
+    ensures own(x.resource, chunk)
+  {
+    exhale own(x.resource, chunk);
+    exhale own(x.resource, chunk);
+  }
+}

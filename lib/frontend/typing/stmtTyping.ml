@@ -516,8 +516,29 @@ let rec check_basic call_decl (basic_stmt : Stmt.basic_stmt_desc) (stmt_loc : Lo
   | Use use_desc -> check_use use_desc call_decl stmt_loc disam_tbl
   | New new_desc -> check_new new_desc stmt_loc disam_tbl ~is_ghost_scope
   | Call call_desc -> check_call call_desc call_decl stmt_loc disam_tbl ~is_ghost_scope
-  | AUAction _au_action_kind ->
-      internal_error stmt_loc "Did not expect AU action stmts in AST at this stage."
+  (* The body of a loop is checked again as its procedure's: the action is checked again
+     in its source form. A token belongs to the procedure that binds it, which a loop's
+     procedure never is. *)
+  | AUAction { auaction_kind = BindAU _ } -> expected_atomic_procedure_error stmt_loc
+  | AUAction { auaction_kind } ->
+      let action ident args =
+        Expr.mk_app ~loc:stmt_loc ~typ:Type.any (Var (QualIdent.from_ident ident)) args
+      in
+      let tuple es = Expr.mk_tuple ~loc:stmt_loc es in
+      let lhs, rhs =
+        match auaction_kind with
+        | OpenAU { token; proc_args; lhs; _ } ->
+            ( List.map lhs ~f:Expr.to_qual_ident,
+              action Predefs.openAU_ident [ token; tuple proc_args ] )
+        | CommitAU { token; proc_args; proc_rets } ->
+            ([], action Predefs.commitAU_ident [ token; tuple proc_args; tuple proc_rets ])
+        | AbortAU { token; proc_args } ->
+            ([], action Predefs.abortAU_ident [ token; tuple proc_args ])
+        | BindAU _ -> ([], action Predefs.bindAU_ident [])
+      in
+      check_basic call_decl
+        (Stmt.Assign { assign_lhs = lhs; assign_rhs = rhs; assign_is_init = false })
+        stmt_loc disam_tbl
   | Snapshot _ ->
       internal_error stmt_loc "Did not expect snapshot stmts in AST at this stage."
   | Fpu fpu_desc -> check_fpu fpu_desc disam_tbl
@@ -526,6 +547,22 @@ let rec check_basic call_decl (basic_stmt : Stmt.basic_stmt_desc) (stmt_loc : Lo
       lift
         (ext_hooks.type_check_basic_stmt call_decl stmt_ext expr_list stmt_loc disam_tbl
            (ext_stmt_functs ~is_ghost_scope disam_tbl))
+
+(** Whether [expr] calls a procedure or lemma. *)
+and is_procedure_call (expr : expr) : bool t =
+  let open Rewriter.Syntax in
+  match expr with
+  | App (Var name, _, _) ->
+      let+ found = Rewriter.resolve_and_find_opt name in
+      begin match found with
+      | Some (_, symbol) ->
+          begin match Rewriter.Symbol.orig_symbol symbol with
+          | CallDef { call_decl = { call_decl_kind = Proc | Lemma; _ }; _ } -> true
+          | _ -> false
+          end
+      | None -> false
+      end
+  | _ -> Rewriter.return false
 
 (** A declaration of a local variable. *)
 and check_var_def (var_def : Stmt.var_def) (call_decl : Callable.call_decl)
@@ -568,12 +605,18 @@ and check_var_def (var_def : Stmt.var_def) (call_decl : Callable.call_decl)
             | _ -> Type.meet var_decl.var_type Type.any
             end
         | Some expr ->
-            let+ expr =
-              disambiguate_and_check_expr expr
-                (var_decl.var_type |> Type.set_ghost var_ghost)
-                disam_tbl ~allow_proc_call:true
-            in
-            Expr.to_type expr
+            let* procedure_call = is_procedure_call expr in
+            (* A typed variable initialized by a call is checked as the call's target,
+               which may leave out the callee's trailing implicit returns. *)
+            if procedure_call && not (Type.equal var_decl.var_type Type.any) then
+              Rewriter.return var_decl.var_type
+            else
+              let+ expr =
+                disambiguate_and_check_expr expr
+                  (var_decl.var_type |> Type.set_ghost var_ghost)
+                  disam_tbl ~allow_proc_call:true
+              in
+              Expr.to_type expr
       in
       let var_type =
         if Type.equal var_decl.var_type Type.any then var_type else var_decl.var_type
@@ -730,6 +773,7 @@ and check_assign (assign_desc : Stmt.assign_desc) (call_decl : Callable.call_dec
                     call_lhs = assign_desc.assign_lhs;
                     call_name = proc_qual_ident;
                     call_args = args;
+                    call_implicit_args = [];
                     call_is_spawn = false;
                     call_is_init = assign_desc.assign_is_init;
                     call_precond_given = false;
@@ -885,6 +929,16 @@ and check_use (use_desc : Stmt.use_desc) (call_decl : Callable.call_decl)
     | _ -> expected_predicate_error stmt_loc use_name
   in
 
+  let () =
+    if
+      Poly.(use_desc.use_kind = Fold)
+      && not
+           (List.is_empty use_desc.use_declarations
+           && List.is_empty use_desc.use_initializations)
+    then
+      Error.type_error stmt_loc
+        "A binding declaration is only allowed in unfold statements"
+  in
   let exists_vars =
     Option.value pred_def ~default:(Expr.mk_unit Loc.dummy) |> Expr.existential_vars_type
   in
@@ -908,6 +962,43 @@ and check_use (use_desc : Stmt.use_desc) (call_decl : Callable.call_decl)
 
   let* use_args = ExprTyping.check_args stmt_loc true pred_decl use_args in
 
+  let () =
+    if Poly.(use_desc.use_kind = Unfold) then
+      ignore
+        (List.fold use_desc.use_witnesses_or_binds
+           ~init:(Set.empty (module Ident))
+           ~f:(fun seen (name, _) ->
+             if Set.mem seen name then
+               Error.type_error (Ident.to_loc name) "Duplicate unfold binding target";
+             Set.add seen name))
+  in
+  let* disam_tbl =
+    Rewriter.List.fold_left use_desc.use_declarations ~init:disam_tbl
+      ~f:(fun disam_tbl declaration ->
+        let* source_type =
+          match
+            List.Assoc.find use_desc.use_witnesses_or_binds declaration.Type.var_name
+              ~equal:Ident.equal
+          with
+          | Some (App (Var witness, [], _)) when QualIdent.is_local witness ->
+              find_type (QualIdent.unqualify witness)
+          | Some expression -> expected_local_identifier_error (Expr.to_loc expression)
+          | None -> Error.internal_error declaration.var_loc "Missing unfold initializer"
+        in
+        let declaration =
+          if Type.equal declaration.var_type Type.any then
+            { declaration with var_type = Type.set_ghost true source_type }
+          else declaration
+        in
+        let definition =
+          Stmt.{ var_decl = declaration; var_init = None; var_is_free = NotFree }
+        in
+        let+ _, disam_tbl =
+          check_var_def definition call_decl declaration.var_loc disam_tbl
+            (Stmt.VarDef definition) ~is_ghost_scope:true
+        in
+        disam_tbl)
+  in
   let+ use_witnesses_or_binds =
     Rewriter.List.map use_desc.use_witnesses_or_binds ~f:(fun (i, e) ->
         match use_desc.use_kind with
@@ -921,22 +1012,34 @@ and check_use (use_desc : Stmt.use_desc) (call_decl : Callable.call_decl)
             match e with
             | App (Var qual_ident, [], _) when QualIdent.is_local qual_ident ->
                 let* ty = find_type (QualIdent.unqualify qual_ident) in
-                let* ie =
-                  disambiguate_and_check_expr
-                    (Expr.mk_var
-                       ~typ:(Type.mk_any (Ident.to_loc i))
-                       (QualIdent.from_ident i))
-                    (Type.set_ghost true Type.any)
-                    disam_tbl
+                let* name, declaration =
+                  get_assign_lhs ~is_ghost_scope:true ~is_ghost_cmd:true disam_tbl
+                    ~is_init:(Stmt.use_binding_is_init use_desc i)
+                    (QualIdent.from_ident i)
                 in
-                let+ ie =
-                  ExprTyping.check_assignment_target ie (Type.set_ghost true ty)
+                let+ _ =
+                  ExprTyping.check_assignment_target
+                    (Expr.set_loc (Expr.from_var_decl declaration) (Ident.to_loc i))
+                    (Type.set_ghost true ty)
                 in
-                (Expr.to_ident ie, e)
+                (QualIdent.unqualify name, e)
             | _ -> expected_local_identifier_error (Expr.to_loc e)))
   in
-
-  (Stmt.Use { use_desc with use_name; use_args; use_witnesses_or_binds }, disam_tbl)
+  let use_initializations =
+    List.filter_map (List.zip_exn use_desc.use_witnesses_or_binds use_witnesses_or_binds)
+      ~f:(fun ((original, _), (name, _)) ->
+        if Stmt.use_binding_is_init use_desc original then Some name else None)
+  in
+  ( Stmt.Use
+      {
+        use_desc with
+        use_name;
+        use_args;
+        use_witnesses_or_binds;
+        use_declarations = [];
+        use_initializations;
+      },
+    disam_tbl )
 
 (** An allocation. *)
 and check_new (new_desc : Stmt.new_desc) (stmt_loc : location)
@@ -1008,6 +1111,8 @@ and check_call (call_desc : Stmt.call_desc) (call_decl : Callable.call_decl)
     ExprTyping.check_returns stmt_loc ~is_ghost_scope ~is_call:true call_decl
       call_lhs_expr
   in
+  (* The arguments of implicit parameters, [_] for an omitted one, go apart. *)
+  let* call_desc = split_implicit_args call_decl call_desc stmt_loc in
   let is_ghost =
     is_ghost_scope
     ||
@@ -1019,20 +1124,71 @@ and check_call (call_desc : Stmt.call_desc) (call_decl : Callable.call_decl)
   let* _ = Rewriter.enter_ghost is_ghost in
   (* [check_returns] has checked that a ghost result goes to a ghost target. *)
   let returns_ghost = Type.is_ghost (Callable.return_type call_decl) in
+  (* The arguments given by position, up to the first omitted one, are checked as the
+     callee's formals; the implicit ones after it apart. *)
+  let positional, rest = Callable.positional_args call_decl call_desc in
   let* call_expr =
-    Expr.App (Var call_desc.call_name, call_desc.call_args, Expr.mk_attr stmt_loc Type.any)
+    Expr.App (Var call_desc.call_name, positional, Expr.mk_attr stmt_loc Type.any)
     |> fun expr ->
     disambiguate_and_check_expr expr
       (Type.any |> Type.set_ghost (is_ghost || returns_ghost))
       disam_tbl ~allow_proc_call:true
   in
+  let* rest =
+    Rewriter.List.map rest ~f:(fun ((formal : Type.var_decl), arg) ->
+        match arg with
+        | None -> Rewriter.return None
+        | Some arg ->
+            let+ arg =
+              disambiguate_and_check_expr arg
+                (Type.set_ghost true formal.var_type)
+                disam_tbl
+            in
+            Some arg)
+  in
   let+ _ = Rewriter.exit_ghost in
 
   match call_expr with
   | App (Var call_name, call_args, _expr_attr) ->
-      let call_desc = { call_desc with call_lhs; call_name; call_args } in
+      let checked =
+        Callable.normalized call_decl
+          { call_desc with call_args; call_implicit_args = [] }
+      in
+      let call_desc =
+        {
+          checked with
+          call_lhs;
+          call_name;
+          call_implicit_args =
+            Stmt.given_implicit_args
+              { checked with call_implicit_args = checked.call_implicit_args @ rest };
+        }
+      in
       (Stmt.Call call_desc, disam_tbl)
   | _ -> failwith "Unexpected error during type checking."
+
+(** [call_desc] with the arguments written for implicit parameters of [call_decl] apart,
+    [_] for an omitted one. *)
+and split_implicit_args (call_decl : Callable.call_decl) (call_desc : Stmt.call_desc)
+    (loc : location) : Stmt.call_desc t =
+  let omitted = function
+    | Expr.App (Var qual_ident, [], _) ->
+        QualIdent.is_local qual_ident
+        && String.equal (Ident.name (QualIdent.unqualify qual_ident)) "_"
+    | _ -> false
+  in
+  (* Too many or too few arguments are reported with the explicit ones. *)
+  let split = Callable.normalized call_decl call_desc in
+  if List.exists split.call_args ~f:omitted then
+    omitted_explicit_argument_error loc call_decl.call_decl_name
+  else
+    Rewriter.return
+      {
+        split with
+        call_implicit_args =
+          List.map split.call_implicit_args ~f:(fun e ->
+              Option.bind e ~f:(fun e -> Option.some_if (not (omitted e)) e));
+      }
 
 (** A frame-preserving update. *)
 and check_fpu (fpu_desc : Stmt.fpu_desc) (disam_tbl : DisambiguationTbl.t) :
@@ -1146,7 +1302,8 @@ let coerce_outputs ~loc basic_stmt =
         let* callable = Rewriter.find_and_reify_callable call.call_name in
         let+ outputs =
           destinations ~is_init:call.call_is_init call.call_lhs
-            callable.call_decl.call_decl_returns
+            (* Implicit trailing returns left out are bound by the call. *)
+            (List.take callable.call_decl.call_decl_returns (List.length call.call_lhs))
         in
         ( Stmt.Call { call with call_lhs = List.map outputs ~f:fst },
           List.filter_map outputs ~f:snd )
@@ -1171,12 +1328,23 @@ let coerce_outputs ~loc basic_stmt =
                 | None -> Error.internal_error loc "Missing predicate witness type"
               in
               let+ output, assignment =
-                destination ~is_init:false (QualIdent.from_ident name)
-                  (Type.set_ghost true typ)
+                destination
+                  ~is_init:(Stmt.use_binding_is_init use name)
+                  (QualIdent.from_ident name) (Type.set_ghost true typ)
               in
               ((QualIdent.unqualify output, value), assignment))
         in
-        ( Stmt.Use { use with use_witnesses_or_binds = List.map outputs ~f:fst },
+        ( Stmt.Use
+            {
+              use with
+              use_witnesses_or_binds = List.map outputs ~f:fst;
+              use_initializations =
+                List.filter_map (List.zip_exn use.use_witnesses_or_binds outputs)
+                  ~f:(fun ((original, _), ((output, _), assignment)) ->
+                    if Stmt.use_binding_is_init use original || Option.is_some assignment
+                    then Some output
+                    else None);
+            },
           List.filter_map outputs ~f:snd )
     | AUAction { auaction_kind = OpenAU action } when not (List.is_empty action.lhs) ->
         let* callable = Rewriter.find_and_reify_callable action.proc_qi in

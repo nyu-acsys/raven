@@ -11,9 +11,9 @@ interface Resource {
 module Actual : Resource {
   inv shared(x: Ref) { cell(root) }
   lemma touch(x: Ref) {
-    unfold shared(x);
-    unfold cell(root);
-    fold cell(root);
-    fold shared(x);
+    unfold shared(x)
+    unfold cell(root)
+    fold cell(root)
+    fold shared(x)
   }
 }

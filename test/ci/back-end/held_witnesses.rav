@@ -1,0 +1,56 @@
+// The arguments of a held instance witness the existentials of a later exhale or
+// assertion.
+interface Cb {
+  type T
+  pred p(a: List[T], b: List[T], r: Bool)
+}
+
+module M[C: Cb] {
+  proc h(x: Bool) returns (r: Bool)
+    ensures exists d: List[C.T], u: List[C.T] :: C.p(d, u, r) && (r ==> u == List.nil)
+  {
+    assume false;
+  }
+
+  proc g(y: Bool)
+    requires exists d: List[C.T], u: List[C.T] :: C.p(d, u, y)
+  {
+    assume false;
+  }
+
+  // The precondition of a later call.
+  proc chain() {
+    var b := h(true);
+    g(b);
+  }
+
+  // A postcondition.
+  proc forward(x: Bool) returns (r: Bool)
+    ensures exists d: List[C.T], u: List[C.T] :: C.p(d, u, r) && (r ==> u == List.nil)
+  {
+    r := h(x);
+  }
+
+  // An assertion.
+  proc asserted() {
+    var b := h(true);
+    assert exists d: List[C.T], u: List[C.T] :: C.p(d, u, b) && (b ==> u == List.nil);
+    g(b);
+  }
+
+  // An instance from the precondition.
+  proc given(a: List[C.T], b: List[C.T])
+    requires C.p(a, b, true)
+  {
+    g(true);
+  }
+
+  // An instance whose other arguments are equal only on this path.
+  proc guarded(a: List[C.T], b: List[C.T], c: Bool)
+    requires C.p(a, b, c)
+  {
+    if (!c) {
+      g(false);
+    }
+  }
+}

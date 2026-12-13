@@ -10,8 +10,8 @@ checked: an LSP diagnostic is displayed in the document it is reported against, 
 one has nowhere else to go.
 
   $ dune exec -- raven --lsp-mode -q ./lsp_related_loc.rav | sed 's|"file":"[^"]*/lsp/|"file":"|g; s|},{|}\n{|g'
-  [{"file":"included/lsp_iface.rav","start_line":7,"start_col":13,"end_line":7,"end_col":24,"kind":"RelatedLoc","message":["Lemma compCommute inherited from axiom MiniRA.compCommute"]}
-  {"file":"./lsp_related_loc.rav","start_line":6,"start_col":10,"end_line":6,"end_col":10,"kind":"Verification","message":["A postcondition may not hold at this return point"]}
+  [{"file":"./lsp_related_loc.rav","start_line":6,"start_col":10,"end_line":6,"end_col":10,"kind":"Verification","message":["A postcondition may not hold at this return point"]}
+  {"file":"included/lsp_iface.rav","start_line":7,"start_col":13,"end_line":7,"end_col":24,"kind":"RelatedLoc","message":["Lemma compCommute inherited from axiom MiniRA.compCommute"]}
   {"file":"included/lsp_iface.rav","start_line":8,"start_col":59,"end_line":8,"end_col":83,"kind":"RelatedLoc","message":["This assertion may not hold"]}]
 
 The message a related location used to be replaced with is gone entirely.

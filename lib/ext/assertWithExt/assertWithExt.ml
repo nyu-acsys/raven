@@ -4,22 +4,17 @@ open Util
 open ExtApi
 
 (** Implements [assert e with { proof }], Raven's natural-deduction-style construct for
-    proving a quantified (or plain) fact `e` via an auxiliary ghost proof block that is
-    checked in isolation and then discarded, so its scratch work never pollutes the
-    surrounding SMT state -- see docs/ext/README.md and CLAUDE.md for the general
-    extension-API shape this follows.
+    proving a quantified (or plain) fact [e] with a ghost proof block.
 
-    Soundness of the "prove once, discard the proof, keep only the conclusion" pattern
-    below crucially depends on `e` being *pure* (no `own`/predicate/AU content): the
-    surviving branch just `assume`s `e`, with nothing debiting whatever resource the proof
-    consumed on its own (discarded) branch. This is enforced by type-checking `e` against
-    `Type.bool` rather than the wider `Type.perm` ordinary assert/assume specs accept.
-    When `e` is headed by `forall`, the bound variables are additionally forced `const` in
-    the proof's scope, so the proof can't pin them to a specific witness and then
-    illegitimately generalize; `exists`-headed goals leave them mutable, since the proof
-    computing a concrete witness is exactly how existential introduction works and needs
-    no such restriction. This is a core Raven construct, enabled by default (folded into
-    `RavenCore` in lib/ext/ext.ml), not one more `--extension` choice. *)
+    A pure [e] is proved on a branch that is then discarded, and assumed on the other, so
+    the proof's scratch work never reaches the surrounding state. When [e] is headed by
+    [forall], the bound variables are forced [const] in the proof's scope, so the proof
+    can't pin them to a specific witness and then illegitimately generalize; for an
+    [exists], the proof assigns the witnesses. Assuming a resource assertion would create
+    its resources, so a resource [e] is proved in place instead: the proof runs as ghost
+    code whose effects stay, and [e] is asserted with the witnesses it assigned. A
+    universally quantified resource assertion would need the proof's effects for every
+    instance at once, and is not supported. *)
 module AssertWithExt (Cont : Ext) = struct
   (* Every hook defaults to Cont's; only the ones actually overridden below need a
      definition. *)
@@ -101,6 +96,52 @@ module AssertWithExt (Cont : Ext) = struct
      type_check_contract_ext/check_contract_ext_group_compatible: no type_ext/expr_ext/
      BasicStmtExt/contract_ext constructors here, so Cont's default is used. *)
 
+  (** [assert e with { proof }] for a pure [e]: the proof, run with the bound variables
+      [vardefs] on a branch that ends in [assume false], and [e] assumed on the other. *)
+  let discarded_proof ~loc (spec : Stmt.spec) ~vardefs ~proof ~assert_stmt =
+    let assume_false = Stmt.mk_assume_expr ~loc (Expr.mk_bool ~loc false) in
+    let checks_block =
+      Stmt.mk_block_stmt ~loc ~kind:Stmt.Ghost
+        (vardefs @ [ proof; assert_stmt; assume_false ])
+    in
+    let nondet_var =
+      Type.
+        {
+          var_name = Ident.fresh loc "$nondet";
+          var_loc = loc;
+          var_type = Type.bool |> Type.set_ghost true;
+          var_const = true;
+          var_ghost = true;
+          var_implicit = false;
+        }
+    in
+    let nondet_var_def =
+      Stmt.
+        {
+          stmt_desc =
+            Basic
+              (VarDef { var_decl = nondet_var; var_init = None; var_is_free = NotFree });
+          stmt_loc = loc;
+        }
+    in
+    (* The whole block is type-checked in one pass, so that the synthesized locals are
+       registered as symbols like any other. *)
+    let cond_stmt =
+      Stmt.
+        {
+          stmt_desc =
+            Cond
+              {
+                cond_test = Some (Expr.from_var_decl nondet_var);
+                cond_then = Stmt.mk_assume_spec ~loc spec;
+                cond_else = checks_block;
+                cond_if_assumes_false = false;
+              };
+          stmt_loc = loc;
+        }
+    in
+    Stmt.mk_block_stmt ~loc ~kind:Stmt.Ghost [ nondet_var_def; cond_stmt ]
+
   let type_check_stmt_ext (call_decl : Callable.call_decl) (stmt_ext : Stmt.stmt_ext)
       (loc : location) (disam_tbl : ProgUtils.DisambiguationTbl.t)
       (type_check_stmt_functs : type_check_stmt_functs) :
@@ -139,70 +180,26 @@ module AssertWithExt (Cont : Ext) = struct
           Stmt.mk_assert_expr ~loc:(Expr.to_loc e1) ?name:spec.spec_name
             ~spec_error:spec.spec_error e1
         in
-        let assume_false = Stmt.mk_assume_expr ~loc (Expr.mk_bool ~loc false) in
-        let checks_block =
-          Stmt.mk_block_stmt ~loc ~kind:Stmt.Ghost
-            (vardefs @ [ proof; assert_stmt; assume_false ])
-        in
-        let nondet_var =
-          Type.
-            {
-              var_name = Ident.fresh loc "$nondet";
-              var_loc = loc;
-              var_type = Type.bool |> Type.set_ghost true;
-              var_const = true;
-              var_ghost = true;
-              var_implicit = false;
-            }
-        in
-        let nondet_var_def =
-          Stmt.
-            {
-              stmt_desc =
-                Basic
-                  (VarDef
-                     { var_decl = nondet_var; var_init = None; var_is_free = NotFree });
-              stmt_loc = loc;
-            }
-        in
-        (* [spec]'s own [spec_form] is still the raw, not-yet-type-checked goal here --
-           reused as-is for the `assume` below: type-checking the whole synthesized
-           block in one pass (rather than type-checking [spec_form] separately, as a
-           previous version of this code did) is what lets an ordinary [VarDef] like
-           the ones above -- including this one -- go through the same VarDef-to-Havoc
-           conversion, symbol registration, and ghost-scope propagation that
-           [StmtTyping.check] gives any other statement; splitting the checks across
-           two separate calls left the synthesized `$nondet` local never actually
-           registered as a symbol. *)
-        let assume_spec_stmt = Stmt.mk_assume_spec ~loc spec in
-        let cond_stmt =
-          Stmt.
-            {
-              stmt_desc =
-                Cond
-                  {
-                    cond_test = Some (Expr.from_var_decl nondet_var);
-                    cond_then = assume_spec_stmt;
-                    cond_else = checks_block;
-                    cond_if_assumes_false = false;
-                  };
-              stmt_loc = loc;
-            }
-        in
-        let whole_block =
-          Stmt.mk_block_stmt ~loc ~kind:Stmt.Ghost [ nondet_var_def; cond_stmt ]
-        in
-        (* Type-checking [assume_spec_stmt]'s [spec.spec_form] here goes through the
-           ordinary [Spec (Assume, _)] path, which checks it against [Type.perm] --
-           the same wide expected type ordinary `assume`/`assert` accept. That's too
-           permissive for what `with` claims to prove (see the module doc comment
-           above): restrict it to [Type.bool] explicitly first, so an impure
-           (`Perm`-typed, e.g. predicate) goal is rejected here rather than silently
-           accepted and then unsoundly `assume`d for free below. *)
-        let* _ =
-          type_check_stmt_functs.disambiguate_and_check_expr spec.spec_form
-            (Type.bool |> Type.set_ghost true)
+        (* A pure goal is proved on a discarded branch and then assumed; a resource goal
+           is proved in place, since assuming it would create the resource. *)
+        let* typed =
+          type_check_stmt_functs.disambiguate_and_check_expr spec.spec_form Type.perm
             disam_tbl
+        in
+        let pure = Type.equal (Expr.to_type typed |> Type.set_ghost false) Type.bool in
+        let* whole_block =
+          if pure then
+            Rewriter.return (discarded_proof ~loc spec ~vardefs ~proof ~assert_stmt)
+          else
+            match spec.spec_form with
+            | Expr.Binder (Expr.Forall, _, _, _, _) ->
+                Error.unsupported_error loc
+                  "A 'with' proof of a universally quantified resource assertion is not \
+                   supported yet"
+            | _ ->
+                Rewriter.return
+                  (Stmt.mk_block_stmt ~loc ~kind:Stmt.Ghost
+                     (vardefs @ [ proof; assert_stmt ]))
         in
         let+ whole_block, disam_tbl =
           type_check_stmt_functs.check_stmt call_decl whole_block disam_tbl

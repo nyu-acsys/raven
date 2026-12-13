@@ -180,17 +180,17 @@ proc fill(a: Array[Int], x: Int, implicit ghost m: Map[Int, Int])
   requires arr(a, m)
   ensures arr(a, { i: Int :: 0 <= i && i < length(a) ? x : m[i] })
 {
-  unfold arr(a, m);
-  var i := 0;
+  unfold arr(a, m)
+  var i := 0
   while (i < length(a))
     invariant 0 <= i && i <= length(a)
     invariant forall j: Int :: {loc(a, j)} 0 <= j && j < i ==> own(a[j], x)
     invariant forall j: Int :: {loc(a, j)} i <= j && j < length(a) ==> own(a[j], m[j])
   {
-    a[i] := x;
-    i := i + 1;
+    a[i] := x
+    i := i + 1
   }
-  fold arr(a, { i: Int :: 0 <= i && i < length(a) ? x : m[i] });
+  fold arr(a, { i: Int :: 0 <= i && i < length(a) ? x : m[i] })
 }
 ```
 

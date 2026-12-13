@@ -37,6 +37,8 @@ for it. It occupies the same layer as tools such as [Boogie](https://www.microso
 [Why3](https://www.why3.org/), and [Viper](https://www.pm.inf.ethz.ch/research/viper.html), a
 target that front-end tools compile *to*, rather than a language you ship production code in.
 But unlike these tools, Raven treats concurrency as a first-class concern rather than something layered on afterwards.
+[Caravan](https://nyu-acsys.github.io/caravan/), a verifier for multicore OCaml, is one such
+front-end tool built on Raven.
 
 Raven is also usable directly, and is designed to be teachable: the [tutorial](/tutorial/) takes a
 single running example from a plain integer to a lock-protected object shared across threads.

@@ -12,9 +12,9 @@ whatever it ran before.
   > } | dune exec -- raven --server > answers
   $ cat answers
   {"id":1,"exit":0,"stdout":"Verification successful.\n","stderr":""}
-  {"id":2,"exit":1,"stdout":"","stderr":"[Error] File \"fail/fpu_fail.rav\", line 7, columns 2-14:\n7 |   fpu(x.f, 4);\n      ^^^^^^^^^^^^\nVerification Error: This update may not be frame-preserving.\n"}
+  {"id":2,"exit":1,"stdout":"","stderr":"[Error] File \"fail/fpu_fail.rav\", line 7, columns 2-13:\n7 |   fpu(x.f, 4)\n      ^^^^^^^^^^^\nVerification Error: This update may not be frame-preserving.\n"}
   {"id":3,"exit":0,"stdout":"Verification successful.\n","stderr":""}
-  {"id":4,"exit":1,"stdout":"","stderr":"[Error] File \"fail/fpu_fail.rav\", line 7, columns 2-14:\n7 |   fpu(x.f, 4);\n      ^^^^^^^^^^^^\nVerification Error: This update may not be frame-preserving.\n"}
+  {"id":4,"exit":1,"stdout":"","stderr":"[Error] File \"fail/fpu_fail.rav\", line 7, columns 2-13:\n7 |   fpu(x.f, 4)\n      ^^^^^^^^^^^\nVerification Error: This update may not be frame-preserving.\n"}
   {"id":null,"error":"Not a request: not a request"}
   {"id":5,"error":"No such directory: /no/such/directory"}
 

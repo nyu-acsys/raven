@@ -30,3 +30,12 @@ proc unproved(x: Ref)
 {
   cut own(x.f, 2, 1.0);
 }
+
+proc arm_assumption(guard: Bool, p: Bool)
+  requires p
+{
+  if (guard) {
+    cut true;
+    assert p;
+  }
+}

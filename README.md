@@ -3,13 +3,13 @@
 </p>
 
 <p align="center">
-  <img alt="Version 1.7.0" src="https://img.shields.io/badge/version-1.7.0-green.svg"/>
+  <img alt="Version 1.8.0" src="https://img.shields.io/badge/version-1.8.0-green.svg"/>
   <a href="https://nyu-acsys.github.io/raven/"><img alt="Project page" src="https://img.shields.io/badge/docs-nyu--acsys.github.io%2Fraven-blue.svg"/></a>
   <a href="https://raw.githubusercontent.com/nyu-acsys/raven/master/LICENSE"><img alt="MIT licensed" src="https://img.shields.io/badge/license-MIT-blue.svg"/></a>
   <a href="https://github.com/nyu-acsys/raven/actions/workflows/ci.yml"><img alt="ci" src="https://github.com/nyu-acsys/raven/actions/workflows/ci.yml/badge.svg?branch=main"/></a>
 </p>
 
-Raven is an intermediate verification language and SMT-based deductive verifier based on concurrent separation logic. It is intended as an intermediate layer for building program verification tools that target concurrent programs. Raven can also be used as a standalone educational tool.
+Raven is an intermediate verification language and SMT-based deductive verifier based on concurrent separation logic. It is intended as an intermediate layer for building program verification tools that target concurrent programs, such as [Caravan](https://nyu-acsys.github.io/caravan/), a verifier for multicore OCaml. Raven can also be used as a standalone educational tool.
 
 > **[nyu-acsys.github.io/raven](https://nyu-acsys.github.io/raven/)** — project page, with an introduction to the language and a [hands-on tutorial](https://nyu-acsys.github.io/raven/tutorial/). This file covers installing, running and developing Raven itself.
 
@@ -69,7 +69,7 @@ Verification successful.
 $ docker run --rm raven test/ci/front-end/fail/tuple.rav
 Raven version 1.x.y
 [Error] File "test/ci/front-end/fail/tuple.rav", line 7, columns 20-22:
-7 |     var zz: Int := x#2;
+7 |     var zz: Int := x#2
                         ^^
 Type Error: Tuple index 2 is out of bounds; (Int, Bool) has 2 component(s).
 ```
@@ -80,8 +80,8 @@ $ docker run --rm --entrypoint cat raven test/ci/front-end/bool_perm_ite.rav
 field f: Int
 
 proc p(x: Ref) {
-    inhale !true ? true : own(x.f, 1, 1.0);
-    exhale true ?  own(x.f, 1, 1.0) : true;
+  inhale !true ? true : own(x.f, 1, 1.0)
+  exhale true ?  own(x.f, 1, 1.0) : true
 }
 ```
 The complete suite of Raven's examples can be browsed at [test](./test) in this repository.
@@ -106,7 +106,7 @@ Building Raven requires [`opam`](https://opam.ocaml.org/) (>= 2.1.0), OCaml (5.x
 ```
 $ git clone https://github.com/nyu-acsys/raven.git
 $ cd ./raven
-$ opam switch create raven 5.2.0
+$ opam switch create raven 5.5.0
 $ eval $(opam env)
 $ opam install . --deps-only --with-test
 $ dune build; dune install; dune runtest
@@ -124,9 +124,9 @@ Here is a failing example:
 ```
 $ raven test/ci/back-end/fail/fpu_fail.rav
 Raven version 1.x.y
-[Error] File "test/ci/back-end/fail/fpu_fail.rav", line 7, columns 2-14:
-7 |   fpu(x.f, 4);
-      ^^^^^^^^^^^^
+[Error] File "test/ci/back-end/fail/fpu_fail.rav", line 7, columns 2-13:
+7 |   fpu(x.f, 4)
+      ^^^^^^^^^^^
 Verification Error: This update may not be frame-preserving.
 ```
 
@@ -188,9 +188,12 @@ Other flags useful during development: `--typeonly` (type-check only), `--verbos
 Run `raven --help` for the full, authoritative option list. A few of the most commonly used flags:
 - `--extension=VAL` (`default`, `eris`, or `auto`) — select a front-end extension; `auto` picks it from the extension-specific syntax the program uses.
 - `--typeonly` — type-check the input without running verification.
+- `--backend=vcg|symbolic` — choose verification condition generation (`vcg`, the default) or symbolic execution (`symbolic`).
 - `--smt-timeout=VAL` (default `10000`) — timeout per SMT query, in ms. Use `0` for no timeout.
+- `--branch-timeout=VAL` (default `5`) — Z3 timeout in ms for each symbolic branch feasibility check, capped by `--smt-timeout` when it is positive. Use `0` to skip feasibility checks and explore both arms. The engine also explores an arm whenever its feasibility check times out or is inconclusive.
+- `--symbolic-joins` — experimentally join straight-line branches with matching resource keys and permission snapshots, or join paths after each has proved the same `cut` summary. A failed proof that used an ordinary join before a cut is retried with those joins disabled. Use with `--backend=symbolic`.
 - `--max-errors=VAL` (default `20`, no limit with `--lsp-mode`) — stop after this many errors. Use `0` for no limit.
-- `--counterexamples` — show a counterexample for each failed check.
+- `--counterexamples` — show counterexamples for failed checks. Symbolic execution includes the owned heap at statement entry and available and requested chunks for a failing point transfer.
 - `--cache-dir=DIR` — skip members verified before whose dependencies are unchanged.
 - `--server` — answer runs requested on stdin, for editors, keeping the library checked between them.
 - `--only=NAME` — verify only one member, module or interface, such as `M.p`, or one named assertion, such as `M.p.a` for `assert a: ...` in `M.p`.

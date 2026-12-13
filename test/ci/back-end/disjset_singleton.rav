@@ -1,0 +1,38 @@
+module IntSet = Library.DisjSet[Int]
+
+ghost field tickets: IntSet
+
+func ticket(i: Int) returns (r: IntSet.T) {
+  IntSet.set({i + 1})
+}
+
+lemma singleton_pair(i: Int, j: Int)
+  requires i != j
+{
+  assert disjoint: IntSet.valid(IntSet.comp(ticket(i), ticket(j)));
+  assert !IntSet.valid(IntSet.comp(ticket(i), ticket(i)));
+  assert IntSet.frame(ticket(i), ticket(i)) == IntSet.id;
+  assert !IntSet.valid(IntSet.frame(ticket(i), ticket(j)));
+}
+
+module RefSet = Library.DisjSet[Ref]
+
+lemma singleton_references(x: Ref, y: Ref)
+  requires x != y
+{
+  assert RefSet.valid(RefSet.comp(RefSet.set({x}), RefSet.set({y})));
+}
+
+proc add_ticket(x: Ref, i: Int, ghost held: Set[Int])
+  requires own(x.tickets, IntSet.set(held)) && !held[i]
+  ensures own(x.tickets, IntSet.set(held[i := true]))
+{
+  inhale own(x.tickets, IntSet.set({i}));
+}
+
+proc remove_ticket(x: Ref, i: Int, ghost held: Set[Int])
+  requires own(x.tickets, IntSet.set(held)) && held[i]
+  ensures own(x.tickets, IntSet.set(held[i := false]))
+{
+  exhale own(x.tickets, IntSet.set({i}));
+}

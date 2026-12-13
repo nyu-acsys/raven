@@ -17,6 +17,6 @@ module CountingStack : Stack[Int] {
 }
 
 lemma two_pushes() {
-  val s := CountingStack.push(CountingStack.push(CountingStack.empty, 1), 2);
-  assert CountingStack.size(s) == 2;
+  val s := CountingStack.push(CountingStack.push(CountingStack.empty, 1), 2)
+  assert CountingStack.size(s) == 2
 }

@@ -12,18 +12,25 @@ type t = {
 let declarations equations = equations.declarations
 let upper_bound equations name = Map.find equations.required_upper_bounds name
 
-let instantiate formals actual_args mask =
-  let supplied = Int.min (List.length formals) (List.length actual_args) in
+(** [mask] of a callee with the formals [formals], instantiated with the arguments
+    [given], [None] for an omitted one; entries are cut at the first argument that
+    mentions an omitted formal. *)
+let instantiate_given formals (given : Expr.t option list) mask =
+  let rec pairs acc formals given =
+    match (formals, given) with
+    | f :: formals, Some a :: given -> pairs ((f, a) :: acc) formals given
+    | _ :: formals, None :: given -> pairs acc formals given
+    | _ -> List.rev acc
+  in
+  let supplied = pairs [] formals given in
   let renaming =
-    List.fold2_exn (List.take formals supplied)
-      (List.take actual_args supplied)
+    List.fold supplied
       ~init:(Map.empty (module QualIdent))
-      ~f:(fun renaming formal actual ->
+      ~f:(fun renaming (formal, actual) ->
         Map.set renaming ~key:(QualIdent.from_ident formal.Type.var_name) ~data:actual)
   in
   let supplied_formals =
-    List.take formals supplied
-    |> List.map ~f:(fun formal -> formal.Type.var_name)
+    List.map supplied ~f:(fun (formal, _) -> formal.Type.var_name)
     |> Set.of_list (module Ident)
   in
   List.map mask ~f:(fun (head, args) ->
@@ -34,6 +41,9 @@ let instantiate formals actual_args mask =
       in
       (head, List.map args ~f:(fun arg -> Expr.alpha_renaming arg renaming)))
   |> Callable.mask_canon
+
+let instantiate formals actual_args mask =
+  instantiate_given formals (List.map actual_args ~f:Option.some) mask
 
 let expand by_name upper_bounds mask =
   List.concat_map mask ~f:(fun ((head, args) as entry) ->

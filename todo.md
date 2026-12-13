@@ -1,3 +1,8 @@
+3 dec, 2026:
+- [ ] Show the failing part of a failed `assert`: other checks report the failing conjunct
+    of the asserted expression, or of an inline predicate it applies, as a related
+    location, but `assert` reports only the statement.
+
 24 nov, 2026:
 - [x] Add checked invariant-dependency bounds for opaque predicates, including an
     empty bound for sealed execution contexts, so fresh-region grants need no

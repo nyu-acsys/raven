@@ -1,10 +1,10 @@
 module M {
 
   proc p() {
-    var x: (Int, Bool) := (1, true);
-    var y: Int := x#0;
-    var z: Bool := x#1;
-    var zz: Int := x#2;
+    var x: (Int, Bool) := (1, true)
+    var y: Int := x#0
+    var z: Bool := x#1
+    var zz: Int := x#2
   } 
   
 

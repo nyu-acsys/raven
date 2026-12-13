@@ -1,0 +1,21 @@
+field f: Int
+
+// A cut must discard disjointness inferred from the old heap.
+proc cut_forgets_disjointness(x: Ref, y: Ref)
+  requires own(x.f, 1, 1.0)
+  requires own(y.f, 2, 1.0)
+{
+  x.f := 3;
+  var v := y.f;
+  assert v == 2;
+  cut true;
+  assert x != y;
+}
+
+// Fractional chunks can alias and must not imply disjointness.
+proc halves_may_alias(x: Ref, y: Ref)
+  requires own(x.f, 1, 0.5)
+  requires own(y.f, 1, 0.5)
+{
+  assert x != y;
+}

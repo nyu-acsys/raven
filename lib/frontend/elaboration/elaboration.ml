@@ -32,6 +32,22 @@ let rec rewrite_stmt_error_msg call_id (stmt : Stmt.t) : Stmt.t Rewriter.t =
       Rewriter.Stmt.descend ~f:(rewrite_stmt_error_msg call_id) stmt
   | _ -> Rewriter.Stmt.descend ~f:(rewrite_stmt_error_msg call_id) stmt
 
+(** [spec], of the callable [name], with the error [error], its primary one unless it has
+    one: its errors so far may be only related locations, such as the member it is
+    inherited from. *)
+let with_primary_error ~name (spec : Stmt.spec) error =
+  let related_only =
+    List.for_all spec.spec_error ~f:(fun e ->
+        match e (QualIdent.from_ident name) (Expr.to_loc spec.spec_form) with
+        | Error.RelatedLoc, _, _ -> true
+        | _ -> false)
+  in
+  {
+    spec with
+    spec_error =
+      (if related_only then error :: spec.spec_error else spec.spec_error @ [ error ]);
+  }
+
 let rewrite_callable_error_msg (call : Callable.t) : Callable.t Rewriter.t =
   let open Rewriter.Syntax in
   let call_decl = call |> Callable.to_decl in
@@ -47,7 +63,7 @@ let rewrite_callable_error_msg (call : Callable.t) : Callable.t Rewriter.t =
             spec.spec_form |> Expr.to_loc,
             "This is the postcondition that may not hold" )
         in*)
-        { spec with spec_error = spec.spec_error @ [ error ] })
+        with_primary_error ~name:call_decl.call_decl_name spec error)
   in
   let call_decl_precond =
     List.map call_decl.call_decl_precond ~f:(fun spec ->
@@ -61,7 +77,7 @@ let rewrite_callable_error_msg (call : Callable.t) : Callable.t Rewriter.t =
             spec.spec_form |> Expr.to_loc,
             "This is the precondition that may not hold" )
         in*)
-        { spec with spec_error = spec.spec_error @ [ error ] })
+        with_primary_error ~name:call_decl.call_decl_name spec error)
   in
   let call_decl = { call_decl with call_decl_postcond; call_decl_precond } in
   let+ call_def =
@@ -98,8 +114,9 @@ let rec normalize_expr_binders (expr : expr) =
           Expr.Binder (binder, vars, triggers, body, attr)
       end
 
-(* Replaces each application of an inline predicate by its body. [seen] holds the inline
-   predicates being expanded, so that one met again is recursive. *)
+(* Replaces each application of an inline predicate by its body, which keeps its locations,
+   so errors in it point at the definition. [seen] holds the inline predicates being
+   expanded, so that one met again is recursive. *)
 let rec rewrite_inline_preds_expr seen (expr : expr) : expr Rewriter.t =
   let open Rewriter.Syntax in
   match expr with
@@ -164,13 +181,83 @@ let rec rewrite_inline_preds_expr seen (expr : expr) : expr Rewriter.t =
 
           let* body = normalize_expr_binders body in
           let new_body =
-            Expr.mk_binder ~loc ~typ:(Expr.to_type expr) Exists new_dropped_args
+            Expr.mk_binder ~loc:(Expr.to_loc body) ~typ:(Expr.to_type expr) Exists
+              new_dropped_args
               (Expr.freshen_bound_vars (Expr.alpha_renaming body new_renaming_map))
           in
           rewrite_inline_preds_expr (Set.add seen qual_ident) new_body
       | _ -> Rewriter.Expr.descend expr ~f:(rewrite_inline_preds_expr seen)
     end
   | _ -> Rewriter.Expr.descend expr ~f:(rewrite_inline_preds_expr seen)
+
+(* The applications of inline predicates in [expr], with their locations. *)
+let inline_applications (expr : expr) =
+  let open Rewriter.Syntax in
+  let rec applications found (expr : expr) =
+    match expr with
+    | App (Var name, args, _) ->
+        List.fold args ~init:((name, Expr.to_loc expr) :: found) ~f:applications
+    | App (_, args, _) -> List.fold args ~init:found ~f:applications
+    | Binder (_, _, _, body, _) -> applications found body
+  in
+  let+ inline =
+    Rewriter.List.map
+      (List.rev (applications [] expr))
+      ~f:(fun (name, loc) ->
+        let+ resolved = Rewriter.resolve_and_find_opt ~read_only:true name in
+        match
+          Option.map resolved ~f:(fun (_, symbol) -> Rewriter.Symbol.orig_symbol symbol)
+        with
+        | Some
+            (CallDef
+               {
+                 call_decl = { call_decl_kind = Pred; call_decl_is_inline = true; _ };
+                 call_def = FuncDef { func_body = Some _ };
+               }) ->
+            Some (name, loc)
+        | _ -> None)
+  in
+  List.filter_opt inline
+
+(* [spec] with a related location at each application of an inline predicate in it, whose
+   expansion reports failures in the definition, unless its error is reported there. *)
+let with_inline_uses (spec : Stmt.spec) =
+  let open Rewriter.Syntax in
+  match spec.spec_error with
+  | [] -> Rewriter.return spec
+  | primary :: _ ->
+      let+ uses = inline_applications spec.spec_form in
+      let errors =
+        List.filter_map uses ~f:(fun (name, loc) ->
+            (* A location independent of where the spec is checked is the spec's own. *)
+            let _, reported, _ = primary name Loc.dummy in
+            Option.some_if (not (Loc.equal reported loc))
+            @@ Stmt.mk_const_spec_error
+                 ( Error.RelatedLoc,
+                   loc,
+                   Printf.sprintf
+                     !"This application of inline predicate %{Ident} may not hold"
+                     (QualIdent.unqualify name) ))
+      in
+      { spec with spec_error = spec.spec_error @ errors }
+
+(* [callable] with [with_inline_uses] applied to its contract and statements. *)
+let rewrite_inline_uses (callable : Callable.t) =
+  let open Rewriter.Syntax in
+  let rec stmt (s : Stmt.t) =
+    match s.stmt_desc with
+    | Basic (Spec (kind, spec)) ->
+        let+ spec = with_inline_uses spec in
+        { s with stmt_desc = Basic (Spec (kind, spec)) }
+    | _ -> Rewriter.Stmt.descend s ~f:stmt
+  in
+  let decl = callable.call_decl in
+  let* call_decl_precond = Rewriter.List.map decl.call_decl_precond ~f:with_inline_uses in
+  let* call_decl_postcond =
+    Rewriter.List.map decl.call_decl_postcond ~f:with_inline_uses
+  in
+  Rewriter.Callable.rewrite_stmts ~f:stmt
+    { callable with call_decl = { decl with call_decl_precond; call_decl_postcond } }
 
 (* Exposes inline wrappers only when their bodies retain the pointwise encoding. *)
 let rec pointwise_inline_body seen variable expr =
@@ -809,9 +896,7 @@ let rec rewrite_contract_ext_call_args (sm : scc_map) (stmt : Stmt.t) : Stmt.t R
       if not (same_scc sm caller callee) then Rewriter.return stmt
       else
         let* decl = Rewriter.Symbol.reify_callable_decl symbol in
-        let _, omitted =
-          List.split_n decl.call_decl_formals (List.length call_desc.call_args)
-        in
+        let omitted = Callable.omitted_formals decl call_desc in
         if List.is_empty decl.call_decl_contract_ext || List.is_empty omitted then
           Rewriter.return stmt
         else
@@ -833,9 +918,16 @@ let rec rewrite_contract_ext_call_args (sm : scc_map) (stmt : Stmt.t) : Stmt.t R
                 in
                 var)
           in
-          let args = call_desc.call_args @ List.map witnesses ~f:Expr.from_var_decl in
+          let completed =
+            Callable.fill_implicit_args decl call_desc ~fill:(fun formal ->
+                List.zip_exn omitted witnesses
+                |> List.find_map ~f:(fun ((omitted : Type.var_decl), witness) ->
+                    Option.some_if
+                      (Ident.equal omitted.var_name formal.Type.var_name)
+                      (Expr.from_var_decl witness)))
+          in
           let subst =
-            List.zip_exn decl.call_decl_formals args
+            Callable.call_arguments decl completed
             |> List.map ~f:(fun (var, arg) ->
                 (QualIdent.from_ident var.Type.var_name, arg))
             |> Map.of_alist_exn (module QualIdent)
@@ -857,13 +949,7 @@ let rec rewrite_contract_ext_call_args (sm : scc_map) (stmt : Stmt.t) : Stmt.t R
           in
           Rewriter.return
             (Stmt.mk_block_stmt ~loc
-               [
-                 bind;
-                 {
-                   stmt with
-                   stmt_desc = Basic (Call { call_desc with call_args = args });
-                 };
-               ])
+               [ bind; { stmt with stmt_desc = Basic (Call completed) } ])
   | _ ->
       Rewriter.Stmt.rewrite_expressions_top ~f:Rewriter.return
         ~c:(rewrite_contract_ext_call_args sm)
@@ -907,7 +993,11 @@ let rec rewrite_contract_ext_calls (sm : scc_map) (caller_call_decl : Callable.c
         let same_scc_here = same_scc sm caller_qual_ident callee_qual_ident in
         let+ extra_stmts =
           ext_hooks.rewrite_contract_ext_call caller_call_decl callee_call_decl
-            same_scc_here call_desc.call_args loc
+            same_scc_here
+            (Option.value
+               (Callable.complete_args callee_call_decl call_desc)
+               ~default:call_desc.call_args)
+            loc
         in
         match extra_stmts with
         | [] -> stmt
@@ -944,6 +1034,26 @@ let rewrite_atomic_callable_token (c : Callable.t) : Callable.t Rewriter.t =
               Rewriter.introduce_symbol
                 (Module.VarDef
                    { var_decl = atomic_token_var; var_init = None; var_is_free = NotFree })
+            in
+            let committed (formal : Type.var_decl) =
+              {
+                formal with
+                var_name = ProgUtils.au_committed_ident ~loc formal.var_name;
+                var_loc = loc;
+                var_implicit = false;
+                var_ghost = true;
+              }
+            in
+            let* () =
+              Rewriter.List.iter (ProgUtils.committed_implicits c.call_decl)
+                ~f:(fun formal ->
+                  Rewriter.introduce_symbol
+                    (Module.VarDef
+                       {
+                         var_decl = committed formal;
+                         var_init = None;
+                         var_is_free = NotFree;
+                       }))
             in
 
             Rewriter.return c)
@@ -1197,6 +1307,7 @@ let rec elaborate_phase_1 (m : Module.t) : (Module.t * scc_map) Rewriter.t =
   Logs.debug (fun m1 ->
       m1 "Elaboration.elaborate_phase_1: Starting rewrite_inline_preds_expr on module %a"
         Ident.pr m.mod_decl.mod_decl_name);
+  let* m = Rewriter.Module.rewrite_callables ~f:rewrite_inline_uses m in
   let* m =
     Rewriter.Module.rewrite_expressions
       ~f:(rewrite_inline_preds_expr (Set.empty (module QualIdent)))

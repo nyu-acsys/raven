@@ -1,0 +1,32 @@
+field value: Int
+field lock: Ref
+
+inv guard(m: Ref) { own(m.value, 0, 1.0) }
+pred handle(x: Ref, m: Ref) { own(x.lock, m, 1.0) }
+
+proc touch(x: Ref, implicit ghost m: Ref)
+  requires handle(x, m) && guard(m)
+  ensures handle(x, m)
+  opens guard(m)
+{
+  unfold guard(m);
+  fold guard(m);
+}
+
+// Two guard instances: the call's m is not determined.
+proc ambiguous(x: Ref, implicit ghost m0: Ref, implicit ghost m1: Ref)
+  requires handle(x, m0) && guard(m0) && guard(m1)
+  ensures handle(x, m0)
+  opens guard(m0), guard(m1)
+{
+  touch(x);
+}
+
+// The one instance in the mask is not the precondition's.
+proc other(x: Ref, implicit ghost m0: Ref, implicit ghost m1: Ref)
+  requires handle(x, m0) && guard(m0) && guard(m1)
+  ensures handle(x, m0)
+  opens guard(m1)
+{
+  touch(x);
+}

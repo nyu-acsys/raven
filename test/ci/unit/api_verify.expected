@@ -25,6 +25,11 @@ proc incr(x: Ref)
 verified: false
 postcondition at line 2: A postcondition may not hold at this return point
 
+By symbolic execution:
+verified: true
+verified: false
+postcondition at line 2: A postcondition may not hold at this return point
+
 type S = data {
   case some(v: Int)
   case none()

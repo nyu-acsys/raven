@@ -55,6 +55,7 @@ const SIDEBAR_LABELS: Record<string, string> = {
 
   'sec:linearizability-to-client': 'Linearizability, stated to a client',
   'sec:au-mechanics': 'The mechanics: bindAU/openAU/abortAU/commitAU',
+  'sec:private-postconditions': 'Private postconditions',
   'sec:token-direct': 'Threading a token through a retry loop directly',
   'sec:composing-atomic-contracts': 'Composing atomic contracts',
   'sec:atomic-call-during-invariant-access': 'Atomic calls during invariant accesses',
@@ -105,6 +106,7 @@ const SIDEBAR_LABELS: Record<string, string> = {
   'sec:module-checked-views': 'Checked module views',
   'sec:module-namespace-contracts': 'Invariant masks across modules',
   'sec:invariant-regions': 'Invariant regions',
+  'sec:mask-members': 'Masks defined by implementations',
   'sec:overload-resolution': 'Choosing a definition',
   'sec:overload-imports': 'Imports and shadowing',
   'sec:overload-symbols': 'Symbolic infix functions',

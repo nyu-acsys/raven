@@ -15,6 +15,12 @@ type sequence = { name : string; term : expr; length : qual_ident; index : qual_
 (** A variable whose type has the functions of a sequence, whose elements are read with
     them, since the type itself is opaque to the solver. *)
 
+let sequence_queries ~sequence_functions variables =
+  List.filter_map variables ~f:(fun (name, term) ->
+      Option.map
+        (sequence_functions (Expr.to_type term))
+        ~f:(fun (length, index) -> { name; term; length; index }))
+
 type query = {
   variables : (string * expr) list;  (** By their source names. *)
   references : (string * expr) list;  (** The variables that are references. *)
@@ -37,8 +43,9 @@ let query ~(heap_field : string -> string option)
   let named (var : var_decl) = (Ident.name var.var_name, Expr.from_var_decl var) in
   let generated (var : var_decl) = String.contains (Ident.name var.var_name) '$' in
   let variables = List.filter state ~f:(fun var -> not (generated var)) in
+  let named_variables = List.map variables ~f:named in
   {
-    variables = List.map variables ~f:named;
+    variables = named_variables;
     references =
       List.filter_map variables ~f:(fun var ->
           Option.some_if (Type.equal var.var_type Type.ref) (named var));
@@ -47,15 +54,7 @@ let query ~(heap_field : string -> string option)
           Option.map
             (heap_field (Ident.name var.var_name))
             ~f:(fun field -> (field, Expr.from_var_decl var)));
-    sequences =
-      List.filter_map variables ~f:(fun var ->
-          Option.map (sequence_functions var.var_type) ~f:(fun (length, index) ->
-              {
-                name = Ident.name var.var_name;
-                term = Expr.from_var_decl var;
-                length;
-                index;
-              }));
+    sequences = sequence_queries ~sequence_functions named_variables;
     candidates =
       List.filter (List.rev branches) ~f:(fun branch ->
           not (List.Assoc.mem arms branch.id ~equal:Int.equal));
@@ -207,6 +206,28 @@ let abstract_values (names : (string, string) Hashtbl.t) (atom : string) : strin
           Hashtbl.set names ~key:atom ~data:name;
           Some name)
 
+let model_reference null_value =
+  let names = Hashtbl.create (module String) in
+  (match null_value with
+  | Sexp.Atom null -> Hashtbl.set names ~key:null ~data:"null"
+  | List _ -> ());
+  abstract_values names
+
+let variable_lines ~reference ~sequences variables values =
+  (* A sequence by its elements, and its length if not all are shown. *)
+  let sequence name =
+    List.find_map sequences ~f:(fun (sequence_name, length, elements) ->
+        Option.some_if
+          (String.equal sequence_name name)
+          (let shown = List.map elements ~f:(render ~reference) in
+           if List.length shown < length then
+             Printf.sprintf "[%s, …] (length %d)" (String.concat ~sep:", " shown) length
+           else Printf.sprintf "[%s]" (String.concat ~sep:", " shown)))
+  in
+  List.map2_exn variables values ~f:(fun (name, _) value ->
+      Printf.sprintf "%s = %s" name
+        (Option.value (sequence name) ~default:(render ~reference value)))
+
 (** The counterexample of [query] given the [values] of its [terms]: one line per
     variable, and per field of a reference that the procedure has permission to. *)
 let lines ?(sequences = []) (query : query) (values : Sexp.t list) : string list =
@@ -215,27 +236,9 @@ let lines ?(sequences = []) (query : query) (values : Sexp.t list) : string list
   match rest with
   | [] -> []
   | null_value :: field_values ->
-      let names = Hashtbl.create (module String) in
-      (match null_value with
-      | Atom null -> Hashtbl.set names ~key:null ~data:"null"
-      | List _ -> ());
-      let reference = abstract_values names in
-      (* A sequence by its elements, and its length if not all are shown. *)
-      let sequence name =
-        List.find_map sequences ~f:(fun (sequence_name, length, elements) ->
-            Option.some_if
-              (String.equal sequence_name name)
-              (let shown = List.map elements ~f:(render ~reference) in
-               if List.length shown < length then
-                 Printf.sprintf "[%s, …] (length %d)"
-                   (String.concat ~sep:", " shown)
-                   length
-               else Printf.sprintf "[%s]" (String.concat ~sep:", " shown)))
-      in
+      let reference = model_reference null_value in
       let variables =
-        List.map2_exn query.variables variable_values ~f:(fun (name, _) value ->
-            Printf.sprintf "%s = %s" name
-              (Option.value (sequence name) ~default:(render ~reference value)))
+        variable_lines ~reference ~sequences query.variables variable_values
       in
       let fields =
         if List.is_empty query.heaps then []
@@ -280,11 +283,11 @@ let has_else (text : string) : bool =
             (String.lstrip (String.drop_prefix text (i + 1)))
             ~prefix:"else")
 
-(** What the arm of [branch] that is taken is called, if it is a source [if] or [while]:
-    lowering generates conditionals of its own. An [if] without [else] skips its [then]
-    arm. *)
-let arm_label (branch : branch) (taken : bool) : string option =
-  Option.bind (Loc.source_text branch.stmt_loc) ~f:(fun text ->
+(** What the arm taken of the conditional at [stmt_loc] is called, if it is a source [if]
+    or [while]: lowering generates conditionals of its own. An [if] without [else] skips
+    its [then] arm. *)
+let arm_label ~(stmt_loc : Loc.t) (taken : bool) : string option =
+  Option.bind (Loc.source_text stmt_loc) ~f:(fun text ->
       let text = String.lstrip text in
       if String.is_prefix text ~prefix:"if" then
         Some (if taken then "then" else if has_else text then "else" else "skipped")
@@ -292,11 +295,12 @@ let arm_label (branch : branch) (taken : bool) : string option =
         Some (if taken then "iterates" else "exits")
       else None)
 
-(** Where to show the arm taken of [branch]: at its condition, if it has a location. *)
-let branch_loc (branch : branch) : Loc.t =
-  let test_loc = Expr.to_loc branch.test in
-  if String.equal (Loc.file_name test_loc) (Loc.file_name branch.stmt_loc) then test_loc
-  else branch.stmt_loc
+(** Where to show the arm taken of the conditional at [stmt_loc]: at its [test], if it has
+    a location. *)
+let branch_loc ~(stmt_loc : Loc.t) (test : expr) : Loc.t =
+  let test_loc = Expr.to_loc test in
+  if String.equal (Loc.file_name test_loc) (Loc.file_name stmt_loc) then test_loc
+  else stmt_loc
 
 (** The arms the failing path takes at the [candidates] of [query], given the values of
     their tests: of those whose enclosing arm is on the path, and are in the source. *)
@@ -313,11 +317,41 @@ let taken_branches (query : query) (test_values : Sexp.t list) : (Loc.t * string
       | Atom (("true" | "false") as truth) when on_path ->
           let truth = String.equal truth "true" in
           Hashtbl.set taken ~key:branch.id ~data:truth;
-          Option.map (arm_label branch truth) ~f:(fun label -> (branch_loc branch, label))
+          Option.map (arm_label ~stmt_loc:branch.stmt_loc truth) ~f:(fun label ->
+              (branch_loc ~stmt_loc:branch.stmt_loc branch.test, label))
       | _ -> None)
 
 type t = { lines : string list; branches : (Loc.t * string) list }
 (** A counterexample: one line per value, and the arms its path takes. *)
+
+let collect_sequences sequences ~get_values =
+  let call f args = Expr.mk_app ~typ:Type.any (Var f) args in
+  let lengths =
+    if List.is_empty sequences then None
+    else get_values (List.map sequences ~f:(fun s -> call s.length [ s.term ]))
+  in
+  let lengths =
+    Option.value_map lengths ~default:[] ~f:(fun lengths ->
+        List.filter_map (List.zip_exn sequences lengths) ~f:(fun (s, length) ->
+            Option.bind
+              (int_of (expand_lets length))
+              ~f:(fun n -> Option.some_if (n >= 0) (s, n))))
+  in
+  let element_terms =
+    List.concat_map lengths ~f:(fun (s, n) ->
+        List.init (min n max_elements) ~f:(fun i ->
+            call s.index [ s.term; Expr.mk_int i ]))
+  in
+  let elements =
+    if List.is_empty element_terms then Some []
+    else Option.map (get_values element_terms) ~f:(List.map ~f:(fun v -> expand_lets v))
+  in
+  match elements with
+  | None -> []
+  | Some elements ->
+      List.folding_map lengths ~init:elements ~f:(fun remaining (s, n) ->
+          let mine, rest = List.split_n remaining (min n max_elements) in
+          (rest, (s.name, n, mine)))
 
 (** The counterexample of [query] that the model gives through [get_values]: after the
     values of the [terms] and of the tests of the conditionals, the lengths of the
@@ -329,40 +363,177 @@ let collect (query : query) ~(get_values : expr list -> Sexp.t list option) : t 
   | None -> { lines = []; branches = [] }
   | Some values ->
       let values, test_values = List.split_n values (List.length base) in
-      let call f args = Expr.mk_app ~typ:Type.any (Var f) args in
-      let lengths =
-        if List.is_empty query.sequences then None
-        else get_values (List.map query.sequences ~f:(fun s -> call s.length [ s.term ]))
-      in
-      let lengths =
-        Option.value_map lengths ~default:[] ~f:(fun lengths ->
-            List.filter_map (List.zip_exn query.sequences lengths) ~f:(fun (s, length) ->
-                Option.bind
-                  (int_of (expand_lets length))
-                  ~f:(fun n -> Option.some_if (n >= 0) (s, n))))
-      in
-      let element_terms =
-        List.concat_map lengths ~f:(fun (s, n) ->
-            List.init (min n max_elements) ~f:(fun i ->
-                call s.index [ s.term; Expr.mk_int i ]))
-      in
-      let elements =
-        if List.is_empty element_terms then Some []
-        else
-          Option.map (get_values element_terms) ~f:(List.map ~f:(fun v -> expand_lets v))
-      in
-      let sequences =
-        match elements with
-        | None -> []
-        | Some elements ->
-            List.folding_map lengths ~init:elements ~f:(fun remaining (s, n) ->
-                let mine, rest = List.split_n remaining (min n max_elements) in
-                (rest, (s.name, n, mine)))
-      in
+      let sequences = collect_sequences query.sequences ~get_values in
       {
         lines = lines ~sequences query values;
         branches = taken_branches query test_values;
       }
+
+type path_arm = { stmt_loc : Loc.t; test : expr; on_path : expr; taken : expr }
+(** An arm a symbolic path takes at the conditional at [stmt_loc] with the source [test]:
+    the then arm where [taken] holds, if [on_path] holds. *)
+
+(** The arms the path takes at [arms], in order, given the values of their [on_path] and
+    [taken] terms. *)
+let symbolic_branches (arms : path_arm list) values : (Loc.t * string) list =
+  List.filter_map
+    (List.zip_exn arms (List.chunks_of values ~length:2))
+    ~f:(fun (arm, values) ->
+      match List.map values ~f:expand_lets with
+      | [ Atom "true"; Atom (("true" | "false") as taken) ] ->
+          Option.map
+            (arm_label ~stmt_loc:arm.stmt_loc (String.equal taken "true"))
+            ~f:(fun label -> (branch_loc ~stmt_loc:arm.stmt_loc arm.test, label))
+      | _ -> None)
+
+type symbolic_cell = {
+  family : Expr.resource_family;
+  key : expr;
+  chunk : expr;
+  is_identity : expr;
+}
+
+type resource_check = {
+  family : Expr.resource_family;
+  key : expr;
+  held : expr;
+  held_is_identity : expr;
+  requested : expr;
+}
+
+let resource_name (family : Expr.resource_family) =
+  match family with
+  | FieldResource name -> QualIdent.to_string_user name
+  | PredicateResource name -> "predicate " ^ QualIdent.to_string_user name
+  | AtomicUpdateResource name -> "atomic update " ^ QualIdent.to_string_user name
+
+let resource_at_key ~reference (family : Expr.resource_family) key =
+  let key = render ~reference key in
+  match family with
+  | FieldResource _ -> key ^ "." ^ resource_name family
+  | PredicateResource _ | AtomicUpdateResource _ -> resource_name family ^ " at " ^ key
+
+let symbolic_cells ~reference (cells : symbolic_cell list) values =
+  let seen = Hash_set.Poly.create () in
+  List.filter_map
+    (List.zip_exn cells (List.chunks_of values ~length:3))
+    ~f:(fun (cell, values) ->
+      match values with
+      | [ key; chunk; is_identity ] when not (Sexp.equal is_identity (Atom "true")) ->
+          let family, name =
+            match cell.family with
+            | FieldResource name -> (0, name)
+            | PredicateResource name -> (1, name)
+            | AtomicUpdateResource name -> (2, name)
+          in
+          let entry = (family, QualIdent.to_string name, key) in
+          if Hash_set.mem seen entry then None
+          else begin
+            Hash_set.add seen entry;
+            let name = resource_at_key ~reference cell.family key in
+            let value =
+              match cell.family with
+              | FieldResource _ ->
+                  Option.value
+                    (render_field ~reference chunk)
+                    ~default:(render ~reference chunk)
+              | PredicateResource _ | AtomicUpdateResource _ -> render ~reference chunk
+            in
+            Some (name ^ " = " ^ value)
+          end
+      | _ -> None)
+
+(** A field's chunk at [key] as the [own] predicate that holds it. *)
+let own_field ~reference ~field key (value : Sexp.t) =
+  let own args =
+    Printf.sprintf "own(%s.%s, %s)" key field (String.concat ~sep:", " args)
+  in
+  match value with
+  | List [ Atom chunk; v; p ] when String.equal (base_name chunk) "frac_chunk" ->
+      let p = render ~reference p in
+      own (render ~reference v :: (if String.equal p "1" then [] else [ p ]))
+  | Atom null when String.equal (base_name null) "frac_null" -> "nothing"
+  | value -> own [ render ~reference value ]
+
+(** The resources a failing check finds and asks for. A field's are [own] predicates, with
+    its key named by a [variable] holding it. *)
+let symbolic_checks ~reference ~variable (checks : resource_check list) values =
+  let chunk (family : Expr.resource_family) value =
+    match family with
+    | FieldResource _ ->
+        Option.value (render_field ~reference value) ~default:"no permission"
+    | PredicateResource _ | AtomicUpdateResource _ -> render ~reference value
+  in
+  List.concat_map
+    (List.zip_exn checks (List.chunks_of values ~length:4))
+    ~f:(function
+      | { family = FieldResource field; _ }, [ key; held; held_is_identity; requested ] ->
+          let key = render ~reference key in
+          let key = Option.value (variable key) ~default:key in
+          let own = own_field ~reference ~field:(QualIdent.to_string_user field) key in
+          let available =
+            if Sexp.equal held_is_identity (Atom "true") then "nothing" else own held
+          in
+          [ "available = " ^ available; "requested = " ^ own requested ]
+      | check, [ key; held; _; requested ] ->
+          let name = resource_at_key ~reference check.family key in
+          [
+            name ^ " available = " ^ chunk check.family held;
+            name ^ " requested = " ^ chunk check.family requested;
+          ]
+      | _ -> [])
+
+let collect_symbolic ~variables ~sequence_functions ~(cells : symbolic_cell list)
+    ~(checks : resource_check list) ~(arms : path_arm list)
+    ~(get_values : expr list -> Sexp.t list option) : t option =
+  let cell_terms =
+    List.concat_map cells ~f:(fun c -> [ c.key; c.chunk; c.is_identity ])
+  in
+  let check_terms =
+    List.concat_map checks ~f:(fun c ->
+        [ c.key; c.held; c.held_is_identity; c.requested ])
+  in
+  let arm_terms = List.concat_map arms ~f:(fun arm -> [ arm.on_path; arm.taken ]) in
+  let terms =
+    List.map variables ~f:snd @ [ Expr.mk_null () ] @ cell_terms @ check_terms @ arm_terms
+  in
+  Option.bind (get_values terms) ~f:(fun values ->
+      let values = List.map values ~f:(fun value -> expand_lets value) in
+      let variable_values, rest = List.split_n values (List.length variables) in
+      match rest with
+      | [] -> None
+      | null :: resource_values ->
+          let cell_values, rest = List.split_n resource_values (List.length cell_terms) in
+          let check_values, arm_values = List.split_n rest (List.length check_terms) in
+          let reference = model_reference null in
+          let sequences =
+            collect_sequences (sequence_queries ~sequence_functions variables) ~get_values
+          in
+          let variable_shown =
+            variable_lines ~reference ~sequences variables variable_values
+          in
+          let heap = symbolic_cells ~reference cells cell_values in
+          (* The first variable holding a reference other than null names it. *)
+          let variable shown =
+            if String.equal shown "null" then None
+            else
+              List.find_map (List.zip_exn variables variable_values)
+                ~f:(fun ((name, term), value) ->
+                  Option.some_if
+                    (Type.equal (Expr.to_type term) Type.ref
+                    && String.equal (render ~reference value) shown)
+                    name)
+          in
+          let checks = symbolic_checks ~reference ~variable checks check_values in
+          let section title = function [] -> [] | lines -> title :: lines in
+          Some
+            {
+              lines =
+                variable_shown
+                @ section "Heap at statement entry (model)" heap
+                @ section "Failing resource check (model)" checks;
+              branches = symbolic_branches arms arm_values;
+            })
 
 (** The diagnostic entries of a counterexample, for the error before them: its values, and
     the arm taken at each conditional on its path. *)

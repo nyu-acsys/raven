@@ -80,7 +80,7 @@ and basic_stmt_arities (bs : Stmt.basic_stmt_desc) : Set.M(Int).t =
   | FieldRead frd -> expr_arities frd.field_read_ref
   | FieldWrite fwd -> exprs_arities [ fwd.field_write_ref; fwd.field_write_val ]
   | Havoc _ | Snapshot _ -> empty_arities
-  | Call cd -> exprs_arities cd.call_args
+  | Call cd -> exprs_arities (Stmt.call_exprs cd)
   | Return e -> expr_arities e
   | Use ud ->
       let acc = exprs_arities ud.use_args in
@@ -101,14 +101,14 @@ let var_decl_arities (vd : var_decl) : Set.M(Int).t = type_arities vd.var_type
 let var_decls_arities (vds : var_decl list) : Set.M(Int).t =
   List.fold vds ~init:empty_arities ~f:(fun acc vd -> Set.union acc (var_decl_arities vd))
 
-(** Tuple arity of the combined return value that [Backend.Checker] synthesizes for a
+(** Tuple arities of the combined return value that [Backend.Checker] synthesizes for a
     [Func]/[Pred]/[Invariant] declaration (see [declare_fn] and [check_callable] in
-    checker.ml) -- mirrors [Type.mk_prod]/[Expr.mk_tuple], which only actually build a
-    tuple when there are 2 or more return values. *)
+    checker.ml): a single return value is not wrapped, and no return values give the empty
+    tuple. *)
 let return_tuple_arity (call_decl : Callable.call_decl) : Set.M(Int).t =
-  match call_decl.call_decl_returns with
-  | [] | [ _ ] -> empty_arities
-  | returns -> Set.singleton (module Int) (List.length returns)
+  type_arities
+    (Type.mk_prod call_decl.call_decl_loc
+       (List.map call_decl.call_decl_returns ~f:(fun var -> var.var_type)))
 
 let call_decl_arities (call_decl : Callable.call_decl) : Set.M(Int).t =
   let acc =
@@ -132,6 +132,7 @@ let symbol_arities (sym : Module.symbol) : Set.M(Int).t =
   | DestrDef dd ->
       Set.union (type_arities dd.destr_arg) (type_arities dd.destr_return_type)
   | FieldDef fd -> type_arities fd.field_type
+  | MaskDef md -> var_decls_arities md.mask_formals
   | VarDef vd -> (
       let acc = var_decl_arities vd.var_decl in
       match vd.var_init with None -> acc | Some e -> Set.union acc (expr_arities e))
@@ -146,7 +147,17 @@ let symbol_arities (sym : Module.symbol) : Set.M(Int).t =
       | ProcDef { proc_body } -> (
           match proc_body with None -> acc | Some s -> Set.union acc (stmt_arities s)))
 
-let of_symbols (symbols : Module.symbol list) : int list =
-  List.fold symbols ~init:empty_arities ~f:(fun acc sym ->
-      Set.union acc (symbol_arities sym))
-  |> Set.to_list
+let of_symbols ?(predicate_keys = false) (symbols : Module.symbol list) : int list =
+  let add_symbol acc sym =
+    let acc = Set.union acc (symbol_arities sym) in
+    match sym with
+    | CallDef
+        { call_decl = { call_decl_kind = Pred | Invariant; call_decl_formals; _ }; _ }
+      when predicate_keys ->
+        let key_type =
+          Type.mk_prod Loc.dummy (List.map call_decl_formals ~f:(fun v -> v.var_type))
+        in
+        Set.union acc (type_arities key_type)
+    | _ -> acc
+  in
+  List.fold symbols ~init:empty_arities ~f:add_symbol |> Set.to_list

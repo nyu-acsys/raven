@@ -1,0 +1,291 @@
+// Mask members: budget components that each implementation of an interface defines,
+// explicitly or by default from the bodies of the callables that name them.
+
+field v: Int
+
+inv cell(x: Ref) {
+  exists n: Int :: own(x.v, n, 1.0)
+}
+
+inv other(x: Ref) {
+  exists n: Int :: own(x.v, n, 1.0)
+}
+
+interface Callback {
+  rep type Env
+  mask footprint(e: Env)
+  lemma call(e: Env)
+    opens footprint(e)
+}
+
+// Generic code keeps the member symbolic.
+module Apply[C: Callback] {
+  lemma apply(e: C.Env)
+    opens C.footprint(e)
+  {
+    C.call(e);
+  }
+}
+
+// An explicit definition.
+module Touch : Callback {
+  rep type Env = Ref
+  mask footprint(e: Env) { cell(e) }
+
+  lemma call(e: Env)
+    opens footprint(e)
+  {
+    assume cell(e);
+    unfold cell(e);
+    fold cell(e);
+  }
+}
+
+// The default: what the bodies naming the member open.
+module TouchDefault : Callback {
+  rep type Env = Ref
+
+  lemma call(e: Env)
+    opens footprint(e)
+  {
+    assume cell(e);
+    unfold cell(e);
+    fold cell(e);
+  }
+}
+
+module ApplyTouch = Apply[Touch]
+module ApplyDefault = Apply[TouchDefault]
+
+lemma client(x: Ref)
+  opens cell(x)
+{
+  ApplyTouch.apply(x);
+  ApplyDefault.apply(x);
+}
+
+// An instance reserves only its callback's budget: other invariants may stay open.
+lemma client_holding(x: Ref, y: Ref)
+  requires x != y && cell(y)
+  opens cell(x), cell(y)
+{
+  unfold cell(y);
+  ApplyTouch.apply(x);
+  ApplyDefault.apply(x);
+  fold cell(y);
+}
+
+// Generic code holding an invariant open records a separation requirement, which an
+// application at an unrelated family meets.
+module Holding[C: Callback] {
+  lemma apply(e: C.Env, y: Ref)
+    requires cell(y)
+    opens C.footprint(e), cell(y)
+  {
+    unfold cell(y);
+    C.call(e);
+    fold cell(y);
+  }
+}
+
+module TouchOther : Callback {
+  rep type Env = Ref
+
+  lemma call(e: Env)
+    opens footprint(e)
+  {
+    assume other(e);
+    unfold other(e);
+    fold other(e);
+  }
+}
+
+module HoldingOther = Holding[TouchOther]
+
+// A closure only forwards to a lifted procedure, whose budget its precondition names.
+proc lambda(x: Ref)
+  requires cell(x)
+{
+  unfold cell(x);
+  fold cell(x);
+}
+
+interface Closure {
+  mask m(e: Ref)
+  proc call(e: Ref)
+    opens m(e)
+}
+
+module Forward : Closure {
+  proc call(e: Ref)
+    opens m(e)
+  {
+    assume cell(e);
+    lambda(e);
+  }
+}
+
+module Worker[C: Closure] {
+  proc apply(e: Ref)
+    opens C.m(e)
+  {
+    C.call(e);
+  }
+}
+
+module WorkerForward = Worker[Forward]
+
+proc closure_client(x: Ref)
+  opens cell(x)
+{
+  WorkerForward.apply(x);
+}
+
+// One member named by two callables is their union.
+interface Two {
+  rep type Env
+  mask both(e: Env)
+  lemma first(e: Env)
+    opens both(e)
+  lemma second(e: Env)
+    opens both(e)
+}
+
+module TwoImpl : Two {
+  rep type Env = Ref
+
+  lemma first(e: Env)
+    opens both(e)
+  {
+    assume cell(e);
+    unfold cell(e);
+    fold cell(e);
+  }
+
+  lemma second(e: Env)
+    opens both(e)
+  {
+    assume other(e);
+    unfold other(e);
+    fold other(e);
+  }
+}
+
+module UseTwo[T: Two] {
+  lemma run(e: T.Env)
+    opens T.both(e)
+  {
+    T.first(e);
+    T.second(e);
+  }
+}
+
+module UseTwoImpl = UseTwo[TwoImpl]
+
+lemma union_client(x: Ref)
+  opens cell(x), other(x)
+{
+  UseTwoImpl.run(x);
+}
+
+// An invariant opened at a local is covered by its whole family.
+module Local : Callback {
+  rep type Env = Ref
+
+  lemma call(e: Env)
+    opens footprint(e)
+  {
+    var y: Ref;
+    assume cell(y);
+    unfold cell(y);
+    fold cell(y);
+  }
+}
+
+module ApplyLocal = Apply[Local]
+
+lemma family_client(x: Ref)
+  opens cell
+{
+  ApplyLocal.apply(x);
+}
+
+// Recursion at the member's own parameters adds nothing.
+interface Rec {
+  rep type Env
+  mask m(e: Env)
+  lemma call(e: Env, n: Int)
+    opens m(e)
+}
+
+module RecImpl : Rec {
+  rep type Env = Ref
+
+  lemma call(e: Env, n: Int)
+    opens m(e)
+  {
+    if (n > 0) {
+      call(e, n - 1);
+    }
+    assume cell(e);
+    unfold cell(e);
+    fold cell(e);
+  }
+}
+
+module UseRec[C: Rec] {
+  lemma apply(e: C.Env)
+    opens C.m(e)
+  {
+    C.call(e, 3);
+  }
+}
+
+module UseRecImpl = UseRec[RecImpl]
+
+lemma recursive_client(x: Ref)
+  opens cell(x)
+{
+  UseRecImpl.apply(x);
+}
+
+// An interface may define a member: its implementations inherit the definition, and
+// clients see it even behind a sealed module.
+interface Defined {
+  mask footprint(e: Ref) { cell(e) }
+  lemma call(e: Ref)
+    opens footprint(e)
+}
+
+module SealedTouch :> Defined {
+  lemma call(e: Ref)
+    opens footprint(e)
+  {
+    assume cell(e);
+    unfold cell(e);
+    fold cell(e);
+  }
+}
+
+lemma sealed_client(x: Ref, y: Ref)
+  requires x != y && cell(y)
+  opens cell(x), cell(y)
+{
+  unfold cell(y);
+  SealedTouch.call(x);
+  fold cell(y);
+}
+
+// Generic code knows the definition, so its precondition establishes the separation.
+module HoldingDefined[C: Defined] {
+  lemma apply(e: Ref, y: Ref)
+    requires e != y && cell(y)
+    opens C.footprint(e), cell(y)
+  {
+    unfold cell(y);
+    C.call(e);
+    fold cell(y);
+  }
+}
+
+module HoldingSealed = HoldingDefined[SealedTouch]

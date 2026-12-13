@@ -6,8 +6,8 @@ lemma root_step(x: Int)
   ensures root(x)
   opens root(x)
 {
-  unfold root(x);
-  fold root(x);
+  unfold root(x)
+  fold root(x)
 }
 
 // `child(x)` is open, and it lies in the region `root_step` may open.
@@ -16,7 +16,7 @@ lemma reenter(x: Int)
   ensures root(x) && child(x)
   opens root(x)
 {
-  unfold child(x);
-  root_step(x);
-  fold child(x);
+  unfold child(x)
+  root_step(x)
+  fold child(x)
 }

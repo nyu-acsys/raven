@@ -9,3 +9,17 @@ proc extend(xs: Map[Int, Ref], n: Int)
   ensures forall j: Int :: 0 <= j && j <= n ==> tag(xs[j], j)
 {
 }
+
+inv marker(x: Ref) { true }
+
+interface Indexed {
+  func location(i: Int) returns (x: Ref)
+  auto axiom nonnull()
+    ensures forall i: Int :: {location(i)} location(i) != null
+
+  proc outside_image()
+  {
+    inhale forall i: Int :: {location(i)} marker(location(i));
+    exhale marker(null);
+  }
+}

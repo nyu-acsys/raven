@@ -68,6 +68,7 @@ let keyword_token (keyword : Ast.SourceKeywords.t) : Parser.token =
   | With -> WITH
   | Within -> WITHIN
   | Depends -> DEPENDS
+  | Mask -> MASK
   | While -> WHILE
   | Proph_type -> PROPH
   | Resolve -> RESOLVE

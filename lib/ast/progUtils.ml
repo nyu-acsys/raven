@@ -110,6 +110,31 @@ let au_to_ra_mod_ident ~loc call_ident =
 let callable_au_token_ident ~loc callable_ident =
   Ident.make loc (serialize ("au_token$" ^ Ident.to_string callable_ident)) 0
 
+(** The ghost local of an atomic procedure that holds its implicit parameter [x] as it was
+    when the procedure committed. *)
+let au_committed_ident ~loc (x : Ident.t) =
+  Ident.make loc (serialize (Ident.to_string x ^ "$committed")) 0
+
+(** The implicit parameters of an atomic procedure that its ordinary postconditions see as
+    they were when it committed: those they mention that no ordinary precondition does, as
+    its private postconditions. *)
+let committed_implicits (decl : AstDef.Callable.call_decl) : AstDef.Type.var_decl list =
+  let mentioned specs =
+    Base.List.fold specs
+      ~init:(Set.empty (module Ident))
+      ~f:(fun names (spec : AstDef.Stmt.spec) ->
+        if spec.spec_atomic then names
+        else Set.union names (AstDef.Expr.local_vars spec.spec_form))
+  in
+  if not (AstDef.Callable.is_atomic decl) then []
+  else
+    let in_pre = mentioned decl.call_decl_precond in
+    let in_post = mentioned decl.call_decl_postcond in
+    Base.List.filter decl.call_decl_formals ~f:(fun (formal : AstDef.Type.var_decl) ->
+        formal.var_implicit
+        && Set.mem in_post formal.var_name
+        && not (Set.mem in_pre formal.var_name))
+
 let find_highest_valid_scope_qi loc (qi : qual_ident) : qual_ident t =
   let open Syntax in
   (*Logs.debug (fun m ->
@@ -420,20 +445,36 @@ let get_ra_fpu_allowed_qual_ident (ra_qual_iden : qual_ident) : qual_ident =
 
 (* ======================== *)
 
+let field_utils_prefix = "FieldUtils$"
+let pred_utils_prefix = "PredUtils$"
+let au_utils_prefix = "AUUtils$"
+
 let field_utils_module_ident field_ident : ident =
   Ident.make (Ident.to_loc field_ident)
-    (serialize ("FieldUtils$" ^ Ident.to_string field_ident))
+    (serialize (field_utils_prefix ^ Ident.to_string field_ident))
     0
 
 let pred_utils_module_ident pred_ident : ident =
   Ident.make (Ident.to_loc pred_ident)
-    (serialize ("PredUtils$" ^ Ident.to_string pred_ident))
+    (serialize (pred_utils_prefix ^ Ident.to_string pred_ident))
     0
 
 let au_utils_module_ident callable_ident : ident =
   Ident.make (Ident.to_loc callable_ident)
-    (serialize ("AUUtils$" ^ Ident.to_string callable_ident))
+    (serialize (au_utils_prefix ^ Ident.to_string callable_ident))
     0
+
+(** Whether [module_ident] is the chunk utilities module of a field, predicate or atomic
+    update heap. *)
+let is_heap_utils_module (module_ident : ident) =
+  Base.List.exists [ field_utils_prefix; pred_utils_prefix; au_utils_prefix ]
+    ~f:(fun prefix -> Base.String.is_prefix (Ident.name module_ident) ~prefix)
+
+(** The ghost snapshot of the heaps that an abortable atomic call frames. *)
+let abort_frame_prefix = "$abort_frame"
+
+let is_abort_frame (ident : ident) =
+  Base.String.is_prefix (Ident.name ident) ~prefix:abort_frame_prefix
 
 (* ======================== *)
 
@@ -706,16 +747,6 @@ let pred_param_types pred_name ~returns =
 let pred_in_types pred_name = pred_param_types pred_name ~returns:false
 let pred_out_types pred_name = pred_param_types pred_name ~returns:true
 
-let pred_heap_type pred_name =
-  let open Syntax in
-  let* pred_in_types = pred_in_types pred_name in
-
-  let+ pred_rep_type = get_pred_utils_rep_type pred_name in
-
-  AstDef.Type.mk_map (QualIdent.to_loc pred_name)
-    (AstDef.Type.mk_prod (QualIdent.to_loc pred_name) pred_in_types)
-    (AstDef.Type.mk_var pred_rep_type)
-
 let rec is_expr_pure (expr : expr) : (bool, 'a) t_ext =
   let open Syntax in
   match expr with
@@ -792,23 +823,35 @@ let get_data_destrs_from_constr (qual_ident : qual_ident) : qual_ident list t =
         (AstDef.QualIdent.to_loc qual_ident)
         "expected a constructor definition"
 
-let rec expr_preds_mentioned (expr : AstDef.Expr.t) : (QualIdent.t list, 'a) t_ext =
+let expr_preds_mentioned (expr : AstDef.Expr.t) : (QualIdent.t list, 'a) t_ext =
   let open Syntax in
-  match expr with
-  | App (Var qual_ident, _, _) -> (
-      let+ _, (_, symbol, _) = resolve_and_find qual_ident in
-
-      match symbol with
-      | CallDef c -> (
-          match c.call_decl.call_decl_kind with
-          | Pred | Invariant -> [ qual_ident ]
-          | _ -> [])
-      | _ -> [])
-  | App (_, expr_list, _) ->
-      List.fold_right expr_list ~init:[] ~f:(fun expr acc ->
-          let+ expr_predicates = expr_preds_mentioned expr in
-          expr_predicates @ acc)
-  | Binder (_, _, _, expr, _) -> expr_preds_mentioned expr
+  let rec visit bound (expr : AstDef.Expr.t) =
+    match expr with
+    | App (constr, args, _) ->
+        let* own =
+          match constr with
+          | ResourceView (PredicateResource pred) -> return [ pred ]
+          | Var name when not (Set.mem bound name) -> (
+              let+ _, (_, symbol, _) = resolve_and_find name in
+              match symbol with
+              | CallDef { call_decl = { call_decl_kind = Pred | Invariant; _ }; _ } ->
+                  [ name ]
+              | _ -> [])
+          | _ -> return []
+        in
+        visit_many bound own args
+    | Binder (_, vars, triggers, body, _) ->
+        let bound =
+          Base.List.fold vars ~init:bound ~f:(fun bound vd ->
+              Set.add bound (QualIdent.from_ident vd.var_name))
+        in
+        visit_many bound [] (body :: Base.List.concat triggers)
+  and visit_many bound initial exprs =
+    List.fold_right exprs ~init:initial ~f:(fun expr acc ->
+        let+ preds = visit bound expr in
+        preds @ acc)
+  in
+  visit (Set.empty (module QualIdent)) expr
 
 let stmt_preds_mentioned (s : AstDef.Stmt.t) : (QualIdent.t list, 'a) t_ext =
   let open Syntax in
@@ -1233,8 +1276,9 @@ let non_rep_abstract_member ~(rep_ident : ident option) (symbol : AstDef.Module.
               _;
             } ->
             true
+        (* An implementation may leave a mask member to its default. *)
         | ModDef _ | ModInst _ | TypeDef _ | ConstrDef _ | DestrDef _ | FieldDef _
-        | VarDef _ | CallDef _ ->
+        | MaskDef _ | VarDef _ | CallDef _ ->
             false
       in
       Base.Option.some_if required

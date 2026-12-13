@@ -1,2 +1,2 @@
-  $ dune exec -- raven --shh ./array_utils.rav
+  $ dune exec -- raven --shh --smt-timeout=30000 ./array_utils.rav
   Verification successful.

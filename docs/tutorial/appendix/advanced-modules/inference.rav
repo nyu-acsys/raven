@@ -11,16 +11,16 @@ module Box[T: Library.Type] {
 module BoxTag = Box[Int]
 
 lemma expected_instances() {
-  val inferred: Box[Int] := Box.mkTag();
-  assert Box.getTag(inferred);
-  val annotated := (Box.mkTag() : Box[Int]);
-  assert inferred == annotated;
+  val inferred: Box[Int] := Box.mkTag()
+  assert Box.getTag(inferred)
+  val annotated := (Box.mkTag() : Box[Int])
+  assert inferred == annotated
 
-  val named: BoxTag.S := Box.mkTag();
-  assert BoxTag.getTag(named);
-  assert Box.getTag(named);
-  val explicit := BoxTag.mkTag();
-  assert named == explicit;
+  val named: BoxTag.S := Box.mkTag()
+  assert BoxTag.getTag(named)
+  assert Box.getTag(named)
+  val explicit := BoxTag.mkTag()
+  assert named == explicit
 }
 
 module G[E: Library.Type] {
@@ -30,7 +30,7 @@ module G[E: Library.Type] {
 module GI = G[Int]
 
 lemma shared_instance() {
-  val b: Box[Int] := Box.mkTag();
-  assert GI.flag(b);
-  assert G.flag(b);
+  val b: Box[Int] := Box.mkTag()
+  assert GI.flag(b)
+  assert G.flag(b)
 }

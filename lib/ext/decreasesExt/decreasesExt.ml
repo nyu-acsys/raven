@@ -80,6 +80,10 @@ module DecreasesExt (Cont : Ext) = struct
   let lib_set_order_qual_ident =
     QualIdent.from_list [ Predefs.lib_ident; Ident.make Loc.dummy "SetOrder" 0 ]
 
+  let library_roots =
+    lib_wf_order_qual_ident :: lib_int_order_qual_ident :: lib_set_order_qual_ident
+    :: Cont.library_roots
+
   (* Checks whether [target] is (transitively) among [interfaces] -- some member
      either *is* [target], or itself (transitively) implements it. [visited]
      guards against cycles in the interface graph: [Type], the universal base

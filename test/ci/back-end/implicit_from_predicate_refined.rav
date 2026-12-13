@@ -1,0 +1,32 @@
+// Implicit arguments from held instances, also where a pure conjunct names the parameter
+// and where an atom has several omitted parameters.
+interface Callback {
+  rep type Env
+  pred step(e: Env, n: Int)
+  pred pair(e: Env, n: Int, m: Int)
+
+  proc bounded(e: Env, implicit ghost n: Int)
+    requires step(e, n) && n >= 0
+    ensures step(e, n + 1)
+
+  proc both(e: Env, implicit ghost n: Int, implicit ghost m: Int)
+    requires pair(e, n, m)
+    ensures pair(e, n + 1, m)
+}
+
+module Uses[C: Callback] {
+  proc pure(e: C.Env, implicit ghost n: Int)
+    requires C.step(e, n) && n >= 0
+    ensures C.step(e, n + 1)
+  {
+    C.bounded(e);
+  }
+
+  proc several(e: C.Env, implicit ghost n: Int, implicit ghost m: Int)
+    requires C.pair(e, n, m)
+    ensures C.pair(e, n + 2, m)
+  {
+    C.both(e);
+    C.both(e);
+  }
+}

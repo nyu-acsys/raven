@@ -19,3 +19,13 @@ proc spends(x: Ref)
   incr(x);
   fold cInv(x);
 }
+
+proc spends_quantified(x: Ref, cells: Set[Ref])
+  requires cInv(x) && x in cells
+  requires forall r: Ref :: r in cells ==> own(r.d, 0, 1.0)
+{
+  unfold cInv(x);
+  exhale own(x.d, 0, 1.0);
+  incr(x);
+  fold cInv(x);
+}

@@ -1,0 +1,33 @@
+// A private postcondition is checked against the values at the commit.
+
+field f: Int
+
+pred cell(x: Ref; a: Int) { own(x.f, a, 1.0) }
+
+proc wrong(x: Ref, implicit ghost a: Int) returns (r: Int)
+  atomic requires cell(x, a)
+  atomic ensures cell(x, a)
+  ensures r == a + 1
+{
+  ghost var phi := bindAU();
+  ghost var a0: Int := openAU(phi);
+  unfold cell(x, a0);
+  val v: Int := x.f;
+  fold cell(x, a0);
+  commitAU(phi, 0);
+  r := v + 2;
+}
+
+proc wrong_early(x: Ref, implicit ghost a: Int) returns (r: Int)
+  atomic requires cell(x, a)
+  atomic ensures cell(x, a)
+  ensures r == a + 1
+{
+  ghost var phi := bindAU();
+  ghost var a0: Int := openAU(phi);
+  unfold cell(x, a0);
+  val v: Int := x.f;
+  fold cell(x, a0);
+  commitAU(phi, 0);
+  return v;
+}

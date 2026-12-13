@@ -191,6 +191,77 @@ let check_field (field : Module.field_def) : Module.symbol t =
       in
       Module.(FieldDef { field with field_constraint })
 
+(* The parameters a mask entry naming [symbol] applies to, with its head: an invariant
+   by its identity parameters, a predicate's dependencies by all its parameters, a mask
+   member by its own. *)
+let mask_head ~loc qi (symbol : Module.symbol) =
+  match symbol with
+  | CallDef { call_decl = { call_decl_kind = Invariant; _ } as decl; _ } ->
+      (Callable.MaskHead.Invariant qi, decl.call_decl_formals)
+  | CallDef { call_decl = { call_decl_kind = Pred; _ } as decl; _ } ->
+      (Callable.MaskHead.Dependencies qi, decl.call_decl_formals @ decl.call_decl_returns)
+  | MaskDef mask -> (Callable.MaskHead.Dependencies qi, mask.mask_formals)
+  | _ -> Error.type_error loc "A mask names invariants, predicates and mask members"
+
+(** A mask member: the types of its parameters, and the entries of its definition, which
+    apply invariants, predicates or mask members to its parameters, with trailing [_]. *)
+let check_mask (mask : Module.mask_def) : Module.symbol t =
+  let open Rewriter.Syntax in
+  let* mask_formals = Rewriter.List.map mask.mask_formals ~f:TypeExpr.check_var_decl in
+  let expanded t =
+    let+ t = lift (!Rewriter.expand_type_expr_ref t) in
+    Type.set_ghost false t
+  in
+  let+ mask_body =
+    Rewriter.Option.map mask.mask_body
+      ~f:
+        (Rewriter.List.map ~f:(fun (source_head, args) ->
+             let qi = Callable.mask_head_name source_head in
+             let loc = QualIdent.to_loc qi in
+             let* qi, symbol = Rewriter.resolve_and_find qi in
+             let* symbol = Rewriter.Symbol.reify symbol in
+             let head, params = mask_head ~loc qi symbol in
+             let prefix =
+               List.take_while args ~f:(fun arg -> not (Callable.is_opens_wildcard arg))
+             in
+             let () =
+               if
+                 List.length prefix > List.length params
+                 || ((not (List.is_empty args)) && List.length args <> List.length params)
+               then
+                 Error.type_error loc
+                   (Printf.sprintf "%s takes %d arguments" (QualIdent.to_string qi)
+                      (List.length params))
+             in
+             let+ prefix =
+               Rewriter.List.map2_exn prefix
+                 (List.take params (List.length prefix))
+                 ~f:(fun arg param ->
+                   let formal =
+                     List.find mask_formals ~f:(fun formal ->
+                         Expr.is_ident arg
+                         && Ident.equal formal.Type.var_name (Expr.to_ident arg))
+                   in
+                   match formal with
+                   | None ->
+                       Error.type_error (Expr.to_loc arg)
+                         "The arguments of a mask entry are the parameters of the mask \
+                          member, or trailing _"
+                   | Some formal ->
+                       let* expected = expanded param.Type.var_type in
+                       let+ actual = expanded formal.var_type in
+                       if not (Type.equal expected actual) then
+                         Error.type_error (Expr.to_loc arg)
+                           (Printf.sprintf "%s has type %s, but %s expects %s"
+                              (Ident.to_string_user formal.var_name)
+                              (Type.to_string actual) (QualIdent.to_string qi)
+                              (Type.to_string expected));
+                       Expr.from_var_decl formal)
+             in
+             (head, prefix)))
+  in
+  Module.MaskDef { mask with mask_formals; mask_body }
+
 let check_var (var : Stmt.var_def) : Module.symbol t =
   let open Rewriter.Syntax in
   let _ = if not var.var_decl.var_const then var_member_error var.var_decl.var_loc in
@@ -600,6 +671,28 @@ let rec check ?(pretyped = false) (m : Module.t) : Module.t t =
         | instr -> Rewriter.return instr)
   in
 
+  (* A module implementing an abstract functor member implements its signature. *)
+  let* merged_symbols =
+    if pretyped then Rewriter.return merged_symbols
+    else
+      Rewriter.List.map merged_symbols ~f:(function
+        | Module.SymbolDef (ModDef mod_def) as instr -> (
+            match Map.find symbols_to_check mod_def.mod_decl.mod_decl_name with
+            | Some (interface_ident, ModInst orig_mod_inst) ->
+                let+ parents =
+                  Interfaces.functor_member_parents mod_def orig_mod_inst interface_ident
+                in
+                Option.value_map parents ~default:instr ~f:(fun mod_decl_returns ->
+                    Module.SymbolDef
+                      (ModDef
+                         {
+                           mod_def with
+                           mod_decl = { mod_def.mod_decl with mod_decl_returns };
+                         }))
+            | _ -> Rewriter.return instr)
+        | instr -> Rewriter.return instr)
+  in
+
   (* Members are checked in order. A module's own members, and a module instance, become
      known only once it is checked, so a module must be defined before it is used. This
      rules out mutually recursive modules, which would complicate the semantics of the
@@ -764,6 +857,7 @@ and check_definition ~pretyped ~declared_aliases (m : Module.t)
               | Some _ -> lift (Rewriter.declare_symbol symbol)
             in
             symbol
+        | MaskDef mask_def -> check_mask mask_def
         | ConstrDef _ | DestrDef _ ->
             Rewriter.return symbol
             (* These should not occur directly in a module definition *)

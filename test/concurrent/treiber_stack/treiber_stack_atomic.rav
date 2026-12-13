@@ -41,8 +41,7 @@ module Stack[T: Type] {
 
     ghost val xs1: ListT.T := openAU(phi);
 
-    ghost val top1: Ref;
-    unfold stack(s)[top1 := x];
+    unfold stack(s)[ghost val top1 := x];
 
     var res := cas(s.top, topv, s0);
 
@@ -74,15 +73,14 @@ module Stack[T: Type] {
 
     var topv := s.top;
 
-    ghost val q: Real; ghost val tl0: Ref;
 
     if (topv == null) {
-      unfold list(topv)[q := q];
+      unfold list(topv)[ghost val q := q];
       fold list(topv, xs0)[q := q];
       fold stack(s, xs0);
       commitAU(phi, Option.none);
     } else {
-      unfold list(topv)[tl0 := tl0, q := q];
+      unfold list(topv)[ghost val tl0 := tl0, ghost val q := q];
       fold list(topv, xs0)[q := q/2.0];
       fold stack(s, xs0);
       abortAU(phi);
@@ -96,8 +94,7 @@ module Stack[T: Type] {
     val top_value := topv.value;
 
     ghost val xs1: ListT.T := openAU(phi);
-    ghost val top1: Ref;
-    unfold stack(s)[top1 := x];
+    unfold stack(s)[ghost val top1 := x];
 
     var res := cas(s.top, topv, top_next);
 

@@ -1,0 +1,6 @@
+// A mask member has no resource meaning, so it cannot occur in an assertion.
+interface I {
+  mask m(x: Ref)
+  lemma l(x: Ref)
+    requires m(x)
+}

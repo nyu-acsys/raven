@@ -33,25 +33,28 @@ let check_mask_clause ~keyword (call_decl : Callable.call_decl)
         Rewriter.resolve_and_find id
       in
       let* symbol = Rewriter.Symbol.reify symbol in
-      let resource_decl, head =
+      (* The entry's head and parameters, and the trailing return parameters an invariant
+         entry may give as `_`. *)
+      let head, resource_params, returns, kind =
         match symbol with
         | CallDef { call_decl = { call_decl_kind = Invariant; _ } as inv_decl; _ } ->
-            (inv_decl, Callable.MaskHead.Invariant qi)
+            ( Callable.MaskHead.Invariant qi,
+              inv_decl.call_decl_formals,
+              inv_decl.call_decl_returns,
+              "Invariant" )
         | CallDef { call_decl = { call_decl_kind = Pred; _ } as pred_decl; _ } ->
-            (pred_decl, Callable.MaskHead.Dependencies qi)
+            ( Callable.MaskHead.Dependencies qi,
+              pred_decl.call_decl_formals @ pred_decl.call_decl_returns,
+              [],
+              "Predicate" )
+        | MaskDef mask ->
+            (Callable.MaskHead.Dependencies qi, mask.mask_formals, [], "Mask")
         | _ -> opens_not_resource_error loc ~keyword (Symbol.kind symbol) qi
-      in
-      let resource_params =
-        match head with
-        | Callable.MaskHead.Invariant _ -> resource_decl.call_decl_formals
-        | Dependencies _ ->
-            resource_decl.call_decl_formals @ resource_decl.call_decl_returns
       in
       let args =
         match head with
         | Callable.MaskHead.Invariant _
-          when List.length args
-               = List.length resource_params + List.length resource_decl.call_decl_returns
+          when List.length args = List.length resource_params + List.length returns
                && List.for_all
                     (List.drop args (List.length resource_params))
                     ~f:Callable.is_opens_wildcard ->
@@ -61,12 +64,7 @@ let check_mask_clause ~keyword (call_decl : Callable.call_decl)
       let () =
         if (not (List.is_empty args)) && List.length args <> List.length resource_params
         then
-          let kind =
-            match head with
-            | Callable.MaskHead.Invariant _ -> "Invariant"
-            | Callable.MaskHead.Dependencies _ -> "Predicate"
-          in
-          opens_arity_error loc resource_decl.call_decl_name ~kind
+          opens_arity_error loc (QualIdent.unqualify qi) ~kind
             ~expected:(List.length resource_params) ~given:(List.length args)
       in
       let prefix =
@@ -354,12 +352,22 @@ let check_definition (callable : Callable.t) : Module.symbol t =
     Rewriter.List.map call_decl.call_decl_postcond ~f:(StmtTyping.check_spec disam_tbl)
   in
 
+  let is_auto_lemma =
+    Poly.(call_decl.call_decl_kind = Lemma) && call_decl.call_decl_is_auto
+  in
+  (* An auto lemma's contract is pure, which its names, now resolved, show. *)
+  let* () =
+    if not is_auto_lemma then Rewriter.return ()
+    else
+      Rewriter.List.iter (call_decl_precond @ call_decl_postcond) ~f:(fun spec ->
+          let+ is_pure = lift (ProgUtils.is_expr_pure spec.Stmt.spec_form) in
+          if not is_pure then
+            TypingErrors.impure_auto_lemma_spec_error call_decl.call_decl_loc
+              call_decl.call_decl_name)
+  in
   let () =
     (* Triggers on a postcondition are for the parameters of an auto lemma, each of
          which every trigger must mention. *)
-    let is_auto_lemma =
-      Poly.(call_decl.call_decl_kind = Lemma) && call_decl.call_decl_is_auto
-    in
     List.iter call_decl_postcond ~f:(fun spec ->
         List.iter spec.spec_trigs ~f:(fun trg ->
             let loc = Expr.to_loc (List.hd_exn trg) in

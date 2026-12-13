@@ -1,0 +1,13 @@
+// A loop's body becomes a procedure without an atomic specification.
+field f: Int
+
+proc incr(x: Ref, implicit ghost v: Int)
+  atomic requires own(x.f, v, 1.0)
+  atomic ensures own(x.f, v, 1.0)
+{
+  var go: Bool := true;
+  while (go) {
+    ghost val t: AtomicToken<incr> := bindAU();
+    go := false;
+  }
+}

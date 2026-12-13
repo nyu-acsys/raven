@@ -59,6 +59,58 @@ proc demoImplicitGhostParam()
   fold sized(c)
 }
 
+// An implicit argument can also come from a predicate instance the caller
+// holds: `counted`'s `n` is an ordinary parameter, so the state has no
+// value to read it off.
+pred counted(c: Ref, n: Int) {
+  own(c.count, n, 1.0)
+}
+
+proc bump(c: Ref, implicit ghost n: Int)
+  requires counted(c, n)
+  ensures counted(c, n + 1)
+{
+  unfold counted(c, n)
+  var x := c.count
+  c.count := x + 1
+  fold counted(c, n + 1)
+}
+
+proc bumpTwice(c: Ref, implicit ghost n: Int)
+  requires counted(c, n)
+  ensures counted(c, n + 2)
+{
+  bump(c) // n, from the precondition's counted(c, n)
+  bump(c) // n + 1, from the first call's postcondition
+}
+
+// An instance held only under a condition counts when no instance held
+// unconditionally fits. `tryBump` bumps below 10 and otherwise gives up
+// `counted`.
+proc tryBump(c: Ref, implicit ghost n: Int) returns (ok: Bool)
+  requires counted(c, n)
+  ensures ok ? counted(c, n + 1) : true
+{
+  unfold counted(c, n)
+  var x := c.count
+  if (x < 10) {
+    c.count := x + 1
+    fold counted(c, n + 1)
+    ok := true
+  } else {
+    ok := false
+  }
+}
+
+proc bumpTwiceBelow(c: Ref, implicit ghost n: Int)
+  requires counted(c, n)
+{
+  var ok := tryBump(c)
+  if (ok) {
+    bump(c) // n + 1, from tryBump's postcondition, which holds where ok does
+  }
+}
+
 // --- Triggers: more than one term, more than one set ------------------------
 //
 // A trigger can list more than one term, separated by commas: `{low(x),
@@ -140,9 +192,9 @@ lemma unionAssoc(a: Set[Int], b: Set[Int], c: Set[Int])
 proc demoCut(c: Ref, d: Ref)
   requires own(c.count, 1) && own(d.count, 2)
 {
-  c.count := 2;
-  var before := 3;
-  cut own(c.count, 2);
-  assert before == 3;
-  c.count := before;
+  c.count := 2
+  var before := 3
+  cut own(c.count, 2)
+  assert before == 3
+  c.count := before
 }

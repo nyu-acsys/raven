@@ -104,7 +104,7 @@ let inline_modifier ~loc (kind : Callable.call_kind) (is_inline : bool) : bool =
 %token <bool> MODULE
 %token <string> STRINGVAL
 %token TYPE IMPORT INCLUDE
-%token RETURNS REQUIRES ENSURES INVARIANT OPENS WITHIN DEPENDS
+%token RETURNS REQUIRES ENSURES INVARIANT OPENS WITHIN DEPENDS MASK
 %token EOF
 
 %nonassoc IFF
@@ -136,6 +136,22 @@ module_def:
   let open Module in
   match def with
   | ModDef impl -> Surface.Module.module_def ~interface:is_interface decl impl.mod_def
+  | ModInst { mod_inst_def = None; mod_inst_is_checked = false; _ }
+    when not (Module.is_structure decl) ->
+      (* An abstract functor member, which must name its result interface. *)
+      if is_interface then
+        Error.syntax_error (Loc.make $startpos(decl) $endpos(decl))
+          (Printf.sprintf !"Interface %{Ident} has parameters, so it needs a body"
+             decl.mod_decl_name)
+      else if decl.mod_decl_is_sealed then
+        Error.syntax_error (Loc.make $startpos(decl) $endpos(decl))
+          (Printf.sprintf !"Module %{Ident} has no definition, so it cannot be sealed with ':>'"
+             decl.mod_decl_name)
+      else if List.is_empty decl.mod_decl_returns then
+        Error.syntax_error (Loc.make $endpos(decl) $endpos(decl))
+          (Printf.sprintf !"Module %{Ident} has parameters but no body, so it must name the interface of its result"
+             decl.mod_decl_name)
+      else Surface.Module.abstract_functor decl
   | ModInst ma ->
       if not (Module.is_structure decl) then
         Error.syntax_error (Loc.make $startpos(def) $startpos(def))
@@ -237,6 +253,7 @@ member_def_maybe_free:
 
 member_def:
 | def = field_def { Module.FieldDef def }
+| def = mask_def { Module.MaskDef def }
 | def = module_def { def }
 | def = type_def { Module.TypeDef def }
 | def = var_def { Module.VarDef def }
@@ -261,6 +278,15 @@ field_def:
     Surface.Module.field_alias ~loc:(Loc.make $symbolstartpos $endpos) ~ghost:g
       ~type_loc:(Loc.make $startpos(target) $endpos(target)) x (Expr.to_qual_ident target)
   }
+
+(* A mask member: a budget component each implementation defines, by a mask or, if
+   omitted, by default. *)
+mask_def:
+| MASK; id = plain_ident; LPAREN; params = separated_list(COMMA, bound_var); RPAREN;
+  body = option(delimited(LBRACE, separated_list(COMMA, opens_entry), RBRACE)) {
+  { Module.mask_name = id; mask_formals = params; mask_body = body;
+    mask_loc = Loc.make $symbolstartpos $endpos }
+}
 
 type_def:
 | def = type_decl; t = option(preceded(EQ, type_def_expr)) {
@@ -606,7 +632,7 @@ stmt_wo_trailing_substmt:
 }
 | use_kind = USE; id = qual_ident; LPAREN; es = separated_list(COMMA, expr); RPAREN;
   LBRACKET wtns = separated_list(COMMA, existential_witness_or_bind) RBRACKET SEMICOLON {
-  [Surface.Stmt.use use_kind (Expr.to_qual_ident id) ~witnesses:wtns es]
+  [Surface.Stmt.use_bindings use_kind (Expr.to_qual_ident id) wtns es]
 }
 | f = stmt_ext { f }
 ;
@@ -614,7 +640,12 @@ stmt_wo_trailing_substmt:
   
 existential_witness_or_bind:
 | x = plain_ident COLONEQ e = expr {
-  (x, e)
+  (None, (x, e))
+}
+| GHOST; const = VAR; declaration = bound_var_opt_type; COLONEQ; e = expr {
+  let declaration = { declaration with Type.var_const = const; var_ghost = true;
+    var_type = Type.set_ghost true declaration.Type.var_type } in
+  (Some declaration, (declaration.Type.var_name, e))
 }
 
 %public spec_goal:
@@ -896,6 +927,7 @@ mod_ident:
 | UNDERSCORE { Ident.make (Loc.make $symbolstartpos $endpos) "_" 0 }
 | WITHIN { Ident.make (Loc.make $symbolstartpos $endpos) "within" 0 }
 | DEPENDS { Ident.make (Loc.make $symbolstartpos $endpos) "depends" 0 }
+| MASK { Ident.make (Loc.make $symbolstartpos $endpos) "mask" 0 }
 
 %public decl_name:
 | x = plain_ident { x }

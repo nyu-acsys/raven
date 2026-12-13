@@ -52,6 +52,59 @@ Calling `nonNegCount(c)` right after `unfold sized(c)` recovers `n` from the `ow
 unfold just produced. There is no search and no uniqueness proof. Raven simply reads off a value
 that is already visible.
 
+An implicit argument can also come from a predicate instance the caller holds. In
+[`automation.rav`](./automation.rav), `n` is an ordinary parameter of `counted`, so the state has
+no value for it to read off:
+
+```raven
+proc bump(c: Ref, implicit ghost n: Int)
+  requires counted(c, n)
+  ensures counted(c, n + 1)
+
+proc bumpTwice(c: Ref, implicit ghost n: Int)
+  requires counted(c, n)
+  ensures counted(c, n + 2)
+{
+  bump(c) // n, from the precondition's counted(c, n)
+  bump(c) // n + 1, from the first call's postcondition
+}
+```
+
+Raven tracks the predicate instances held along each path: those that the preconditions,
+inhales, folds, and the postconditions of calls give, until a call, exhale or unfold uses them
+up or a variable they mention changes. If exactly one held instance of `counted` agrees with the
+call's other arguments, its argument is the call's. This is the call with that argument written
+out, so it is checked like any other; with two such instances, write the argument yourself.
+
+Implicit arguments are written after the explicit ones, in the order of their parameters, and `_`
+leaves one to Raven: `both(x, _, m)` gives `both`'s second implicit argument and infers the first.
+
+An implicit argument can also come from the caller's mask. If the callee's `opens` clause names an
+implicit parameter, as `opens guard(m)` does, and exactly one `guard` instance in the caller's
+mask fits, its argument is the call's. The call is again checked with that argument.
+
+A postcondition can also give an instance only under a condition. In `automation.rav`,
+`tryBump(c)` bumps the count only while it is below 10, and otherwise gives up `counted`:
+
+```raven
+proc tryBump(c: Ref, implicit ghost n: Int) returns (ok: Bool)
+  requires counted(c, n)
+  ensures ok ? counted(c, n + 1) : true
+
+proc bumpTwiceBelow(c: Ref, implicit ghost n: Int)
+  requires counted(c, n)
+{
+  var ok := tryBump(c)
+  if (ok) {
+    bump(c) // n + 1, from tryBump's postcondition, which holds where ok does
+  }
+}
+```
+
+Raven uses such an instance only when no instance held unconditionally fits, and it doesn't check
+the condition when it picks the argument: the call is checked as usual, so it fails where the
+condition may not hold.
+
 ## Witness computation {#sec:witness-computation}
 
 When you `fold` a predicate or invariant whose body existentially quantifies over some variables
@@ -78,6 +131,16 @@ between. This covers the common pattern of opening a predicate or invariant, tak
 leaves part of its state alone, and closing it again. Only existentials outside a `forall` fall
 back, and an explicit `[x := e]` still takes precedence. If the fold fails, the note says which
 unfold the value came from, which usually points at the step that changed it.
+
+Other resources you hold work the same way. When an existential is an argument of a predicate
+instance, say `exists d, u :: inv(d, u, r)`, and the search finds no witness for it, Raven falls
+back to the arguments of the latest instance of the same predicate held earlier on the path, with
+the other arguments equal: one from the precondition, from an unfold, or from a call's
+postcondition. A call binds the existentials of its callee's postcondition to fresh values for
+this. Where the other arguments are equal only on some paths, or the instance is held only under
+a condition, Raven picks the instance whose condition holds, so the witness is conditional too.
+Assigning a variable that the instance mentions ends this, just as it does for an unfold. A
+recursive procedure can therefore pass on what its recursive call returned without restating it.
 
 ## The bind statement (`x :| ...`) {#sec:bind-statement}
 
@@ -280,14 +343,14 @@ lemma sumFormula(n: Int)
   decreases n
 {
   if (n > 0) {
-    sumFormula(n - 1);
+    sumFormula(n - 1)
   }
 }
 
 proc demoAssertWith()
 {
   assert forall n: Int :: n >= 0 ==> sumUpTo(n) * 2 == n * (n + 1) with {
-    sumFormula(n);
+    sumFormula(n)
   }
 }
 ```
@@ -302,6 +365,25 @@ construct exists. `test/arrays/array_utils.rav` (cited in the comments of `autom
 it in the same way: lemmas proved by induction establish facts about one map at a time, and
 `assert ... with` turns them into the quantified `auto` lemmas the rest of the file relies on.
 
+For an `exists` goal, the block supplies the witness instead: it assigns the bound variables, and
+the body must hold for the values it assigns. This is how you name a witness that
+{{ref sec:witness-computation}} can't find, such as the arguments of a predicate instance you
+hold:
+
+```raven
+assert exists d: List[T], u: List[T] :: p(d, u) with {
+  d := a
+  u := b
+}
+```
+
+A goal that holds resources, like this one, can't be assumed after a discarded proof, since that
+would create them. Raven runs its proof in place instead: the block is ghost code whose effects,
+such as a `fold`, stay. Then the goal is asserted with the witnesses it assigned. An asserted
+instance also serves as the witness of a later postcondition's existential over it. A universally
+quantified resource goal, an iterated separating conjunction, isn't supported: its proof would
+have to take effect for every instance at once.
+
 ## Cutting a long proof {#sec:cut}
 
 Everything a procedure's proof establishes stays available to the solver until the procedure
@@ -313,11 +395,11 @@ of it. The statement `cut P` summarizes the proof so far by an assertion `P`:
 proc demoCut(c: Ref, d: Ref)
   requires own(c.count, 1) && own(d.count, 2)
 {
-  c.count := 2;
-  var before := 3;
-  cut own(c.count, 2);
-  assert before == 3;
-  c.count := before;
+  c.count := 2
+  var before := 3
+  cut own(c.count, 2)
+  assert before == 3
+  c.count := before
 }
 ```
 

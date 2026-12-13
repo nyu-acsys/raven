@@ -458,6 +458,29 @@ let warning d loc msg =
 
 let warnings d = List.rev d.warnings
 
+(** A copy of [d] for a tentative run, whose findings are later committed to [d] or
+    discarded: it records them without a limit, and holds back its warnings. *)
+let tentative d =
+  {
+    d with
+    errors = [];
+    aborted = false;
+    max_errors = None;
+    collect_warnings = true;
+    warnings = [];
+    annotations = [];
+    references = [];
+    results = [];
+  }
+
+(** Records in [d] what its tentative copy [t] found, as if [d] had found it. *)
+let commit d ~tentative:t =
+  d.annotations <- t.annotations @ d.annotations;
+  d.references <- t.references @ d.references;
+  d.results <- t.results @ d.results;
+  List.iter (List.rev t.warnings) ~f:(fun (_, loc, msg) -> warning d loc msg);
+  List.iter (List.rev t.errors) ~f:(record_error d)
+
 let record_annotation d (annotation : Annotations.t) =
   d.annotations <- annotation :: d.annotations
 

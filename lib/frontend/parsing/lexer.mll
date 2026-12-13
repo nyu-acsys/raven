@@ -43,7 +43,7 @@ let lexical_error lexbuf msg =
          expression must follow (see [opens_literal]); their closing brace ends an expression.
        - [Module_list], for a module body: nothing (semicolon or otherwise) separates its members.
        - [Stmt_list], for a proc/lemma body or a nested block/loop body: the only scope in which a
-         newline may become a semicolon.
+         newline, or the brace closing it, may produce a semicolon.
        - [Match_arms], for the arms of a `match` statement: as a [Group], except that a brace
          in it opens an arm's block.
      The stack starts empty, which behaves like [Group] (or, equivalently, like top level before
@@ -200,6 +200,9 @@ let advance st (tok : Parser.token) =
        by the *match's* brace rather than the body's, turning each arm-ending newline
        into a semicolon and leaving a trailing one before the closing brace. *)
     | FUNC _ -> [Group]
+    (* A mask member's definition is a list of entries. As a contextual keyword, `mask` declares
+       one only among a module's members. *)
+    | MASK when (match st.scopes with Module_list :: _ -> true | _ -> false) -> [Group]
     | DATA -> Group :: st.next_brace_kinds
     (* A `match` that starts a statement is a `match` statement, whose arms are blocks. *)
     | MATCH ->
@@ -266,7 +269,7 @@ let advance st (tok : Parser.token) =
   in
   let last_token_can_end_stmt =
     match tok with
-    | IDENT _ | UNDERSCORE | WITHIN | DEPENDS | MODIDENT _ | CONSTVAL _ | CONSTTYPE _ | ATOMICTOKEN
+    | IDENT _ | UNDERSCORE | WITHIN | DEPENDS | MASK | MODIDENT _ | CONSTVAL _ | CONSTTYPE _ | ATOMICTOKEN
     | STRINGVAL _ | HASH _
     | RPAREN | RBRACKET | RBRACEPIPE | RBRACKETPIPE | ENUM_CLOSE _ | RENUMBRACE
     (* Unlike every other keyword here, `return` can legally end a statement
@@ -313,6 +316,19 @@ let on_newline st ~peek =
            let st_semicolon = advance st SEMICOLON in
            Some (st_semicolon, SEMICOLON, Some (advance st_semicolon tok, tok)))
   | _ -> None
+
+(* A brace closing a statement list ends its last statement, as a line break would: the
+   semicolon is produced at the brace, which is then replayed. *)
+let close_brace st lexbuf (tok : Parser.token) =
+  match st.scopes with
+  | Stmt_list :: _ when st.last_token_can_end_stmt ->
+      let brace_start_p = lexbuf.lex_start_p and brace_curr_p = lexbuf.lex_curr_p in
+      let st_semicolon = advance st SEMICOLON in
+      lexbuf.lex_curr_p <- brace_start_p;
+      ( st_semicolon,
+        SEMICOLON,
+        Some (advance st_semicolon tok, tok, brace_start_p, brace_curr_p) )
+  | _ -> emit st tok
 
 let retreat lexbuf count =
   lexbuf.lex_curr_pos <- lexbuf.lex_curr_pos - count;
@@ -463,11 +479,11 @@ rule token_lex st = parse
 | '(' { emit st LPAREN }
 | ')' { emit st RPAREN }
 | '{' { emit st (if opens_literal st then LENUMBRACE else LBRACE) }
-| '}' { emit st (match st.scopes with Literal :: _ -> RENUMBRACE | _ -> RBRACE) }
+| '}' { close_brace st lexbuf (match st.scopes with Literal :: _ -> RENUMBRACE | _ -> RBRACE) }
 | '[' { emit st LBRACKET }
 | ']' { emit st RBRACKET }
 | "{!" { emit st LGHOSTBRACE }
-| "!}" { emit st RGHOSTBRACE }
+| "!}" { close_brace st lexbuf RGHOSTBRACE }
 | '\\' { emit st BACKSLASH }
 | "\"" (( ("\\" _) | [^ '"'] )* as str) "\"" { emit st (STRINGVAL (Scanf.unescaped str)) }
 | '!' (ident as word) {

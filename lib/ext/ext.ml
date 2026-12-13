@@ -209,6 +209,7 @@ let collect_ext_tags (m : Module.t) : ext_tag list =
     | FieldDef fd ->
         let+ (_ : type_expr) = collect_type fd.field_type in
         ()
+    | MaskDef md -> each md.mask_formals ~f:collect_var_decl
     | VarDef vd -> (
         let* (_ : type_expr) = collect_type vd.var_decl.var_type in
         match vd.var_init with

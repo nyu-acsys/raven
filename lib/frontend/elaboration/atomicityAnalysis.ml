@@ -47,9 +47,11 @@ type invs = {
   inv_updated_flag : Expr.t;
 }
 
-(* A predicate instance unfolded while an atomic update or invariant is open, with the
-   witnesses that refold it: the variables the [unfold] bound its existentials to. *)
-type unfolded_pred = {
+(* A predicate instance folded or unfolded while an atomic update or invariant is open,
+   with, for an [unfold], the witnesses that refold it: the variables the [unfold] bound
+   its existentials to. *)
+type pred_step = {
+  pred_kind : Stmt.use_kind;
   pred_name : QualIdent.t;
   pred_args : Expr.t list;
   pred_witnesses : (Ident.t * Expr.t) list;
@@ -79,10 +81,10 @@ type claim = {
 type atomicity_check = {
   au_opened : au_token list;
   invs_opened : invs list;
-  (* Predicate instances unfolded since an update or instance was opened, most recent
-     first, without those folded or whose arguments were reassigned since. If a call
-     aborts, they are refolded (see [abort_check]). *)
-  preds_unfolded : unfolded_pred list;
+  (* Predicate instances folded or unfolded since an update or instance was opened, most
+     recent first, without those an opposite step undid or whose arguments were
+     reassigned since. If a call aborts, each step is undone (see [abort_check]). *)
+  pred_steps : pred_step list;
   atomic_step_taken : bool;
   (* More than one after branches that each opened. *)
   openings : opening list;
@@ -425,9 +427,26 @@ let unclosed_error ~(body_loc : location) (state : atomicity_check) : 'a =
         :: (Error.RelatedLoc, rel_loc, rel_msg)
         :: List.map rest ~f:(fun (msg, rel_loc, _) -> (Error.RelatedLoc, rel_loc, msg)))
 
+(* Whether every path through [stmt] ends in a return. *)
+let rec always_returns (stmt : Stmt.t) =
+  match stmt.stmt_desc with
+  | Basic (Return _) -> true
+  | Block { block_body; _ } -> List.exists block_body ~f:always_returns
+  | Cond { cond_then; cond_else; _ } ->
+      always_returns cond_then && always_returns cond_else
+  | _ -> false
+
 let list_remove_first (lst : 'a list) ~(f : 'a -> bool) : 'a list =
   let rec go = function [] -> [] | x :: xs -> if f x then xs else x :: go xs in
   go lst
+
+(* [lst] without its first element satisfying [f], if there is one. *)
+let list_find_remove_first (lst : 'a list) ~(f : 'a -> bool) : 'a list option =
+  let rec go before = function
+    | [] -> None
+    | x :: xs -> if f x then Some (List.rev_append before xs) else go (x :: before) xs
+  in
+  go [] lst
 
 let same_au_contract (au1 : au_token) (au2 : au_token) : bool =
   QualIdent.equal au1.callable au2.callable
@@ -521,56 +540,36 @@ let membership_conditions ~loc ~(candidate : Expr.t list) ~(target : Expr.t list
       (List.filter_map (List.zip_exn candidate target_prefix) ~f:(fun (c, t) ->
            if Expr.alpha_equal c t then None else Some (Expr.mk_eq ~loc c t)))
 
-(* Builds the formal -> actual-argument substitution for a call, accounting for
-   trailing implicit ghost formals that a caller may omit at the call site
-   (see [ImplicitInstantiation.infer_single_instantiation], where trailing
-   implicit ghost formals may be omitted): if [call_args] has one entry per
-   [formals] (including any implicit ones the caller chose to supply
-   explicitly -- e.g. `acquire(l, r, b1)` in test/concurrent/lock/spin-lock.rav),
-   zip directly against [formals]; if it has one entry per *non-implicit*
-   formal only (the common case for an omitted trailing implicit), zip
-   against those instead, leaving implicit formals unmapped. Any other length
-   falls back to the empty map (no substitution), same as a genuine
-   formal/actual mismatch -- callers already treat that as "leave unsubstituted"
-   rather than aborting. Also returns the set of formal idents an actual was
-   actually found for, so callers can recognize a formal that was genuinely
-   never supplied (an omitted implicit) as opposed to one substituted to some
-   caller expression. *)
-let call_formal_actual_alignment (formals : Type.var_decl list) (call_args : Expr.t list)
-    =
-  let build assoc =
-    let map =
-      List.fold assoc
-        ~init:(Map.empty (module QualIdent))
-        ~f:(fun acc (formal, actual) ->
-          Map.set acc ~key:(QualIdent.from_ident formal.Type.var_name) ~data:actual)
-    in
-    let resolved =
-      List.map assoc ~f:(fun (formal, _) -> formal.Type.var_name)
-      |> Set.of_list (module Ident)
-    in
-    (map, resolved)
-  in
-  if List.length call_args = List.length formals then
-    build (List.zip_exn formals call_args)
-  else
-    let non_implicit_formals =
-      List.filter formals ~f:(fun vd -> not vd.Type.var_implicit)
-    in
-    if List.length call_args = List.length non_implicit_formals then
-      build (List.zip_exn non_implicit_formals call_args)
-    else (Map.empty (module QualIdent), Set.empty (module Ident))
+(* [call] with the variables [vars] for the implicit arguments [omitted] it omits. *)
+let completed_call decl call (omitted : Type.var_decl list) (vars : Type.var_decl list) =
+  let values = List.zip_exn omitted vars in
+  Callable.fill_implicit_args decl call ~fill:(fun formal ->
+      List.find_map values ~f:(fun ((omitted : Type.var_decl), var) ->
+          Option.some_if
+            (Ident.equal omitted.var_name formal.Type.var_name)
+            (Expr.from_var_decl var)))
 
-let call_formal_actual_map (formals : Type.var_decl list) (call_args : Expr.t list) =
-  fst (call_formal_actual_alignment formals call_args)
+(* The renaming of [decl]'s formals to the arguments [call] gives them. *)
+let argument_renaming decl call =
+  List.fold
+    (Callable.call_arguments decl call)
+    ~init:(Map.empty (module QualIdent))
+    ~f:(fun renaming ((formal : Type.var_decl), arg) ->
+      Map.set renaming ~key:(QualIdent.from_ident formal.var_name) ~data:arg)
+
+(* The renaming of [decl]'s formals to the arguments [call] gives them, and the formals
+   given one: an omitted implicit argument has none. *)
+let call_formal_actual_alignment (decl : Callable.call_decl) (call : Stmt.call_desc) =
+  let arguments = Callable.call_arguments decl call in
+  ( argument_renaming decl call,
+    List.map arguments ~f:(fun ((formal : Type.var_decl), _) -> formal.var_name)
+    |> Set.of_list (module Ident) )
 
 (* The renaming of [decl]'s formals and results to [call]'s, and whether an expression
    is in terms of the call's own values. Omitted inputs and inputs overwritten by a
    return are not. *)
 let call_instantiation (decl : Callable.call_decl) (call : Stmt.call_desc) =
-  let formal_map, resolved =
-    call_formal_actual_alignment decl.call_decl_formals call.call_args
-  in
+  let formal_map, resolved = call_formal_actual_alignment decl call in
   let overwritten = Set.of_list (module QualIdent) call.call_lhs in
   let unsafe_inputs =
     Map.fold formal_map
@@ -620,75 +619,101 @@ let identity_arity (qi : QualIdent.t) ~(default : int) : (int, 'a) Rewriter.t_ex
   | CallDef { call_decl = { call_decl_formals; _ }; _ } -> List.length call_decl_formals
   | _ -> default
 
-(* A call that omits a trailing implicit ghost formal (see
-   [call_formal_actual_alignment] above) leaves the callee's own mask entry
-   for it referring to the callee's own out-of-scope internal ident -- there
-   is no caller expression to substitute in for it from the call site alone.
-   Rather than leave that dangling (an out-of-scope ident must never reach
-   the caller's own checks, syntactic or SMT-backed alike), try, in order:
-   1. If the caller's ambient mask has a candidate entry for the same
-      declaration, of the same (untruncated) arity, whose already-resolved
-      prefix matches, and everything past that prefix falls entirely within
-      the declaration's own implicit parameters (those after the `;`), then that
-      candidate's remaining arguments are a sound stand-in for the omitted
-      implicit (e.g. `Lk.acquire(lk)` against an ambient `lock_inv(lk, l)`
-      unifies to exactly what `Lk.acquire(lk, l)` would give): [Lowering]'s
-      `pred_valid$<qi>` lemma (generated for every [Pred]/[Invariant] with
-      implicit parameters -- see its own doc comment) proves two
-      simultaneously-held instances of [qi] agreeing on the explicit
-      parameters must also agree on the implicit ones, checked or (for a
-      [free] declaration) assumed either way -- so if there's more than one
-      such candidate, any of them is as good as any other. An unresolved
-      position within [qi]'s own explicit parameters gets no such guarantee
-      (two candidates there could genuinely describe different, unrelated
-      instances), so this is skipped whenever the resolved prefix doesn't
-      reach past all of [qi]'s explicit parameters.
-   2. Otherwise, truncate the entry down to just its resolved prefix -- the
-      same coarsening [Masks.truncate_to_formal_expressible] already applies
-      to an atomic spec's implicit formals: a position nothing at the call
-      site can name is safely dropped rather than left dangling, at the cost
-      of a coarser (but sound) requirement. This guarantees every entry this
-      function returns is fully expressible at the call site, so the
-      mask-availability check below can safely hand it to an SMT assert (or
-      to [call_reentrancy_asserts]) without ever leaking a callee-internal
-      ident into the caller's own scope. *)
+(* The callee's mask [mask] at [call], whose omitted implicit arguments leave entries
+   referring to the callee's own formals, which must never reach the caller's checks, and
+   [call] with the arguments this pins:
+   1. An identity position that is an omitted implicit formal is pinned to the argument
+      of the one instance of the caller's mask agreeing on the resolved prefix, unless
+      the mask covers the entry without it. The callee's precondition is then checked
+      for that argument, as for one written at the call.
+   2. If what is unresolved lies within the declaration's implicit parameters only
+      (after its `;`), a candidate of the caller's mask stands for it: [Lowering]'s
+      `pred_valid$<qi>` lemma makes two held instances agreeing on the explicit
+      parameters agree on the implicit ones.
+   3. Otherwise the entry is truncated to its resolved prefix, a coarser but sound
+      requirement, as [Masks.truncate_to_formal_expressible] does for an atomic spec's
+      implicit formals. *)
 let unify_omitted_implicit_mask ~(ambient_mask : Callable.mask)
-    ~(formals : Type.var_decl list) ~(call_args : Expr.t list) (mask : Callable.mask) :
-    (Callable.mask, 'a) Rewriter.t_ext =
+    ~(call_decl : Callable.call_decl) ~(call : Stmt.call_desc) (mask : Callable.mask) :
+    (Callable.mask * Stmt.call_desc, 'a) Rewriter.t_ext =
   let open Rewriter.Syntax in
-  let renaming_map, resolved = call_formal_actual_alignment formals call_args in
-  Rewriter.List.map mask ~f:(fun (head, args) ->
-      let resolved_len =
-        List.length
-          (List.take_while args ~f:(fun arg ->
-               Set.is_subset (Expr.local_vars arg) ~of_:resolved))
+  let resolved_length resolved args =
+    List.length
+      (List.take_while args ~f:(fun arg ->
+           Set.is_subset (Expr.local_vars arg) ~of_:resolved))
+  in
+  let matching head args prefix =
+    List.filter ambient_mask ~f:(fun (head', cand_args) ->
+        Callable.equal_mask_head head' head
+        && List.length cand_args = List.length args
+        &&
+        match
+          List.for_all2 prefix
+            (List.take cand_args (List.length prefix))
+            ~f:Expr.alpha_equal
+        with
+        | Ok b -> b
+        | Unequal_lengths -> false)
+  in
+  (* An identity argument that is an omitted implicit formal is pinned to the one
+     instance of the caller's mask it can stand for, unless the mask covers the entry
+     without it. The precondition is then checked for that argument. *)
+  let pin call (head, args) =
+    let renaming, resolved = call_formal_actual_alignment call_decl call in
+    let resolved_len = resolved_length resolved args in
+    if resolved_len = List.length args then Rewriter.return call
+    else
+      let+ n_formals =
+        identity_arity (Callable.mask_head_name head) ~default:(List.length args)
       in
-      let substituted = List.map args ~f:(fun e -> Expr.alpha_renaming e renaming_map) in
-      if resolved_len = List.length args then Rewriter.return (head, substituted)
-      else
-        let known_prefix = List.take substituted resolved_len in
-        let truncated = (head, known_prefix) in
-        let* n_formals =
-          identity_arity (Callable.mask_head_name head) ~default:(List.length args)
-        in
-        if resolved_len < n_formals then Rewriter.return truncated
-        else
-          let candidates =
-            List.filter ambient_mask ~f:(fun (head', cand_args) ->
-                Callable.equal_mask_head head' head
-                && List.length cand_args = List.length args
-                &&
-                match
-                  List.for_all2 known_prefix
-                    (List.take cand_args resolved_len)
-                    ~f:Expr.alpha_equal
-                with
-                | Ok b -> b
-                | Unequal_lengths -> false)
+      let prefix =
+        List.map (List.take args resolved_len) ~f:(fun e ->
+            Expr.alpha_renaming e renaming)
+      in
+      let covered =
+        List.exists ambient_mask ~f:(fun (head', cand_args) ->
+            Callable.equal_mask_head head' head && List.length cand_args <= resolved_len)
+      in
+      let omitted = Callable.omitted_formals call_decl call in
+      match matching head args prefix with
+      | [ (_, cand_args) ] when resolved_len < n_formals && not covered ->
+          let pins =
+            List.filter_mapi args ~f:(fun i arg ->
+                match arg with
+                | App (Var qi, [], _) when i >= resolved_len ->
+                    List.find omitted ~f:(fun (formal : Type.var_decl) ->
+                        QualIdent.is_local qi
+                        && Ident.equal formal.var_name (QualIdent.unqualify qi))
+                    |> Option.map ~f:(fun formal -> (formal, List.nth_exn cand_args i))
+                | _ -> None)
           in
-          match candidates with
-          | (_, cand_args) :: _ -> Rewriter.return (head, cand_args)
-          | [] -> Rewriter.return truncated)
+          Callable.fill_implicit_args call_decl call ~fill:(fun formal ->
+              List.find_map pins ~f:(fun ((pinned : Type.var_decl), value) ->
+                  Option.some_if (Ident.equal pinned.var_name formal.Type.var_name) value))
+      | _ -> call
+  in
+  let* call = Rewriter.List.fold_left mask ~init:call ~f:pin in
+  let renaming_map, resolved = call_formal_actual_alignment call_decl call in
+  let+ mask =
+    Rewriter.List.map mask ~f:(fun (head, args) ->
+        let resolved_len = resolved_length resolved args in
+        let substituted =
+          List.map args ~f:(fun e -> Expr.alpha_renaming e renaming_map)
+        in
+        if resolved_len = List.length args then Rewriter.return (head, substituted)
+        else
+          let known_prefix = List.take substituted resolved_len in
+          let truncated = (head, known_prefix) in
+          let+ n_formals =
+            identity_arity (Callable.mask_head_name head) ~default:(List.length args)
+          in
+          if resolved_len < n_formals then truncated
+          else
+            match matching head args known_prefix with
+            | (_, cand_args) :: _ -> (head, cand_args)
+            | [] -> truncated)
+  in
+  (mask, call)
 
 (* [args] identifies an instance of [opened]'s declaration, possibly by a
    prefix of its arguments only. [Error ()] means every position is
@@ -936,11 +961,11 @@ let join_claims ~(before : atomicity_check) (then_claims : claim list)
               (Error.RelatedLoc, c1.claim_loc, "The other atomic call");
             ])
 
-(* The common oldest part of two paths' unfolded instances. *)
-let common_preds_unfolded (l1 : unfolded_pred list) (l2 : unfolded_pred list) :
-    unfolded_pred list =
+(* The common oldest part of two paths' predicate steps. *)
+let common_pred_steps (l1 : pred_step list) (l2 : pred_step list) : pred_step list =
   let same p1 p2 =
-    QualIdent.equal p1.pred_name p2.pred_name
+    Poly.equal p1.pred_kind p2.pred_kind
+    && QualIdent.equal p1.pred_name p2.pred_name
     && List.equal Expr.alpha_equal p1.pred_args p2.pred_args
   in
   let rec common acc = function
@@ -964,8 +989,8 @@ let au_renaming (callable_decl : Callable.call_decl) (au : au_token) :
    split there: the ordinary precondition is given up to the callee, and a snapshot of
    the rest is taken, which each abort must restore. Both happen at the opening's
    marker, which this call claims (see [opening]); here, the atomic precondition is given
-   up once, and the checking branch inhales it, refolds the predicates unfolded since the
-   opening, closes the open invariants, aborts the open atomic update and gives up the
+   up once, and the checking branch inhales it, undoes the predicate folds and unfolds
+   since the opening, closes the open invariants, aborts the open atomic update and gives up the
    snapshot. The call itself gives up neither precondition again.
 
    If the ordinary precondition is pure, nothing is given up at the opening, and only if
@@ -1002,20 +1027,13 @@ let abort_check ~loc (call_decl : Callable.call_decl) (call_desc : Stmt.call_des
       in
       var_decl
     in
-    let omitted =
-      List.drop call_decl.call_decl_formals (List.length call_desc.call_args)
-    in
+    let omitted = Callable.omitted_formals call_decl call_desc in
     let* omitted_vars =
       Rewriter.List.map omitted ~f:(fun formal ->
           fresh_ghost_var formal.Type.var_name.ident_name formal.var_type)
     in
-    let call_args = call_desc.call_args @ List.map omitted_vars ~f:Expr.from_var_decl in
-    let renaming =
-      List.fold2_exn call_decl.call_decl_formals call_args
-        ~init:(Map.empty (module QualIdent))
-        ~f:(fun renaming formal arg ->
-          Map.set renaming ~key:(QualIdent.from_ident formal.Type.var_name) ~data:arg)
-    in
+    let completed = completed_call call_decl call_desc omitted omitted_vars in
+    let renaming = argument_renaming call_decl completed in
     let instantiate (spec : Stmt.spec) = Expr.alpha_renaming spec.spec_form renaming in
     let bind (vars : var_decl list) (specs : Stmt.spec list) =
       match (vars, specs) with
@@ -1087,7 +1105,7 @@ let abort_check ~loc (call_decl : Callable.call_decl) (call_desc : Stmt.call_des
                     (Error.RelatedLoc, opening.opening_loc, "It was opened here");
                   ])
     in
-    let* frame = fresh_ghost_var "$abort_frame" Type.perm in
+    let* frame = fresh_ghost_var ProgUtils.abort_frame_prefix Type.perm in
     let setup =
       (if takes then
          let spec_error =
@@ -1128,43 +1146,78 @@ let abort_check ~loc (call_decl : Callable.call_decl) (call_desc : Stmt.call_des
     let inhale_atomic_stmts =
       List.map atomic_precond ~f:(fun spec -> Stmt.mk_inhale_expr ~loc (instantiate spec))
     in
-    (* Each refolded instance is asserted, which lets a later refold find witnesses in
-       it. *)
+    (* Each step is undone, most recent first; each refolded instance is asserted, which
+       lets a later refold find witnesses in it. *)
+    let undo_unfold pred =
+      let fold =
+        Stmt.
+          {
+            stmt_desc =
+              Basic
+                (Use
+                   {
+                     use_kind = Fold;
+                     use_name = pred.pred_name;
+                     use_args = pred.pred_args;
+                     use_witnesses_or_binds = pred.pred_witnesses;
+                     use_declarations = [];
+                     use_initializations = [];
+                     use_spec_error =
+                       [
+                         Stmt.mk_const_spec_error
+                           ( Error.Verification Error.Abortable_call,
+                             loc,
+                             "A predicate unfolded around this atomic call may not be \
+                              refoldable if the call aborts" );
+                         Stmt.mk_const_spec_error
+                           ( Error.RelatedLoc,
+                             pred.pred_loc,
+                             "This predicate may not be refoldable if the call aborts" );
+                       ];
+                   });
+            stmt_loc = loc;
+          }
+      in
+      [
+        fold;
+        Stmt.mk_assert_expr ~loc
+          (Expr.mk_app ~loc ~typ:Type.perm (Expr.Var pred.pred_name) pred.pred_args);
+      ]
+    in
+    let undo_fold pred =
+      Stmt.
+        {
+          stmt_desc =
+            Basic
+              (Use
+                 {
+                   use_kind = Unfold;
+                   use_name = pred.pred_name;
+                   use_args = pred.pred_args;
+                   use_witnesses_or_binds = [];
+                   use_declarations = [];
+                   use_initializations = [];
+                   use_spec_error =
+                     [
+                       Stmt.mk_const_spec_error
+                         ( Error.Verification Error.Abortable_call,
+                           loc,
+                           "A predicate folded around this atomic call may not be \
+                            unfoldable if the call aborts" );
+                       Stmt.mk_const_spec_error
+                         ( Error.RelatedLoc,
+                           pred.pred_loc,
+                           "This predicate may not be unfoldable if the call aborts" );
+                     ];
+                 });
+          stmt_loc = loc;
+        }
+    in
     let refold_stmts =
-      List.concat_map state.preds_unfolded ~f:(fun pred ->
-          let fold =
-            Stmt.
-              {
-                stmt_desc =
-                  Basic
-                    (Use
-                       {
-                         use_kind = Fold;
-                         use_name = pred.pred_name;
-                         use_args = pred.pred_args;
-                         use_witnesses_or_binds = pred.pred_witnesses;
-                         use_spec_error =
-                           [
-                             Stmt.mk_const_spec_error
-                               ( Error.Verification Error.Abortable_call,
-                                 loc,
-                                 "A predicate unfolded around this atomic call may not \
-                                  be refoldable if the call aborts" );
-                             Stmt.mk_const_spec_error
-                               ( Error.RelatedLoc,
-                                 pred.pred_loc,
-                                 "This predicate may not be refoldable if the call aborts"
-                               );
-                           ];
-                       });
-                stmt_loc = loc;
-              }
-          in
-          [
-            fold;
-            Stmt.mk_assert_expr ~loc
-              (Expr.mk_app ~loc ~typ:Type.bool (Expr.Var pred.pred_name) pred.pred_args);
-          ])
+      List.concat_map state.pred_steps ~f:(fun pred ->
+          match pred.pred_kind with
+          | Unfold -> undo_unfold pred
+          | Fold -> [ undo_fold pred ])
     in
     let* fold_stmts =
       Rewriter.List.map checked ~f:(fun inv ->
@@ -1187,6 +1240,8 @@ let abort_check ~loc (call_decl : Callable.call_decl) (call_desc : Stmt.call_des
                          use_name = inv.inv_resource_name;
                          use_args;
                          use_witnesses_or_binds = [];
+                         use_declarations = [];
+                         use_initializations = [];
                          use_spec_error =
                            [
                              Stmt.mk_const_spec_error
@@ -1284,7 +1339,7 @@ let abort_check ~loc (call_decl : Callable.call_decl) (call_desc : Stmt.call_des
         (Stmt.mk_block_stmt ~loc [])
     in
     ( exhale_stmts @ [ Stmt.mk_havoc ~loc ~is_init:true abort_qi; branch ],
-      { call_desc with call_args; call_precond_given = true },
+      { completed with call_precond_given = true },
       state )
 
 (* Whether an atomic call's ordinary post is exposed only after its atomic step, once the
@@ -1317,12 +1372,13 @@ let defer_ordinary_call_post ~loc (decl : Callable.call_decl) (call : Stmt.call_
       in
       var
     in
-    let omitted = List.drop decl.call_decl_formals (List.length call.call_args) in
+    let omitted = Callable.omitted_formals decl call in
     let* omitted_vars =
       Rewriter.List.map omitted ~f:(fun formal ->
           fresh_var formal formal.var_name.ident_name true)
     in
-    let args = call.call_args @ List.map omitted_vars ~f:Expr.from_var_decl in
+    let call = completed_call decl call omitted omitted_vars in
+    let args = Option.value_exn (Callable.complete_args decl call) in
     let* returns =
       Rewriter.List.map decl.call_decl_returns ~f:(fun formal ->
           fresh_var formal (formal.var_name.ident_name ^ "$ret") formal.var_ghost)
@@ -1595,7 +1651,7 @@ let close_inv ~(inv_name : QualIdent.t) ~(inv_args : Expr.t list)
           atomicity_state with
           invs_opened;
           atomic_step_taken = false;
-          preds_unfolded = [];
+          pred_steps = [];
           openings = [];
         }
       else { atomicity_state with invs_opened }
@@ -1617,7 +1673,7 @@ let close_au atomicity_state : atomicity_check =
       atomicity_state with
       au_opened = [];
       atomic_step_taken = false;
-      preds_unfolded = [];
+      pred_steps = [];
       openings = [];
     }
   else { atomicity_state with au_opened = [] }
@@ -1741,8 +1797,8 @@ let rewrite_au_cmnds (stmt : Stmt.t) : (Stmt.t, atomicity_check) Rewriter.t_ext 
               Option.some_if
                 ((not (List.is_empty grants)) && current)
                 { grant with grants });
-        preds_unfolded =
-          List.filter state.preds_unfolded ~f:(fun pred -> not (mentions_assigned pred));
+        pred_steps =
+          List.filter state.pred_steps ~f:(fun pred -> not (mentions_assigned pred));
       }
     in
     let drop_stale ~(qis : QualIdent.t list) (state : atomicity_check) : atomicity_check =
@@ -1835,17 +1891,11 @@ let rewrite_au_cmnds (stmt : Stmt.t) : (Stmt.t, atomicity_check) Rewriter.t_ext 
            against the caller's (locals-relative) mask.
 
            Substitution is only attempted when the callee's mask actually
-           has a non-empty (fine-grained) entry -- the overwhelming common
-           case is every entry being the coarse [], which needs no
-           substitution at all, and formal/actual alignment (concrete vs.
-           `implicit`, which callers may or may not supply explicitly) isn't
-           always simply "drop the implicit formals" -- see e.g.
-           `acquire(l, r, b1)` explicitly supplying implicit formals in
-           test/concurrent/lock/spin-lock.rav. [unify_omitted_implicit_mask]
-           below handles a length mismatch (including whatever it can't
-           itself resolve) rather than aborting, so a genuine alignment gap
-           surfaces as an ordinary (safe) mask-unavailability check instead
-           of crashing the compiler. *)
+           has a non-empty (fine-grained) entry; the common case is every
+           entry being the coarse [], which needs none. What an omitted
+           implicit argument leaves unresolved, [unify_omitted_implicit_mask]
+           pins or coarsens, so it surfaces as an ordinary mask-availability
+           check. *)
         let* callee_mask, grants, exact_grants, guarded_grants, atomicity_state =
           let draft = atomicity_state.namespace_draft in
           let* summary = NamespaceInference.find_callable draft call_desc.call_name in
@@ -1890,13 +1940,14 @@ let rewrite_au_cmnds (stmt : Stmt.t) : (Stmt.t, atomicity_check) Rewriter.t_ext 
         let needs_substitution =
           List.exists callee_mask ~f:(fun (_, args) -> not (List.is_empty args))
         in
-        let* required_at_call_site =
-          if not needs_substitution then Rewriter.return callee_mask
+        (* The call from here on has the implicit arguments pinned from the mask. *)
+        let* required_at_call_site, call_desc =
+          if not needs_substitution then Rewriter.return (callee_mask, call_desc)
           else
-            unify_omitted_implicit_mask ~ambient_mask:atomicity_state.mask
-              ~formals:call_decl.call_decl_formals ~call_args:call_desc.call_args
-              callee_mask
+            unify_omitted_implicit_mask ~ambient_mask:atomicity_state.mask ~call_decl
+              ~call:call_desc callee_mask
         in
+        let stmt = { stmt with stmt_desc = Basic (Call call_desc) } in
         let* atomicity_state =
           certify_grants ~loc ~exact:false required_at_call_site atomicity_state
         in
@@ -1908,6 +1959,18 @@ let rewrite_au_cmnds (stmt : Stmt.t) : (Stmt.t, atomicity_check) Rewriter.t_ext 
               let qi = Callable.mask_head_name head in
               let+ n_identity = identity_arity qi ~default:(List.length args) in
               (head, args, n_identity))
+        in
+        (* How the error names a requirement: a mask member, or an invariant. *)
+        let* required_kinds =
+          Rewriter.List.map required_at_call_site ~f:(fun (head, _) ->
+              let qi = Callable.mask_head_name head in
+              let+ found = Rewriter.resolve_and_find_opt ~read_only:true qi in
+              match
+                Option.map found ~f:(fun (_, symbol) ->
+                    Rewriter.Symbol.orig_symbol symbol)
+              with
+              | Some (Module.MaskDef _) -> (qi, "mask")
+              | _ -> (qi, "invariant"))
         in
         let availability_asserts =
           List.filter_map required_with_arity
@@ -1943,9 +2006,12 @@ let rewrite_au_cmnds (stmt : Stmt.t) : (Stmt.t, atomicity_check) Rewriter.t_ext 
                   ( Error.Verification Error.Mask,
                     loc,
                     Printf.sprintf
-                      !"Cannot call %{Ident}. The invariant %{Ident} required by \
-                        %{Ident} is not available in the current mask"
-                      call_id (qi |> QualIdent.unqualify) call_id )
+                      !"Cannot call %{Ident}. The %s %{Ident} required by %{Ident} is \
+                        not available in the current mask"
+                      call_id
+                      (Option.value ~default:"invariant"
+                         (List.Assoc.find required_kinds qi ~equal:QualIdent.equal))
+                      (qi |> QualIdent.unqualify) call_id )
                 in
                 Some
                   (Stmt.mk_assert_expr ~loc
@@ -2087,6 +2153,12 @@ let rewrite_au_cmnds (stmt : Stmt.t) : (Stmt.t, atomicity_check) Rewriter.t_ext 
         Error.verification_error ~code:Error.Atomicity loc
           "A cut cannot be made while an invariant or atomic update is open"
     | Basic (Return return_expr) ->
+        (* Returning leaves the body: nothing may be open, as at its end. *)
+        if
+          not
+            (List.is_empty atomicity_state.au_opened
+            && List.is_empty atomicity_state.invs_opened)
+        then unclosed_error ~body_loc:stmt.stmt_loc atomicity_state;
         let atomicity_state = take_atomic_step ~loc atomicity_state in
         let* _ = Rewriter.set_user_state atomicity_state in
         Rewriter.return stmt
@@ -2126,50 +2198,57 @@ let rewrite_au_cmnds (stmt : Stmt.t) : (Stmt.t, atomicity_check) Rewriter.t_ext 
         | CallDef _ -> (
             let* decl = Rewriter.Symbol.reify_callable_decl symbol in
             match decl.call_decl_kind with
-            | Pred -> (
+            | Pred ->
                 let tracking =
                   not
                     (List.is_empty atomicity_state.au_opened
                     && List.is_empty atomicity_state.invs_opened)
                 in
-                match use_desc.use_kind with
-                | Unfold when tracking ->
-                    let* pred_witnesses =
-                      Rewriter.List.map use_desc.use_witnesses_or_binds
-                        ~f:(fun (local, exist) ->
-                          let+ local_decl =
-                            let* symbol = Rewriter.find (QualIdent.from_ident local) in
-                            Rewriter.Symbol.reify_var_decl symbol
-                          in
-                          (Expr.to_ident exist, Expr.from_var_decl local_decl))
-                    in
-                    let unfolded =
-                      {
-                        pred_name = use_desc.use_name;
-                        pred_args = use_desc.use_args;
-                        pred_witnesses;
-                        pred_loc = loc;
-                      }
-                    in
-                    let* _ =
-                      Rewriter.set_user_state
+                (* A step undoes the latest opposite step on the same instance; otherwise,
+                   while something is open, it is recorded. *)
+                let opposite =
+                  list_find_remove_first atomicity_state.pred_steps ~f:(fun pred ->
+                      (not (Poly.equal pred.pred_kind use_desc.use_kind))
+                      && QualIdent.equal pred.pred_name use_desc.use_name
+                      && List.equal Expr.alpha_equal pred.pred_args use_desc.use_args)
+                in
+                let* pred_steps =
+                  match opposite with
+                  | Some pred_steps -> Rewriter.return (Some pred_steps)
+                  | None when not tracking -> Rewriter.return None
+                  | None ->
+                      let+ pred_witnesses =
+                        match use_desc.use_kind with
+                        | Fold -> Rewriter.return []
+                        | Unfold ->
+                            Rewriter.List.map use_desc.use_witnesses_or_binds
+                              ~f:(fun (local, exist) ->
+                                let+ local_decl =
+                                  let* symbol =
+                                    Rewriter.find (QualIdent.from_ident local)
+                                  in
+                                  Rewriter.Symbol.reify_var_decl symbol
+                                in
+                                (Expr.to_ident exist, Expr.from_var_decl local_decl))
+                      in
+                      let step =
                         {
-                          atomicity_state with
-                          preds_unfolded = unfolded :: atomicity_state.preds_unfolded;
+                          pred_kind = use_desc.use_kind;
+                          pred_name = use_desc.use_name;
+                          pred_args = use_desc.use_args;
+                          pred_witnesses;
+                          pred_loc = loc;
                         }
-                    in
-                    Rewriter.return stmt
-                | Fold ->
-                    let preds_unfolded =
-                      list_remove_first atomicity_state.preds_unfolded ~f:(fun pred ->
-                          QualIdent.equal pred.pred_name use_desc.use_name
-                          && List.equal Expr.alpha_equal pred.pred_args use_desc.use_args)
-                    in
-                    let* _ =
-                      Rewriter.set_user_state { atomicity_state with preds_unfolded }
-                    in
-                    Rewriter.return stmt
-                | Unfold -> Rewriter.return stmt)
+                      in
+                      Some (step :: atomicity_state.pred_steps)
+                in
+                let* _ =
+                  match pred_steps with
+                  | None -> Rewriter.return ()
+                  | Some pred_steps ->
+                      Rewriter.set_user_state { atomicity_state with pred_steps }
+                in
+                Rewriter.return stmt
             | Invariant -> (
                 let all_params = decl.call_decl_formals @ decl.call_decl_returns in
                 match use_desc.use_kind with
@@ -2212,7 +2291,7 @@ let rewrite_au_cmnds (stmt : Stmt.t) : (Stmt.t, atomicity_check) Rewriter.t_ext 
                               (List.map omitted_vars ~f:(fun vd ->
                                    QualIdent.from_ident vd.var_name))
                               (Stmt.mk_spec ~spec_error
-                                 (Expr.mk_app ~loc ~typ:Type.bool
+                                 (Expr.mk_app ~loc ~typ:Type.perm
                                     (Expr.Var use_desc.use_name) full_args));
                           ]
                     in
@@ -2568,6 +2647,25 @@ let rewrite_au_cmnds (stmt : Stmt.t) : (Stmt.t, atomicity_check) Rewriter.t_ext 
 
             let alpha_renaming_map = au_renaming callable_decl opened_au_token in
 
+            (* A commit holds the results it was given, also once the variables they were
+               read from are assigned again: a return takes its private results from it. *)
+            let* committed_results, results_init =
+              match auaction_desc.auaction_kind with
+              | CommitAU { proc_rets = [ result ]; _ } ->
+                  let+ snapshot, init =
+                    freeze_au_values ~loc ~name:"$au_results" [ result ]
+                  in
+                  ([ snapshot ], init)
+              | CommitAU { proc_rets; _ } ->
+                  let+ snapshot, init =
+                    freeze_au_values ~loc ~name:"$au_results" proc_rets
+                  in
+                  ( List.mapi proc_rets ~f:(fun i _ ->
+                        Expr.mk_tuple_lookup ~loc snapshot i),
+                    init )
+              | _ -> Rewriter.return ([], [])
+            in
+
             let exhale_stmts, inhale_stmt, atomicity_state =
               match auaction_desc.auaction_kind with
               | AbortAU abort_au_desc ->
@@ -2646,7 +2744,7 @@ let rewrite_au_cmnds (stmt : Stmt.t) : (Stmt.t, atomicity_check) Rewriter.t_ext 
                          [
                            opened_au_token.token;
                            Expr.mk_tuple opened_au_token.callable_args;
-                           Expr.mk_tuple commit_au_desc.proc_rets;
+                           Expr.mk_tuple committed_results;
                          ])
                   in
 
@@ -2656,8 +2754,26 @@ let rewrite_au_cmnds (stmt : Stmt.t) : (Stmt.t, atomicity_check) Rewriter.t_ext 
               | _ -> assert false
             in
 
+            (* Committing its own update fixes the binders its private postconditions see. *)
+            let* current = Rewriter.current_scope_id in
+            let committed_stmts =
+              match auaction_desc.auaction_kind with
+              | CommitAU _ when QualIdent.equal current opened_au_token.callable ->
+                  List.map (ProgUtils.committed_implicits callable_decl) ~f:(fun formal ->
+                      Stmt.mk_assign ~loc
+                        [
+                          QualIdent.from_ident
+                            (ProgUtils.au_committed_ident ~loc formal.var_name);
+                        ]
+                        (Map.find_exn alpha_renaming_map
+                           (QualIdent.from_ident formal.var_name)))
+              | _ -> []
+            in
             let new_stmt =
-              Stmt.mk_block_stmt ~loc ((identity_check :: exhale_stmts) @ [ inhale_stmt ])
+              Stmt.mk_block_stmt ~loc
+                ((identity_check :: exhale_stmts)
+                @ results_init
+                @ (inhale_stmt :: committed_stmts))
             in
 
             let* _ = Rewriter.set_user_state atomicity_state in
@@ -2739,6 +2855,22 @@ let rewrite_au_cmnds (stmt : Stmt.t) : (Stmt.t, atomicity_check) Rewriter.t_ext 
         let* else_stmt = rewrite_au_cmnds cond_desc.cond_else in
         let* else_atomicity_state = Rewriter.current_user_state in
 
+        (* What an arm that returns leaves open does not reach the join. *)
+        let skip_opened ~returning ~other =
+          { returning with invs_opened = other.invs_opened; au_opened = other.au_opened }
+        in
+        let then_atomicity_state, else_atomicity_state =
+          match
+            (always_returns cond_desc.cond_then, always_returns cond_desc.cond_else)
+          with
+          | true, false ->
+              ( skip_opened ~returning:then_atomicity_state ~other:else_atomicity_state,
+                else_atomicity_state )
+          | false, true ->
+              ( then_atomicity_state,
+                skip_opened ~returning:else_atomicity_state ~other:then_atomicity_state )
+          | _ -> (then_atomicity_state, else_atomicity_state)
+        in
         let if_else_atomicity_states_equal =
           same_open_invs then_atomicity_state.invs_opened else_atomicity_state.invs_opened
           && List.equal same_au_contract then_atomicity_state.au_opened
@@ -2779,9 +2911,9 @@ let rewrite_au_cmnds (stmt : Stmt.t) : (Stmt.t, atomicity_check) Rewriter.t_ext 
               au_opened =
                 join_au_updates ~from:then_atomicity_state.au_opened
                   else_atomicity_state.au_opened;
-              preds_unfolded =
-                common_preds_unfolded then_atomicity_state.preds_unfolded
-                  else_atomicity_state.preds_unfolded;
+              pred_steps =
+                common_pred_steps then_atomicity_state.pred_steps
+                  else_atomicity_state.pred_steps;
               openings =
                 join_openings then_atomicity_state.openings else_atomicity_state.openings;
               claims =
@@ -2912,7 +3044,7 @@ let analyze ~namespace_draft (c : Callable.t) : (namespace_analysis, 'a) Rewrite
       {
         au_opened = [];
         invs_opened = [];
-        preds_unfolded = [];
+        pred_steps = [];
         atomic_step_taken = false;
         openings = [];
         claims = [];

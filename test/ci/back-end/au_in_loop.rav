@@ -1,0 +1,28 @@
+// Atomic update actions inside a loop's body, which becomes a procedure of its own.
+field f: Int
+
+free proc try_incr(x: Ref, implicit ghost v: Int) returns (done: Bool)
+  atomic requires own(x.f, v, 1.0)
+  atomic ensures own(x.f, done ? v + 1 : v, 1.0)
+
+proc incr(x: Ref, implicit ghost v: Int)
+  atomic requires own(x.f, v, 1.0)
+  atomic ensures own(x.f, v + 1, 1.0)
+{
+  ghost val t: AtomicToken<incr> := bindAU();
+  var go: Bool := true;
+  while (go)
+    invariant go ==> au<incr>(t, x)
+    invariant !go ==> auCommit<incr>(t, x, ())
+  {
+    ghost var w: Int;
+    w := openAU(t, x);
+    var done: Bool := try_incr(x);
+    if (done) {
+      commitAU(t, x, ());
+      go := false;
+    } else {
+      abortAU(t, x);
+    }
+  }
+}

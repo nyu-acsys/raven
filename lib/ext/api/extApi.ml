@@ -55,6 +55,10 @@ module type Ext = sig
   (* Config *)
   val lib_source : (lib_unit * (string * string)) option
 
+  val library_roots : QualIdent.t list
+  (** The library modules that this extension and the ones it builds on name themselves,
+      which library pruning keeps even when a program does not mention them. *)
+
   (* AstDef *)
   val type_ext_to_name : Type.type_ext -> string
   val pr_type_ext : Type.pr_type_ext

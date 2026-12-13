@@ -163,6 +163,7 @@ let entry_to_string = function
       ^ " : "
       ^ Type.to_string field_decl.field_type
       ^ ")"
+  | MaskDef mask_def -> Printf.sprintf "MaskDef(%s)" (Ident.to_string mask_def.mask_name)
   | ConstrDef data_type_constr ->
       Printf.sprintf "DataTypeConstr(%s (%s) : %s)"
         (Ident.to_string data_type_constr.constr_name)

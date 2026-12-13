@@ -1,0 +1,85 @@
+// An atomic procedure's ordinary postconditions are private: they relate its results to
+// its atomic binders as they were when it committed, and it computes those results after
+// the commit.
+
+field f: Int
+
+pred cell(x: Ref; a: Int) { own(x.f, a, 1.0) }
+
+proc incremented(x: Ref, implicit ghost a: Int) returns (r: Int)
+  atomic requires cell(x, a)
+  atomic ensures cell(x, a)
+  ensures r == a + 1
+{
+  ghost var phi := bindAU();
+  ghost var a0: Int := openAU(phi);
+  unfold cell(x, a0);
+  val v: Int := x.f;
+  fold cell(x, a0);
+  commitAU(phi, 0);
+  r := v + 1;
+}
+
+// A return before the end also proves the ordinary postconditions.
+proc incremented_early(x: Ref, implicit ghost a: Int) returns (r: Int)
+  atomic requires cell(x, a)
+  atomic ensures cell(x, a)
+  ensures r == a + 1
+{
+  ghost var phi := bindAU();
+  ghost var a0: Int := openAU(phi);
+  unfold cell(x, a0);
+  val v: Int := x.f;
+  fold cell(x, a0);
+  commitAU(phi, 0);
+  if (v == 0) {
+    return 1;
+  }
+  r := v + 1;
+}
+
+// A private result beside one that the atomic postcondition fixes.
+proc incremented_flagged(x: Ref, implicit ghost a: Int) returns (r: Int, b: Bool)
+  atomic requires cell(x, a)
+  atomic ensures cell(x, a) && b
+  ensures r == a + 1
+{
+  ghost var phi := bindAU();
+  ghost var a0: Int := openAU(phi);
+  unfold cell(x, a0);
+  val v: Int := x.f;
+  fold cell(x, a0);
+  commitAU(phi, (0, true));
+  r := v + 1;
+  b := true;
+}
+
+// Callers see the binder they hold.
+proc client(x: Ref)
+  requires cell(x, 3)
+  ensures cell(x, 3)
+{
+  val r: Int := incremented(x);
+  assert r == 4;
+}
+
+// A commit keeps the results it was given when they are assigned again afterwards, also
+// on a path through a recursive call.
+proc counted(x: Ref, n: Int, implicit ghost a: Int) returns (r: Int)
+  requires n >= 0
+  atomic requires cell(x, a)
+  atomic ensures cell(x, a)
+  ensures r == n
+{
+  ghost var phi := bindAU();
+  if (n > 0) {
+    ghost var a0: Int := openAU(phi);
+    r := counted(x, n - 1, a0);
+    commitAU(phi, r);
+    r := r + 1;
+  } else {
+    ghost var a1: Int := openAU(phi);
+    commitAU(phi, 0);
+    r := 0;
+  }
+}

@@ -29,8 +29,8 @@ module MaxOps[A: Library.IntField] {
     requires own(x.A.f, v, 1.0)
     ensures own(x.A.f, v > n ? v : n, 1.0) && old_val == v
   {
-    old_val := x.A.f;
-    if (old_val < n) { x.A.f := n; }
+    old_val := x.A.f
+    if (old_val < n) { x.A.f := n }
   }
 }
 
@@ -50,15 +50,15 @@ module HighWater {
   proc offer(c: Ref, k: Int)
     requires water(c) && k >= 0
   {
-    unfold water(c);
+    unfold water(c)
 
     // Exactly one atomic step while the invariant is open, so this is allowed.
     // Add a second call here and the atomicity analysis rejects the procedure.
-    val prev: Int := fetch_and_max(c.high, k);
+    val prev: Int := fetch_and_max(c.high, k)
 
     // No witness for `n` needed: the value to fold back is read off the heap by
     // the witness computation. Your primitive gets that for free, like any
     // other procedure with an `own` postcondition.
-    fold water(c);
+    fold water(c)
   }
 }

@@ -523,6 +523,26 @@ let module_ ~loc ~name ~interface ~actual =
               Rewriter.return None
           | Module.ModDef _ ->
               unsupported loc "nested module definitions require an explicit adapter"
+          | Module.MaskDef definition ->
+              (* The view's member is the actual module's. *)
+              let* target, target_symbol = Rewriter.resolve_and_find target in
+              let* target_symbol = Rewriter.Symbol.reify target_symbol in
+              begin match target_symbol with
+              | Module.MaskDef _ -> ()
+              | _ ->
+                  unsupported loc
+                    ("expected a mask member for " ^ Ident.to_string_user member_name)
+              end;
+              let formals = List.map definition.mask_formals ~f:Expr.from_var_decl in
+              Rewriter.return
+                (Some
+                   (Module.SymbolDef
+                      (MaskDef
+                         {
+                           definition with
+                           mask_body =
+                             Some [ (Callable.MaskHead.Dependencies target, formals) ];
+                         })))
           | Module.ConstrDef _ | Module.DestrDef _ -> Rewriter.return None))
   in
   Rewriter.return

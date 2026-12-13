@@ -19,13 +19,13 @@ func sum(l: List[Int]) returns (r: Int)
 
 lemma examples()
 {
-  val l: List[Int] := <|1, 2|>;
-  assert l == 1 :: 2 :: nil;
-  val empty: List[Int] := <||>;
-  assert empty == nil;
-  assert len(l) == 2;
-  assert 2 in l && 3 !in l;
-  assert IntOption.is_some(first(l)) && first(l).value == 1;
-  assert !IntOption.is_some(first(nil));
-  assert sum(l) == 3;
+  val l: List[Int] := <|1, 2|>
+  assert l == 1 :: 2 :: nil
+  val empty: List[Int] := <||>
+  assert empty == nil
+  assert len(l) == 2
+  assert 2 in l && 3 !in l
+  assert IntOption.is_some(first(l)) && first(l).value == 1
+  assert !IntOption.is_some(first(nil))
+  assert sum(l) == 3
 }

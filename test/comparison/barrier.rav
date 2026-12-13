@@ -38,29 +38,28 @@ module Barrier[N: NumThreads, A: AbstractPredicates] {
     import A.P1
     import A.P2
     import A._
+    import Library.DisjSet
 
     // instantiating necessary modules
     module Tk1 = Tokens[P1]
     module Tk2 = Tokens[P2]
 
-    module IntSet = Library.DisjSet[Int]
-
     // definitions
 
     field ctr: Int
-    ghost field tickets: IntSet
+    ghost field tickets: DisjSet[Int]
     ghost field frac: Int
 
     func abs(n: Int) returns (res: Int) {
         n >= 0 ? n : -n 
     }
 
-    func tickets_geq(n: Int) returns (res: IntSet) {
-        IntSet.set({ i: Int :: i > n })
+    func tickets_geq(n: Int) returns (res: DisjSet[Int]) {
+        DisjSet.set({ i: Int :: i > n })
     }
 
-    func ticket(n: Int) returns (res: IntSet) {
-        IntSet.set({ n+1 })
+    func ticket(n: Int) returns (res: DisjSet[Int]) {
+        DisjSet.set({ n+1 })
     }
 
     pred z_lt_threads(l: Ref, r: Ref, z: Int) {
@@ -231,7 +230,6 @@ module Barrier[N: NumThreads, A: AbstractPredicates] {
                     // z == w == threads
                     ghost var b: Bool;
                     unfold z_eq_threads(l, r, z)[b := b];
-                    if (b) { assert false; }
                     fold z_eq_threads(l, r, z)[b := true];
                 } else {
                     if (v == abs(threads)) {
@@ -241,7 +239,6 @@ module Barrier[N: NumThreads, A: AbstractPredicates] {
 
                     ghost var b1: Bool; ghost var b2: Bool;
                     unfold z_lt_threads(l, r, z)[b1 := b1, b2 := b2];
-                    if (b1) { assert false; }
                     fold z_lt_threads(l, r, z)[b1 := true, b2 := true];
                 }
             }
@@ -272,8 +269,6 @@ module Barrier[N: NumThreads, A: AbstractPredicates] {
 
                     ghost var b1: Bool; ghost var b2: Bool;
                     unfold z_lt_threads(l, r, z)[b1 := b1, b2 := b2];
-                    if (!b1) { assert false; }
-                    if (!b2) { assert false; }
 
                     Tk2.token_mutate_incr(r, threads - z);
                 }

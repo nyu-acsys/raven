@@ -51,7 +51,7 @@ proc bump(c: Ref)
 
   if (!ok) {
     fold countInv(c)
-    bump(c); // retry
+    bump(c) // retry
   } else {
     // The frame-preserving update: MaxNat's update relation only allows
     // moving from `v1` up to `next` (never down), so this step is exactly

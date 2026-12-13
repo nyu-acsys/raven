@@ -841,6 +841,17 @@ type var_decl = Type.var_decl [@@deriving compare]
 module Expr = struct
   type expr_ext = ..
 
+  type resource_family =
+    | FieldResource of QualIdent.t
+    | PredicateResource of QualIdent.t
+    | AtomicUpdateResource of QualIdent.t
+  [@@deriving compare, equal]
+
+  let map_resource_family ~f = function
+    | FieldResource name -> FieldResource (f name)
+    | PredicateResource name -> PredicateResource (f name)
+    | AtomicUpdateResource name -> AtomicUpdateResource (f name)
+
   let compare_expr_ext (c1 : expr_ext) (c2 : expr_ext) =
     Stdlib.compare
       (Stdlib.Obj.tag (Stdlib.Obj.repr c1))
@@ -882,6 +893,8 @@ module Expr = struct
     | DataDestr of QualIdent.t
     | DataTest of QualIdent.t
     | Read
+    (* Internal, read-only view of one resource family at statement entry. *)
+    | ResourceView of resource_family
     (* Ternary operators *)
     | Ite
     | Own
@@ -1008,6 +1021,8 @@ module Expr = struct
     | DataTest id -> "is " ^ qual_ident_to_string id
     (*| Call (id, _) -> "call " ^ qual_ident_to_string id*)
     | Read -> "read"
+    | ResourceView (FieldResource id | PredicateResource id | AtomicUpdateResource id) ->
+        "resource_view<" ^ qual_ident_to_string id ^ ">"
     | Uminus -> "-"
     | ToReal -> "to_real"
     | TupleLookUp -> "tuple_lookup"
@@ -1107,7 +1122,7 @@ module Expr = struct
   let constr_to_prio = function
     | Null | Empty | Int _ | Real _ | Bool _ -> 0
     | Enumeration _ | Tuple | Read | Own | AUPred _ | AUPredCommit _ | Var _ | TupleLookUp
-    | MapLookUp | MapUpdate ->
+    | MapLookUp | MapUpdate | ResourceView _ ->
         1
     | Uminus | Not | ToReal -> 2
     | DataConstr _ | DataDestr _ -> 3
@@ -1608,6 +1623,7 @@ module Expr = struct
         | DataConstr name -> DataConstr (fct name)
         | DataDestr name -> DataDestr (fct name)
         | DataTest name -> DataTest (fct name)
+        | ResourceView family -> ResourceView (map_resource_family ~f:fct family)
         | _ -> constr
       in
       App (constr, args, attr)
@@ -1645,6 +1661,7 @@ module Expr = struct
         | DataTest name -> DataTest (f name)
         | AUPred name -> AUPred (f name)
         | AUPredCommit name -> AUPredCommit (f name)
+        | ResourceView family -> ResourceView (map_resource_family ~f family)
         | _ -> constr
       in
       App (constr, args, attr a)
@@ -1863,7 +1880,13 @@ module Expr = struct
           let syms = List.fold_left ts ~f:(symbols bv) ~init:syms in
           if Set.mem bv id then syms else Set.add syms id
       | App
-          ( (DataConstr id | DataDestr id | DataTest id | AUPred id | AUPredCommit id),
+          ( ( DataConstr id
+            | DataDestr id
+            | DataTest id
+            | AUPred id
+            | AUPredCommit id
+            | ResourceView
+                (FieldResource id | PredicateResource id | AtomicUpdateResource id) ),
             ts,
             _ ) ->
           (* Unlike [Var], never locally bound -- a data constructor/destructor/tester or
@@ -1913,23 +1936,27 @@ module Expr = struct
       happens in stmt_heaps_accessed. *)
   let rec expr_fields_accessed (expr : t) : qual_ident list =
     match expr with
+    | App (ResourceView (FieldResource field), [], _) -> [ field ]
     (* Following can be strengthened to exactly 3 args, once we implement rewriting 4-arg Own predicates to 3-arg Own predicates during typing, using $Library.Frac *)
     | App (Own, expr1 :: expr2 :: expr3s, _expr_attr) -> (
         match expr2 with
-        | App (Var qual_ident, [], _expr_attr) -> [ qual_ident ]
+        | App (Var qual_ident, [], _expr_attr) ->
+            qual_ident :: List.concat_map (expr1 :: expr3s) ~f:expr_fields_accessed
         | _ -> assert false)
     | App (Read, [ expr1; expr2 ], _expr_attr) -> (
         match expr2 with
-        | App (Var qual_ident, [], _expr_attr) -> [ qual_ident ]
+        | App (Var qual_ident, [], _expr_attr) -> qual_ident :: expr_fields_accessed expr1
         | _ -> assert false)
     | App (_constr, expr_list, _expr_attr) ->
         List.concat_map expr_list ~f:(fun expr -> expr_fields_accessed expr)
-    | Binder (_binder, var_decl_list, trgs, expr, _expr_attr) -> expr_fields_accessed expr
+    | Binder (_, _, triggers, expr, _) ->
+        List.concat_map (expr :: List.concat triggers) ~f:expr_fields_accessed
 
   let rec au_preds (expr : t) : QualIdentSet.t =
     match expr with
-    | App (AUPred id, _, _) -> Set.singleton (module QualIdent) id
-    | App (AUPredCommit id, _, _) -> Set.singleton (module QualIdent) id
+    | App ((AUPred id | AUPredCommit id | ResourceView (AtomicUpdateResource id)), _, _)
+      ->
+        Set.singleton (module QualIdent) id
     | App (_, es, _) -> Set.union_list (module QualIdent) (List.map es ~f:au_preds)
     | Binder (_, _, _, e, _) -> au_preds e
 
@@ -2111,7 +2138,10 @@ module Stmt = struct
   type call_desc = {
     call_lhs : qual_ident list;
     call_name : qual_ident;
-    call_args : expr list;
+    call_args : expr list;  (** The arguments of the explicit parameters. *)
+    call_implicit_args : expr option list;
+        (** The arguments of the implicit parameters, in order, [None] for one omitted
+            (written [_]); trailing omitted ones may be left out. *)
     call_is_spawn : bool;
     call_is_init : bool;
     call_precond_given : bool;
@@ -2119,6 +2149,13 @@ module Stmt = struct
             given up before its abort-check branch. The call must not select another frame
             by giving them up again (see [AtomicityAnalysis.abort_check]). *)
   }
+
+  (** The implicit arguments of [call] up to the last one given. *)
+  let given_implicit_args call =
+    List.rev call.call_implicit_args |> List.drop_while ~f:Option.is_none |> List.rev
+
+  (** The expressions that [call] passes. *)
+  let call_exprs call = call.call_args @ List.filter_opt call.call_implicit_args
 
   type fpu_desc = {
     fpu_ref : expr;
@@ -2158,9 +2195,15 @@ module Stmt = struct
     use_name : qual_ident;
     use_args : expr list;
     use_witnesses_or_binds : (ident * expr) list;
+    use_declarations : Type.var_decl list;
+        (** Surface declarations, lifted into callable locals during type checking. *)
+    use_initializations : ident list;
     use_spec_error : (qual_ident -> Loc.t -> Error.t) list;
         (** What a [fold] reports if the body does not hold; empty for the default. *)
   }
+
+  let use_binding_is_init use name =
+    List.mem use.use_initializations name ~equal:Ident.equal
 
   type auaction_kind =
     | BindAU of qual_ident
@@ -2413,7 +2456,18 @@ module Stmt = struct
             | witnesses ->
                 fprintf ppf "[%a]"
                   (Util.Print.pr_list_comma (fun ppf (i, e) ->
-                       fprintf ppf "%a := %a" Ident.pr i Expr.pr e))
+                       let declaration =
+                         List.find use_desc.use_declarations ~f:(fun declaration ->
+                             Ident.equal declaration.Type.var_name i)
+                       in
+                       Option.iter declaration ~f:(fun declaration ->
+                           fprintf ppf "ghost %s "
+                             (if declaration.var_const then "val" else "var"));
+                       Ident.pr ppf i;
+                       Option.iter declaration ~f:(fun declaration ->
+                           if not (Type.equal declaration.var_type Type.any) then
+                             fprintf ppf ": %a" Type.pr declaration.var_type);
+                       fprintf ppf " := %a" Expr.pr e))
                   witnesses
           in
           fprintf ppf "@[<2>%s %a(@[%a@])%a@]"
@@ -2424,14 +2478,26 @@ module Stmt = struct
          values. *)
       | Return e -> fprintf ppf "@[<2>return %a@]" Expr.pr e
       | Call cstm -> (
+          let pr_args ppf cstm =
+            let implicit ppf = function
+              | Some e -> Expr.pr ppf e
+              | None -> fprintf ppf "_"
+            in
+            Print.pr_list_comma
+              (fun ppf -> function
+                | `Explicit e -> Expr.pr ppf e | `Implicit e -> implicit ppf e)
+              ppf
+              (List.map cstm.call_args ~f:(fun e -> `Explicit e)
+              @ List.map (given_implicit_args cstm) ~f:(fun e -> `Implicit e))
+          in
           match cstm.call_lhs with
           | [] ->
               fprintf ppf "@[%s%a(@[%a@])@]"
                 (if cstm.call_is_spawn then "spawn " else "")
-                QualIdent.pr cstm.call_name Expr.pr_list cstm.call_args
+                QualIdent.pr cstm.call_name pr_args cstm
           | _ ->
               fprintf ppf "@[<2>%a :=@ @[%a(@[%a@])@]@]" QualIdent.pr_list cstm.call_lhs
-                QualIdent.pr cstm.call_name Expr.pr_list cstm.call_args)
+                QualIdent.pr cstm.call_name pr_args cstm)
       | AUAction { auaction_kind = BindAU token } ->
           fprintf ppf "@[<2>%a := %s()@]" QualIdent.pr token
             (auaction_kind_to_string (BindAU token))
@@ -2714,12 +2780,13 @@ module Stmt = struct
       stmt_loc = loc;
     }
 
-  let mk_call ~loc ?(lhs = []) name args ~is_spawn =
+  let mk_call ~loc ?(lhs = []) ?(implicit = []) name args ~is_spawn =
     let call =
       {
         call_lhs = lhs;
         call_name = name;
         call_args = args;
+        call_implicit_args = implicit;
         call_is_spawn = is_spawn;
         call_is_init = false;
         call_precond_given = false;
@@ -2824,7 +2891,7 @@ module Stmt = struct
              anything walking Callable.symbols, e.g. backend dependency ordering
              (see lib/ast/callGraph.ml). *)
               let accesses = Set.add accesses call_desc.call_name in
-              let accesses = scan_expr_list accesses call_desc.call_args in
+              let accesses = scan_expr_list accesses (call_exprs call_desc) in
               let accesses =
                 if not call_desc.call_is_init then
                   List.fold call_desc.call_lhs ~f:Set.add ~init:accesses
@@ -2833,6 +2900,10 @@ module Stmt = struct
               accesses
           | Return e -> Expr.symbols ~acc:accesses e
           | Use use_desc ->
+              let accesses =
+                List.fold use_desc.use_declarations ~init:accesses
+                  ~f:(fun acc declaration -> Type.symbols ~acc declaration.Type.var_type)
+              in
               let accesses = scan_expr_list accesses use_desc.use_args in
               let accesses =
                 match use_desc.use_kind with
@@ -2843,7 +2914,8 @@ module Stmt = struct
                 | Unfold ->
                     List.fold_left use_desc.use_witnesses_or_binds ~init:accesses
                       ~f:(fun accesses (i_e, wtns) ->
-                        Set.add accesses (QualIdent.from_ident i_e))
+                        if use_binding_is_init use_desc i_e then accesses
+                        else Set.add accesses (QualIdent.from_ident i_e))
               in
               accesses
           | AUAction _ -> accesses
@@ -2934,8 +3006,9 @@ module Stmt = struct
                 List.filter_map call_desc.call_lhs ~f:(fun qi ->
                     if List.is_empty qi.qual_path then Some qi.qual_base else None)
           | Return _ -> []
-          | Use { use_kind = Unfold; use_witnesses_or_binds; _ } ->
-              List.map ~f:fst use_witnesses_or_binds
+          | Use ({ use_kind = Unfold; use_witnesses_or_binds; _ } as use) ->
+              List.filter_map use_witnesses_or_binds ~f:(fun (name, _) ->
+                  if use_binding_is_init use name then None else Some name)
           | Use _ -> []
           | AUAction _ -> []
           | Fpu fpu_desc -> (
@@ -2973,7 +3046,6 @@ module Stmt = struct
       | Block b -> List.concat_map b.block_body ~f:(fun s -> stmt_locals_init s)
       | Basic s1 ->
           begin match s1 with
-          (* only checking Havoc's is enough; all other _is_init stmts are preceeded by a Havoc. *)
           | Havoc hvc ->
               if QualIdent.is_local hvc.havoc_var then
                 if not hvc.havoc_is_init then [] else [ QualIdent.to_ident hvc.havoc_var ]
@@ -2981,6 +3053,9 @@ module Stmt = struct
                 Error.internal_error s.stmt_loc
                   "Only local variables should be havoc-ed; caught in \
                    stmt_local_vars_initialized"
+          | Use use -> use.use_initializations
+          | Assign assignment when assignment.assign_is_init ->
+              List.map assignment.assign_lhs ~f:QualIdent.unqualify
           | _ -> []
           end
       | Loop l ->
@@ -3621,7 +3696,8 @@ module Callable = struct
           | FieldWrite fw -> of_exprs acc [ fw.field_write_ref; fw.field_write_val ]
           | Havoc h -> of_qi acc h.havoc_var
           | Snapshot x -> of_qi acc x
-          | Call cd -> of_exprs (List.fold cd.call_lhs ~init:acc ~f:of_qi) cd.call_args
+          | Call cd ->
+              of_exprs (List.fold cd.call_lhs ~init:acc ~f:of_qi) (Stmt.call_exprs cd)
           | Return e -> of_expr acc e
           | Use u ->
               List.fold u.use_witnesses_or_binds ~init:(of_exprs acc u.use_args)
@@ -3655,6 +3731,102 @@ module Callable = struct
     match c.call_def with
     | ProcDef { proc_body } -> Option.fold proc_body ~init:acc ~f:of_stmt
     | FuncDef { func_body } -> Option.fold func_body ~init:acc ~f:of_expr
+
+  (** The explicit and the implicit formal parameters of [decl]. *)
+  let explicit_implicit_formals decl =
+    List.partition_tf decl.call_decl_formals ~f:(fun v -> not v.Type.var_implicit)
+
+  (** [formals] with the values [args] that [call] gives the first of them. *)
+  let rec paired acc formals args =
+    match (formals, args) with
+    | f :: formals, a :: args -> paired ((f, a) :: acc) formals args
+    | _ -> List.rev acc
+
+  (** [call] with the arguments it gives implicit parameters of [decl] by position, as
+      written or as a call built after type checking does, among the implicit ones. The
+      positional arguments follow [decl]'s formals, which in a generated procedure may
+      have implicit ones first. *)
+  let normalized decl (call : Stmt.call_desc) =
+    let explicit, _ = explicit_implicit_formals decl in
+    let pairs = paired [] decl.call_decl_formals call.call_args in
+    let covered =
+      List.length call.call_args <= List.length decl.call_decl_formals
+      && List.count pairs ~f:(fun ((f : Type.var_decl), _) -> not f.var_implicit)
+         = List.length explicit
+    in
+    if List.length call.call_args <= List.length explicit || not covered then call
+    else
+      let explicit_args, implicit_args =
+        List.partition_map pairs ~f:(fun ((f : Type.var_decl), a) ->
+            if f.var_implicit then Second a else First a)
+      in
+      {
+        call with
+        call_args = explicit_args;
+        call_implicit_args =
+          List.map implicit_args ~f:Option.some @ call.call_implicit_args;
+      }
+
+  (** The implicit formals of [decl], each with its argument in [call], if given. *)
+  let implicit_arguments decl (call : Stmt.call_desc) =
+    let _, implicit = explicit_implicit_formals decl in
+    let call = normalized decl call in
+    paired [] implicit
+      (call.call_implicit_args
+      @ List.init
+          (List.length implicit - List.length call.call_implicit_args)
+          ~f:(fun _ -> None))
+
+  (** The arguments of [call] by position over [decl]'s formals, up to the first omitted
+      implicit one, and the implicit formals after it with their arguments. *)
+  let positional_args decl (call : Stmt.call_desc) =
+    let call = normalized decl call in
+    let implicit = implicit_arguments decl call in
+    let rec go acc explicit implicit = function
+      | [] -> (List.rev acc, implicit)
+      | (f : Type.var_decl) :: formals when not f.var_implicit -> (
+          match explicit with
+          | a :: explicit -> go (a :: acc) explicit implicit formals
+          | [] -> (List.rev acc, implicit))
+      | _ :: formals -> (
+          match implicit with
+          | (_, Some a) :: implicit -> go (a :: acc) explicit implicit formals
+          | _ -> (List.rev acc @ explicit, implicit))
+    in
+    go [] call.call_args implicit decl.call_decl_formals
+
+  (** The formals of [decl] with the arguments that [call] gives them. *)
+  let call_arguments decl (call : Stmt.call_desc) =
+    let explicit, _ = explicit_implicit_formals decl in
+    paired [] explicit (normalized decl call).call_args
+    @ List.filter_map (implicit_arguments decl call) ~f:(fun (f, a) ->
+        Option.map a ~f:(fun a -> (f, a)))
+
+  (** The implicit formals of [decl] that [call] omits. *)
+  let omitted_formals decl call =
+    List.filter_map (implicit_arguments decl call) ~f:(fun (f, a) ->
+        Option.some_if (Option.is_none a) f)
+
+  (** [call] with the omitted implicit argument of each formal [v] that [fill] gives. *)
+  let fill_implicit_args decl (call : Stmt.call_desc) ~fill =
+    let filled =
+      List.map (implicit_arguments decl call) ~f:(fun (v, a) ->
+          match a with Some _ -> a | None -> fill v)
+    in
+    let call = normalized decl call in
+    {
+      call with
+      call_implicit_args =
+        Stmt.given_implicit_args { call with call_implicit_args = filled };
+    }
+
+  (** All arguments of [call], in the order of [decl]'s formals, if it gives each. *)
+  let complete_args decl (call : Stmt.call_desc) =
+    let arguments = call_arguments decl call in
+    Option.all
+      (List.map decl.call_decl_formals ~f:(fun (formal : Type.var_decl) ->
+           List.find_map arguments ~f:(fun ((f : Type.var_decl), a) ->
+               Option.some_if (Ident.equal f.var_name formal.var_name) a)))
 end
 
 (** Frozen namespace contracts *)
@@ -4090,6 +4262,18 @@ module Module = struct
     field_loc : Loc.t;
   }
 
+  type mask_def = {
+    mask_name : ident;
+    mask_formals : Type.var_decl list;
+    mask_body : Callable.mask_entry list option;
+        (** The mask a module defines the member as; [None] in an interface, or where a
+            module leaves it to the default collected from the callables that name it. *)
+    mask_loc : Loc.t;
+  }
+  (** A mask member, [mask M(x: T)]: a named budget component that each implementation
+      defines. It has no resource meaning and occurs only in [opens] and [depends]
+      clauses. *)
+
   type module_parameters =
     | Structure
     | NamedParameters of module_inst list
@@ -4192,6 +4376,7 @@ module Module = struct
     | ConstrDef of constr_def
     | DestrDef of destr_def
     | FieldDef of field_def
+    | MaskDef of mask_def
     | VarDef of Stmt.var_def
     | CallDef of Callable.t
 
@@ -4202,6 +4387,11 @@ module Module = struct
       parameters, [module M :> I { ... }], which the parser expands to `M$Impl : I` and
       the sealed instance `module M :> I = M$Impl`. *)
   let sealed_impl_suffix = "$Impl"
+
+  (** The suffix of the interface that an abstract functor member, [module F[X: I] : J[X]]
+      without a body, is declared with: the parser expands it to the interface
+      `F$Sig[X: I] : J[X]` and the abstract member `module F : F$Sig`. *)
+  let functor_signature_suffix = "$Sig"
 
   (** Builds the printer family, parameterized by how to render [TypeExt]/[ExprExt]/
       [StmtExt] leaves (see [Type.make_printers]/[Expr.make_printers]/
@@ -4248,12 +4438,25 @@ module Module = struct
 
       let pr = callable_pr
     end in
+    let _, _, _, expr_pr, _, _, _, _, _, _, expr_pr_var_decl_list, _ =
+      Expr.make_printers_with_names ~names ~pr_type_ext ~type_ext_to_name
+        ~expr_ext_to_string ~pr_expr_ext
+    in
+    let module Expr = struct
+      include Expr
+
+      let pr = expr_pr
+      let pr_var_decl_list = expr_pr_var_decl_list
+    end in
     let rec pr ppf md =
+      Stdlib.Format.fprintf ppf "%a@\n{@[<1>@\n%a@]@\n}" pr_header md pr_instr_list
+        md.mod_def
+    and pr_header ppf md =
       let open Stdlib.Format in
       let mod_vs =
         List.map (formals md.mod_decl) ~f:(fun v -> (v.mod_inst_name, v.mod_inst_type))
       in
-      fprintf ppf "@[<2>%s%s@ %a%a%a@]@\n{@[<1>@\n%a@]@\n}"
+      fprintf ppf "@[<2>%s%s@ %a%a%a@]"
         (if is_free md.mod_decl.mod_decl_status then "free " else "")
         (if md.mod_decl.mod_decl_is_interface then "interface" else "module")
         Ident.pr md.mod_decl.mod_decl_name
@@ -4283,7 +4486,7 @@ module Module = struct
                 (if md.mod_decl.mod_decl_is_sealed then ":>" else ":")
                 (Print.pr_list_comma pr_parent)
                 vs)
-        md.mod_decl.mod_decl_returns (* body *) pr_instr_list md.mod_def
+        md.mod_decl.mod_decl_returns
     and pr_instr ppf =
       let open Stdlib.Format in
       function
@@ -4291,10 +4494,31 @@ module Module = struct
       | Import { import_name = qid; import_all = all; _ } ->
           fprintf ppf "@[<2>import@ %a%s@]" QualIdent.pr qid (if all then "._" else "")
     (* The parser expands a sealed module `module M :> I { ... }` into the module
-       `M$Impl : I` and the sealed instance `module M :> I = M$Impl`, which print as
-       written. *)
+       `M$Impl : I` and the sealed instance `module M :> I = M$Impl`, and an abstract
+       functor member `module F[X: I] : J` into the interface `F$Sig[X: I] : J` and the
+       member `module F : F$Sig`; both print as written. *)
     and pr_instr_list ppf ms =
       let rec items = function
+        | SymbolDef (ModDef signature)
+          :: SymbolDef (ModInst { mod_inst_name; mod_inst_def = None; mod_inst_type; _ })
+          :: ms
+          when signature.mod_decl.mod_decl_is_interface
+               && Ident.equal mod_inst_type.qual_base signature.mod_decl.mod_decl_name
+               && String.equal
+                    (Ident.name signature.mod_decl.mod_decl_name)
+                    (Ident.name mod_inst_name ^ functor_signature_suffix) ->
+            let declaration =
+              {
+                signature with
+                mod_decl =
+                  {
+                    signature.mod_decl with
+                    mod_decl_name = mod_inst_name;
+                    mod_decl_is_interface = false;
+                  };
+              }
+            in
+            (fun ppf -> pr_header ppf declaration) :: items ms
         | SymbolDef (ModDef impl)
           :: SymbolDef
                (ModInst
@@ -4382,6 +4606,20 @@ module Module = struct
                 (fun ppf -> Option.iter ~f:(fprintf ppf " where %a" QualIdent.pr))
                 field_def.field_constraint
           end
+      | MaskDef mdef ->
+          let pr_entry ppf (head, args) =
+            let qi = Callable.mask_head_name head in
+            match args with
+            | [] -> QualIdent.pr ppf qi
+            | _ -> fprintf ppf "%a(%a)" QualIdent.pr qi (Print.pr_list_comma Expr.pr) args
+          in
+          fprintf ppf "@[mask %a(@[<0>%a@])%a@]" Ident.pr mdef.mask_name
+            Expr.pr_var_decl_list mdef.mask_formals
+            (fun ppf -> function
+              | None -> ()
+              | Some entries ->
+                  fprintf ppf " {@[<0>%a@]}" (Print.pr_list_comma pr_entry) entries)
+            mdef.mask_body
       | VarDef vdef -> Stmt.pr_var_def ppf vdef
       | CallDef cdef -> Callable.pr ppf cdef
     in
@@ -4559,6 +4797,7 @@ module Symbol = struct
     | ConstrDef cdef -> cdef.constr_loc
     | DestrDef cdef -> cdef.destr_loc
     | FieldDef field_def -> field_def.field_loc
+    | MaskDef mask_def -> mask_def.mask_loc
     | VarDef var_def -> var_def.var_decl.var_loc
     | CallDef call_def -> Callable.to_loc call_def
 
@@ -4570,6 +4809,7 @@ module Symbol = struct
     | DestrDef cdef -> cdef.destr_name
     | VarDef var_def -> var_def.var_decl.var_name
     | FieldDef field_def -> field_def.field_name
+    | MaskDef mask_def -> mask_def.mask_name
     | CallDef call_def -> Callable.to_ident call_def
 
   let source_name = function
@@ -4586,6 +4826,7 @@ module Symbol = struct
     | ConstrDef _ -> "constructor"
     | DestrDef _ -> "destructor"
     | FieldDef _ -> "field"
+    | MaskDef _ -> "mask"
     | CallDef call_def -> (
         match call_def.call_decl.call_decl_kind with
         | Lemma -> (
@@ -4605,6 +4846,7 @@ module Symbol = struct
     | DestrDef cdef -> false
     | VarDef var_def -> is_free var_def.var_is_free
     | FieldDef field_def -> false
+    | MaskDef _ -> false
     | CallDef call_def -> is_free call_def.call_decl.call_decl_status
 
   (** Which *kind* of free a symbol is, where the representation records it. [TypeDef] and
@@ -4619,7 +4861,7 @@ module Symbol = struct
     | VarDef var_def -> var_def.var_is_free
     | ModInst mod_inst -> if mod_inst.mod_inst_is_free then MachineFree else NotFree
     | TypeDef type_def -> if type_def.type_def_is_free then MachineFree else NotFree
-    | ConstrDef _ | DestrDef _ | FieldDef _ -> NotFree
+    | ConstrDef _ | DestrDef _ | FieldDef _ | MaskDef _ -> NotFree
 
   let set_free = Module.set_symbol_free
 
@@ -4699,6 +4941,9 @@ module Predefs = struct
   let lib_lattice_ra_mod_qual_ident =
     QualIdent.from_list [ lib_ident; Ident.make Loc.dummy "LatticeResourceAlgebra" 0 ]
 
+  let lib_excl_mod_qual_ident =
+    QualIdent.from_list [ lib_ident; Ident.make Loc.dummy "Excl" 0 ]
+
   let lib_frac_mod_qual_ident =
     QualIdent.from_list [ lib_ident; Ident.make Loc.dummy "Frac" 0 ]
 
@@ -4755,6 +5000,39 @@ module Predefs = struct
 
   let lib_nat_mod_qual_ident =
     QualIdent.from_list [ lib_ident; Ident.make Loc.dummy "Nat" 0 ]
+
+  let lib_sets_mod_qual_ident =
+    QualIdent.from_list [ lib_ident; Ident.make Loc.dummy "Sets" 0 ]
+
+  let lib_set_ra_mod_qual_ident =
+    QualIdent.from_list [ lib_ident; Ident.make Loc.dummy "SetRA" 0 ]
+
+  let lib_disj_set_mod_qual_ident =
+    QualIdent.from_list [ lib_ident; Ident.make Loc.dummy "DisjSet" 0 ]
+
+  (** The library modules the verifier names itself, which library pruning keeps even when
+      a program does not mention them. *)
+  let library_roots =
+    [
+      lib_type_mod_qual_ident;
+      lib_list_mod_qual_ident;
+      lib_ra_mod_qual_ident;
+      lib_cancellative_ra_mod_qual_ident;
+      lib_lattice_ra_mod_qual_ident;
+      lib_excl_mod_qual_ident;
+      lib_frac_mod_qual_ident;
+      lib_constrained_frac_mod_qual_ident;
+      lib_value_constraint_mod_qual_ident;
+      lib_word_sized_mod_qual_ident;
+      lib_fraction_mod_qual_ident;
+      lib_auth_mod_qual_ident;
+      lib_agree_mod_qual_ident;
+      lib_countAgreeRA_mod_qual_ident;
+      lib_nat_mod_qual_ident;
+      lib_sets_mod_qual_ident;
+      lib_set_ra_mod_qual_ident;
+      lib_disj_set_mod_qual_ident;
+    ]
 
   let lowering_atomic_token_ra_mod_qual_ident =
     QualIdent.from_list [ lowering_ident; Ident.make Loc.dummy "AtomicTokenRA" 0 ]

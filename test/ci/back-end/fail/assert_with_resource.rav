@@ -1,0 +1,41 @@
+// A resource goal of `assert e with { ... }` must hold for the proof's witnesses, in the
+// state the proof leaves.
+field f: Int
+
+interface Cb {
+  type T
+  pred p(a: List[T], b: List[T])
+}
+
+module M[C: Cb] {
+  proc wrong_witness(a: List[C.T], b: List[C.T])
+    requires C.p(a, b)
+  {
+    assert exists d: List[C.T], u: List[C.T] :: C.p(d, u) with {
+      d := b
+      u := a
+    }
+  }
+}
+
+// The goal's resources aren't created.
+proc unheld(x: Ref)
+{
+  assert exists v: Int :: own(x.f, v, 1.0) with {
+    v := 0
+  }
+}
+
+pred cell(x: Ref; v: Int) {
+  own(x.f, v, 1.0)
+}
+
+// The fold in the proof consumed the field.
+proc folded(x: Ref)
+  requires own(x.f, 4, 1.0)
+{
+  assert cell(x, 4) with {
+    fold cell(x)
+  }
+  assert own(x.f, 4, 1.0)
+}

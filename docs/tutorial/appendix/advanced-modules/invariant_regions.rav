@@ -12,10 +12,10 @@ module Actual : Resource {
 
   // The mask `shared(x)`, from the precondition, covers `cell(x)`.
   lemma touch(x: Ref) {
-    unfold shared(x);
-    unfold cell(x);
-    fold cell(x);
-    fold shared(x);
+    unfold shared(x)
+    unfold cell(x)
+    fold cell(x)
+    fold shared(x)
   }
 }
 
@@ -25,7 +25,7 @@ lemma client(x: Ref)
   requires Public.shared(x)
   ensures Public.shared(x)
 {
-  Public.touch(x);
+  Public.touch(x)
 }
 
 // A family promised by an interface: every `leaf(x, k)` lies within `root(x)`.
@@ -45,8 +45,8 @@ lemma visit(x: Int, k: Int)
   ensures Tree.leaf(x, k)
   opens Tree.root(x)
 {
-  unfold Tree.leaf(x, k);
-  fold Tree.leaf(x, k);
+  unfold Tree.leaf(x, k)
+  fold Tree.leaf(x, k)
 }
 
 // Holding an opaque context exposes nothing: its predicate depends on no invariant.
@@ -68,8 +68,8 @@ proc fresh(self: Ref)
   ensures Hidden.context(self)
   opens {}
 {
-  var x: Ref := new(value: 0);
-  fold counter(x);
-  unfold counter(x);
-  fold counter(x);
+  var x: Ref := new(value: 0)
+  fold counter(x)
+  unfold counter(x)
+  fold counter(x)
 }

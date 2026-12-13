@@ -297,6 +297,9 @@ let rec check ?(allow_proc_call = false) ?(contextual = false) (expr : expr)
                   check_read expr1 field_ident expr_attr expr expected_typ
               | Read, _expr_list ->
                   constr_arity_error (Expr.to_loc expr) constr "exactly two arguments"
+              | ResourceView _, _ ->
+                  Error.internal_error (Expr.to_loc expr)
+                    "Resource views are introduced after typechecking"
               (* Tuple expressions *)
               | Tuple, elem_expr_list ->
                   let typed_elem_expr_list =
@@ -415,25 +418,6 @@ and check_var (qual_ident : qual_ident) (args_list : expr list)
             if speculative && Option.is_some selected_return then
               Rewriter.return args_list
             else check_args (Expr.to_loc expr) is_ghost_scope callable_decl args_list
-          in
-          let* _ =
-            (* If this is an auto lemma, check that it is well-formed *)
-            if
-              callable.call_decl.call_decl_is_auto
-              && match callable_decl.call_decl_kind with Lemma -> true | _ -> false
-            then begin
-              let+ _ =
-                Rewriter.List.iter
-                  (callable.call_decl.call_decl_precond
-                 @ callable.call_decl.call_decl_postcond) ~f:(fun spec ->
-                    let+ is_pure = lift (ProgUtils.is_expr_pure spec.spec_form) in
-                    if not is_pure then
-                      impure_auto_lemma_spec_error callable.call_decl.call_decl_loc
-                        callable.call_decl.call_decl_name)
-              in
-              ()
-            end
-            else Rewriter.return ()
           in
           (* The reified signature has concrete reps; candidate returns may be virtual. *)
           let given_typ = Callable.return_type callable_decl in
@@ -1171,11 +1155,16 @@ and check_returns loc ~is_ghost_scope ~is_call callable_decl returns_list =
           callable_decl.call_decl_name printers.pr_expr_list returns_list)
   in
 
-  (* Check if too few returns given. *)
+  (* Check if too few returns given: only trailing implicit ones may be left out, for the
+     call to bind from its postcondition. *)
   let _ =
     let num_found = List.length returns_list in
     let num_expected = List.length callable_returns in
-    if not (num_found = num_expected) then
+    let omitted = List.drop callable_returns num_found in
+    if
+      num_found > num_expected
+      || not (List.for_all omitted ~f:(fun var_decl -> var_decl.Type.var_implicit))
+    then
       return_count_error loc callable_decl.call_decl_name ~expected:num_expected
         ~found:num_found
   in

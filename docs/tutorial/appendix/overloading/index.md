@@ -53,8 +53,8 @@ module ImportedClient {
   import BooleanMeasure.measure
 
   lemma examples() {
-    assert measure(3) == 4;
-    assert measure(true) == 2;
+    assert measure(3) == 4
+    assert measure(true) == 2
   }
 }
 ```

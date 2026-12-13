@@ -162,6 +162,17 @@ simply compose these finished proofs. Instantiating `UseCounter[PlainCounter]` d
 Raven (or you) to discharge any further proof obligation, because none is left. The functor's
 proof already covers any `Counter`, and `PlainCounter` already comes with a proof that it is one.
 
+An interface can also declare a functor as a member, without a body:
+
+```raven
+interface Maker {
+  module Lift[X: Elem] : Over[X]
+}
+```
+
+Each implementation of `Maker` defines `Lift` with a body, and a functor `F[M: Maker]` applies
+it as `M.Lift[E]`.
+
 ## Implicit functor instantiation {#sec:implicit-functor-instantiation}
 
 Every functor use so far has needed an explicit instantiation, such as `module UsePlain =
@@ -256,7 +267,7 @@ module Client {
 
   lemma two_pushes()
   {
-    assert S.size(S.push(S.push(S.empty, 1), 2)) == 2;
+    assert S.size(S.push(S.push(S.empty, 1), 2)) == 2
   }
 }
 ```
@@ -329,6 +340,19 @@ Counter]` functor, which combines two counters into one whose value is their sum
 looking at the internals of `A` or `B`. `create` is done for you as a worked example of the
 fold-with-witnesses syntax (`valid`'s body existentially quantifies over each side's own value,
 and `fold`/`unfold ... [va := ..., vb := ...]` is how you supply or capture those existentials).
+An unfold can declare its captures directly:
+
+```raven
+unfold valid(s, v)[ghost val sa := va, ghost val sb := vb]
+```
+
+This introduces immutable ghost locals `sa` and `sb`, whose types are inferred from
+`va` and `vb` in the predicate body. They remain in scope through the enclosing
+block. Use `ghost var` for a mutable capture, or add a type annotation such as
+`ghost val sa: Int := va`. Declarations and assignments to existing variables can
+be mixed in the same brackets. The predicate arguments are resolved before the
+new locals are introduced.
+
 Finish `increment`, `get`, and the `nonNegative` proof. A checked solution is in
 [`solutions/sum_counter.rav`](./solutions/sum_counter.rav). Its comments walk through the
 "hand the resource back" subtlety from {{ref sec:lemmas-and-axioms}}, which resurfaces here in a

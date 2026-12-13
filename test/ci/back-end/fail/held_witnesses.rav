@@ -1,0 +1,31 @@
+// The arguments of a held instance witness only what they satisfy, and only for an
+// instance with the same values of its other arguments.
+interface Cb {
+  type T
+  pred p(a: List[T], b: List[T], r: Bool)
+}
+
+module M[C: Cb] {
+  proc h(x: Bool) returns (r: Bool)
+    ensures exists d: List[C.T], u: List[C.T] :: C.p(d, u, r)
+  {
+    assume false;
+  }
+
+  proc g(y: Bool)
+    requires exists d: List[C.T], u: List[C.T] :: C.p(d, u, y) && u == List.nil
+  {
+    assume false;
+  }
+
+  proc unsatisfied() {
+    var b := h(true);
+    g(b);
+  }
+
+  proc reassigned() {
+    var b := h(true);
+    b := !b;
+    g(b);
+  }
+}

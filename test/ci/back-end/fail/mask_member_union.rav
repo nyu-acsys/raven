@@ -1,0 +1,87 @@
+// A member named by two callables is their union; one part is not enough.
+
+field v: Int
+
+inv cell(x: Ref) {
+  exists n: Int :: own(x.v, n, 1.0)
+}
+
+inv other(x: Ref) {
+  exists n: Int :: own(x.v, n, 1.0)
+}
+
+interface Callback {
+  rep type Env
+  mask footprint(e: Env)
+  lemma call(e: Env)
+    opens footprint(e)
+}
+
+module Apply[C: Callback] {
+  lemma apply(e: C.Env)
+    opens C.footprint(e)
+  {
+    C.call(e);
+  }
+}
+
+module Touch : Callback {
+  rep type Env = Ref
+
+  lemma call(e: Env)
+    opens footprint(e)
+  {
+    assume cell(e);
+    unfold cell(e);
+    fold cell(e);
+  }
+}
+
+module ApplyTouch = Apply[Touch]
+
+// One member named by two callables is their union, so cell(x) alone is not enough.
+interface Two {
+  rep type Env
+  mask both(e: Env)
+  lemma first(e: Env)
+    opens both(e)
+  lemma second(e: Env)
+    opens both(e)
+}
+
+module TwoImpl : Two {
+  rep type Env = Ref
+
+  lemma first(e: Env)
+    opens both(e)
+  {
+    assume cell(e);
+    unfold cell(e);
+    fold cell(e);
+  }
+
+  lemma second(e: Env)
+    opens both(e)
+  {
+    assume other(e);
+    unfold other(e);
+    fold other(e);
+  }
+}
+
+module UseTwo[T: Two] {
+  lemma run(e: T.Env)
+    opens T.both(e)
+  {
+    T.first(e);
+  }
+}
+
+module UseTwoImpl = UseTwo[TwoImpl]
+
+lemma only_cell(x: Ref)
+  opens cell(x)
+{
+  UseTwoImpl.run(x);
+}
+

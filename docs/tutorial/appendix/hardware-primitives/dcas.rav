@@ -24,14 +24,14 @@ module DCas[A: Library.AtomicField, B: Library.AtomicField] {
          && own(y.B.f, (va == old_a && vb == old_b) ? new_b : vb, 1.0)
          && b == (va == old_a && vb == old_b)
   {
-    val cur_a: A.E := x.A.f;
-    val cur_b: B.E := y.B.f;
+    val cur_a: A.E := x.A.f
+    val cur_b: B.E := y.B.f
     if (cur_a == old_a && cur_b == old_b) {
-      x.A.f := new_a;
-      y.B.f := new_b;
-      b := true;
+      x.A.f := new_a
+      y.B.f := new_b
+      b := true
     } else {
-      b := false;
+      b := false
     }
   }
 }
@@ -53,13 +53,13 @@ module Paired {
   proc advance(c: Ref) returns (ok: Bool)
     requires agreed(c)
   {
-    unfold agreed(c);
+    unfold agreed(c)
 
     // One step, two locations. `A` is solved from `left` and `B` from `right`.
-    ok := dcas(c.left, c.right, 0, 1, 0, 1);
+    ok := dcas(c.left, c.right, 0, 1, 0, 1)
 
     // Both witnesses are computed, including the fact that the two agree
     // whichever way the compare went.
-    fold agreed(c);
+    fold agreed(c)
   }
 }

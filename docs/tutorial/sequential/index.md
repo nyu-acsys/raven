@@ -307,8 +307,8 @@ proc settleInto(r: Outcome, fallback: Int) returns (v: Int)
   ensures r is capped ==> v == fallback
 {
   match r {
-    case ok(n) => { v := n; }
-    case capped => { v := fallback; }
+    case ok(n) => { v := n }
+    case capped => { v := fallback }
   }
 }
 ```

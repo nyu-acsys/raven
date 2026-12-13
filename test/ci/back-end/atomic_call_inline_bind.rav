@@ -1,0 +1,43 @@
+// A call inside an open atomic update whose callee also has an ordinary postcondition
+// expands the inline predicates that bind its omitted implicit arguments.
+
+module T {
+  free pred cell(l: Int) returns (implicit ghost v: Int)
+
+  interface I {
+    type E
+    pred footprint(e: E, p: Int)
+  }
+
+  module F[C: I] {
+    proc g(e: C.E, implicit ghost n: Int, implicit ghost v: Int)
+      atomic requires cell(n, v) && C.footprint(e, n)
+      atomic ensures cell(n, v)
+      ensures n == n
+    {
+      ghost val tok := bindAU();
+      ghost var m1: Int;
+      ghost var m2: Int;
+      m1, m2 := openAU(tok, e);
+      commitAU(tok, e, ());
+    }
+  }
+}
+
+module M : T.I {
+  type E = (Int, Int)
+  inline pred footprint(e: E, p: Int) { p == e#0 }
+}
+
+module G : T.F = T.F[M]
+
+proc client(a: Int, implicit ghost x: Int)
+  atomic requires T.cell(a, x)
+  atomic ensures T.cell(a, x)
+{
+  ghost var token : AtomicToken<client>;
+  {! token := bindAU; !}
+  {! ghost var r: Int; r := openAU(token, a); !}
+  G.g((a, 4));
+  {! commitAU(token, a, ()); !}
+}

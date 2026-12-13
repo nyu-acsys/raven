@@ -742,10 +742,18 @@ let exact_disjoint state left right =
 let available_grants ?(rename = Fn.id) ?(cases = []) state ~assumptions
     (summary : NamespaceContract.callable_summary) =
   let open Rewriter.Syntax in
+  (* Cases are compared by their names' identities, as masks' arguments are: the same
+     constructor reached through an interface's type or its instance's. *)
+  let* table = Rewriter.get_table in
+  let canonical =
+    Rewriter.Expr.rewrite_qual_idents ~f:(canonical_argument ~rename table)
+  in
+  let* cases = Rewriter.List.map cases ~f:canonical in
   let+ guarded =
     Rewriter.List.map summary.guarded_grants ~f:(fun grant ->
+        let* grant_cases = Rewriter.List.map grant.cases ~f:canonical in
         let known =
-          List.for_all grant.cases ~f:(fun case ->
+          List.for_all grant_cases ~f:(fun case ->
               List.exists cases ~f:(Expr.alpha_equal case))
         in
         let+ available =

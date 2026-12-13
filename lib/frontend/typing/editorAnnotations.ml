@@ -70,13 +70,19 @@ let renamed_clause_text ~(content : string) ~(span_start : int) ~(span_end : int
     in
     let at (start, stop) = String.sub content ~pos:start ~len:(stop - start) in
     let consistent =
-      List.for_all edits ~f:(fun (id, start, stop, _) ->
-          start >= span_start && stop <= span_end
-          && String.equal (at (start, stop)) (Ident.name id))
+      List.fold_until edits ~init:span_start
+        ~f:(fun previous (id, start, stop, _) ->
+          if
+            start >= previous && start <= stop && stop <= span_end
+            && String.equal (at (start, stop)) (Ident.name id)
+          then Continue stop
+          else Stop false)
+        ~finish:(fun _ -> true)
     in
     (* A member's name that occurs in the clause other than at an edit refers to
-         something else, which the renamed clause would capture. *)
-    let rest =
+         something else, which the renamed clause would capture. Only consistent edits
+         lie in order within the span. *)
+    let captures () =
       let buf = Buffer.create (String.length text) in
       let pos =
         List.fold edits ~init:span_start ~f:(fun pos (_, start, stop, _) ->
@@ -85,12 +91,11 @@ let renamed_clause_text ~(content : string) ~(span_start : int) ~(span_end : int
             stop)
       in
       Buffer.add_string buf (at (pos, span_end));
-      Buffer.contents buf
+      List.exists
+        (identifiers_of (Buffer.contents buf))
+        ~f:(List.mem new_names ~equal:String.equal)
     in
-    let captures =
-      List.exists (identifiers_of rest) ~f:(List.mem new_names ~equal:String.equal)
-    in
-    if consistent && not captures then (
+    if consistent && not (captures ()) then (
       let buf = Buffer.create (String.length text) in
       let pos =
         List.fold edits ~init:span_start ~f:(fun pos (_, start, stop, name) ->
@@ -169,17 +174,19 @@ let record_inherited_contract ~diagnostics ~(member : ident) ~(source : qual_ide
   let bound_clause =
     Option.bind (Callable.opens_clause orig_decl) ~f:(fun clause ->
         let clause_loc = clause.bound_loc in
-        Option.map
+        Option.bind
           (Diagnostics.source_content diagnostics (Loc.file_name clause_loc))
           ~f:(fun content ->
-            let exprs = List.concat_map clause.bound_entries ~f:snd in
-            let text =
-              renamed_clause_text ~content
-                ~span_start:(Loc.start_index clause_loc + String.length "opens")
-                ~span_end:(Loc.end_index clause_loc) ~renaming exprs
-              |> String.strip
-            in
-            { Diagnostics.Annotations.keyword = "opens"; text; clause_loc }))
+            let span_start = Loc.start_index clause_loc + String.length "opens" in
+            let span_end = Loc.end_index clause_loc in
+            if span_end > String.length content || span_start > span_end then None
+            else
+              let exprs = List.concat_map clause.bound_entries ~f:snd in
+              let text =
+                renamed_clause_text ~content ~span_start ~span_end ~renaming exprs
+                |> String.strip
+              in
+              Some { Diagnostics.Annotations.keyword = "opens"; text; clause_loc }))
   in
   let clauses =
     List.filter_map orig_decl.call_decl_precond ~f:(clause "requires")

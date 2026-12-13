@@ -89,7 +89,7 @@ interface RWTicketLockBounded[SharedPred: ShareablePredicate] {
         fold LkResource.resource(l)[i := 0];
         var lk_ref := Lk.create(l);
         l.lk := lk_ref;
-        fold noTokens(l, 1.0);
+
         Tk.noTokens_split(l, 1.0);
 
         bound_gt_zero();

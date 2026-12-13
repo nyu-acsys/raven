@@ -1,0 +1,23 @@
+// A return from an atomic procedure checks its ordinary postconditions.
+
+field f: Int
+
+pred cell(x: Ref; a: Int) { own(x.f, a, 1.0) }
+
+proc lie(x: Ref, implicit ghost a: Int)
+  atomic requires cell(x, a)
+  atomic ensures cell(x, a)
+  ensures false
+{
+  ghost var phi := bindAU();
+  ghost var a0: Int := openAU(phi);
+  commitAU(phi, ());
+  return;
+}
+
+proc client(x: Ref)
+  requires cell(x, 3)
+{
+  lie(x);
+  assert 1 == 2;
+}

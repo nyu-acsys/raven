@@ -1,0 +1,32 @@
+// An explicit definition must cover the bodies of the callables that name it.
+
+field v: Int
+
+inv cell(x: Ref) {
+  exists n: Int :: own(x.v, n, 1.0)
+}
+
+inv other(x: Ref) {
+  exists n: Int :: own(x.v, n, 1.0)
+}
+
+interface Callback {
+  rep type Env
+  mask footprint(e: Env)
+  lemma call(e: Env)
+    opens footprint(e)
+}
+
+module Short : Callback {
+  rep type Env = Ref
+  mask footprint(e: Env) { other(e) }
+
+  lemma call(e: Env)
+    opens footprint(e)
+  {
+    assume cell(e);
+    unfold cell(e);
+    fold cell(e);
+  }
+}
+

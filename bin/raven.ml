@@ -81,6 +81,18 @@ let typecheck_only =
   let doc = "Only type-check input program but do not verify it." in
   Arg.(value & flag & info [ "typeonly" ] ~doc)
 
+let backend =
+  let doc =
+    "Choose verification condition generation (vcg) or symbolic execution (symbolic). \
+     Symbolic execution explores each path through a procedure separately, so its cost \
+     can grow exponentially with the number of consecutive conditionals; see \
+     --symbolic-joins."
+  in
+  Arg.(
+    value
+    & opt (enum [ ("vcg", `Vcg); ("symbolic", `Symbolic) ]) `Vcg
+    & info [ "backend" ] ~docv:"BACKEND" ~doc)
+
 let lsp_mode =
   let doc = "Format error messages for LSP integration." in
   Arg.(value & flag & info [ "lsp-mode" ] ~doc)
@@ -104,6 +116,23 @@ let smt_timeout =
   let doc = "Timeout for SMT solver in ms." in
   Arg.(value & opt int 10000 & info [ "smt-timeout" ] ~doc)
 
+let branch_timeout =
+  let doc =
+    Printf.sprintf
+      "Z3 timeout in ms for each branch feasibility check in the symbolic backend. Use 0 \
+       to skip these checks. Default: %d."
+      Backend.VerificationBackend.default_branch_timeout
+  in
+  Arg.(value & opt (some int) None & info [ "branch-timeout" ] ~doc)
+
+let symbolic_joins =
+  let doc =
+    "Join straight-line symbolic branches with matching resource keys, and paths that \
+     reach the same cut. A failing procedure that joined branches before a cut is \
+     checked a second time, without those joins."
+  in
+  Arg.(value & flag & info [ "symbolic-joins" ] ~doc)
+
 let max_errors =
   let doc =
     "Stop after reporting this many errors; 0 means no limit. Default: 20, but no limit \
@@ -121,10 +150,10 @@ let only =
 
 let counterexamples =
   let doc =
-    "For a failed check, show the values of the variables, and of the fields of the \
-     references among them, at the failure, and the arms the failing path takes at the \
-     conditionals before it. When the solver could not decide the check, the \
-     counterexample is only possible: it may contradict quantified facts."
+    "For a failed check, show local values and heap information. VCG also reports the \
+     branches taken. Symbolic execution shows the owned heap at statement entry. When \
+     the solver could not decide the check, a candidate model may contradict quantified \
+     facts."
   in
   Arg.(value & flag & info [ "counterexamples" ] ~doc)
 
@@ -326,11 +355,15 @@ let serve_library_sources ~lib_sources ~dump_library ~print_library_source =
   Option.is_some dumped || Option.is_some printed
 
 let main () input_files no_greeting no_library typecheck_only lsp_mode lsp_annotations
-    base_dir prog_stats smt_timeout smt_diagnostics shared_solver max_errors only
-    counterexamples fingerprints cache_dir extension_mode_arg strict dump_library
-    print_library_source manifest server =
+    base_dir prog_stats smt_timeout branch_timeout symbolic_joins smt_diagnostics
+    shared_solver max_errors only counterexamples fingerprints cache_dir
+    extension_mode_arg strict dump_library print_library_source manifest server backend =
   (* A server is started by [--server] alone, before the arguments are parsed. *)
   if server then `Error (true, "--server takes no other arguments")
+  else if Option.exists branch_timeout ~f:(fun t -> t < 0) then
+    `Error (true, "--branch-timeout must be nonnegative")
+  else if Poly.equal backend `Vcg && (Option.is_some branch_timeout || symbolic_joins)
+  then `Error (true, "--branch-timeout and --symbolic-joins need --backend=symbolic")
   else if manifest then begin
     (* Payload rather than logging, so it survives -q and needs no --shh: whoever asks
        is a program parsing this one line. *)
@@ -348,6 +381,17 @@ let main () input_files no_greeting no_library typecheck_only lsp_mode lsp_annot
         prog_stats;
         base_dir;
         smt_timeout;
+        backend =
+          (match backend with
+          | `Vcg -> Backend.VerificationBackend.Vcg
+          | `Symbolic ->
+              Backend.VerificationBackend.Symbolic
+                {
+                  branch_timeout =
+                    Option.value branch_timeout
+                      ~default:Backend.VerificationBackend.default_branch_timeout;
+                  joins = symbolic_joins;
+                });
         smt_diagnostics;
         shared_solver;
         max_errors;
@@ -461,9 +505,9 @@ let main_cmd =
       ret
         (const main $ setup_config $ input_file $ no_greeting $ no_library
        $ typecheck_only $ lsp_mode $ lsp_annotations $ base_dir $ prog_stats $ smt_timeout
-       $ smt_diagnostics $ shared_solver $ max_errors $ only $ counterexamples
-       $ fingerprints $ cache_dir $ extension_mode $ strict $ dump_library
-       $ print_library_source $ manifest $ server))
+       $ branch_timeout $ symbolic_joins $ smt_diagnostics $ shared_solver $ max_errors
+       $ only $ counterexamples $ fingerprints $ cache_dir $ extension_mode $ strict
+       $ dump_library $ print_library_source $ manifest $ server $ backend))
 
 (** Writes all of [text] to [fd]. *)
 let write_all fd text =

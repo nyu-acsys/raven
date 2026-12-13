@@ -1,0 +1,47 @@
+field value: Int
+field entries: Int
+
+inv cell(x: Ref) { exists v: Int :: own(x.value, v) }
+inv log(x: Ref) { exists n: Int :: own(x.entries, n) }
+
+// The same callbacks, with the budget taken from the environment predicate.
+interface Callback {
+  rep type Env
+  pred env(e: Env)
+  lemma call(e: Env) requires env(e) ensures env(e) opens env(e)
+}
+
+// Verified once, for every callback.
+module Apply[C: Callback] {
+  lemma apply(e: C.Env)
+    requires C.env(e)
+    ensures C.env(e)
+    opens C.env(e)
+  {
+    C.call(e)
+  }
+}
+
+module Touch : Callback {
+  rep type Env = Ref
+  pred env(e: Env) { cell(e) && log(e) }
+  lemma call(e: Env) {
+    unfold env(e)
+    unfold cell(e)
+    fold cell(e)
+    fold env(e)
+  }
+}
+
+module ApplyTouch = Apply[Touch]
+
+// Rejected: the instance needs everything `env(x)` depends on, `log(x)` too.
+lemma record(x: Ref)
+  requires Touch.env(x) && log(x)
+  ensures Touch.env(x) && log(x)
+  opens cell(x), log(x)
+{
+  unfold log(x)
+  ApplyTouch.apply(x)
+  fold log(x)
+}

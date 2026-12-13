@@ -346,6 +346,12 @@ module Member : sig
 
   val callable : Callable.t -> t
 
+  val mask :
+    loc:Loc.t -> ?formals:Var.t list -> Ident.t -> (Name.t * Expr.t list) list option -> t
+  (** The mask member [name], an [opens] budget defined by [body], whose entries are like
+      those of [opens] of {!Callable.proc}, or left to each implementation of an interface
+      if [None]. Its parameters drop the ghost and implicit modes of [formals]. *)
+
   val import : loc:Loc.t -> ?all:bool -> Name.t -> t
   (** [import name], or of all the members of the module [name] if [all]. *)
 
@@ -360,6 +366,11 @@ module Member : sig
     t
   (** The module, or interface if [interface], [name] with parameters [name: I] and the
       interfaces it implements, sealed if [sealed]. *)
+
+  val functor_member :
+    loc:Loc.t -> params:(Ident.t * Name.t) list -> Ident.t -> Name.t * Type.t list -> t
+  (** The abstract functor member [module name[X: I] : J[args]] of an interface, which
+      each implementation defines. *)
 
   val unit_factory :
     loc:Loc.t ->
@@ -498,8 +509,14 @@ end
 
 type extension = Default | Eris
 
+(** How procedures are verified: by verification condition generation, or by symbolic
+    execution of their resource transfers, which with [joins] merges paths after
+    conditionals. *)
+type backend = Vcg | Symbolic of { joins : bool }
+
 type options = {
   extension : extension;
+  backend : backend;
   smt_timeout : int;  (** In milliseconds. *)
   max_errors : int option;  (** No limit if [None]. *)
 }

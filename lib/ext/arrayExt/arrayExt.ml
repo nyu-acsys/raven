@@ -36,8 +36,9 @@ module ArrayExt (Cont : Ext) = struct
     | ArrayVarDef of Stmt.var_def  (** `var x := a[i]` *)
 
   let library_array =
-    QualIdent.from_list
-      [ Ident.make Loc.dummy "Library" 0; Ident.make Loc.dummy "Array" 0 ]
+    QualIdent.from_list [ Predefs.lib_ident; Ident.make Loc.dummy "Array" 0 ]
+
+  let library_roots = library_array :: Cont.library_roots
 
   (* Member [name] of [inst], named at [loc] in the source. *)
   let member ~(loc : location) (inst : qual_ident) (name : string) : qual_ident =

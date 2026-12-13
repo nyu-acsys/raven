@@ -405,17 +405,8 @@ interface GiveUpTemplate[Node: NodeImpl] {
         commitAU(phi, (nn, cnn, i_nn));
         return nn, cnn, i_nn;
       } else {
-        ghost val c0: Set[K] := openAU(phi);
-        unlockNodeHigh(r, n, c_n, i_n, c0);
-        abortAU(phi);
-
-        ghost var g_i1: Flow_K;
-        ghost var lockval1: Map[Ref, Int];
-        ghost var contents1: Map[Ref, Set[K]];
-        ghost var intf1: Map[Ref, Flow_K];
-        
+        // The key is in n's keyset: return n, still locked.
         ghost val c1: Set[K] := openAU(phi);
-
         commitAU(phi, (n, c_n, i_n));
         return n, c_n, i_n;
       }

@@ -1507,6 +1507,15 @@ module Expr = struct
           | AUPredCommit qual_ident ->
               let+ qual_ident = f qual_ident in
               Expr.AUPredCommit qual_ident
+          | ResourceView (FieldResource qual_ident) ->
+              let+ qual_ident = f qual_ident in
+              Expr.ResourceView (Expr.FieldResource qual_ident)
+          | ResourceView (PredicateResource qual_ident) ->
+              let+ qual_ident = f qual_ident in
+              Expr.ResourceView (Expr.PredicateResource qual_ident)
+          | ResourceView (AtomicUpdateResource qual_ident) ->
+              let+ qual_ident = f qual_ident in
+              Expr.ResourceView (Expr.AtomicUpdateResource qual_ident)
           | _ -> return constr
         in
         Expr.App (constr, expr_list, expr_attr)
@@ -1536,6 +1545,7 @@ module Expr = struct
           | DataTest qual_ident -> Expr.DataTest (f qual_ident)
           | AUPred qual_ident -> Expr.AUPred (f qual_ident)
           | AUPredCommit qual_ident -> Expr.AUPredCommit (f qual_ident)
+          | ResourceView family -> Expr.ResourceView (Expr.map_resource_family ~f family)
           | _ -> constr
         in
         Expr.App (constr, expr_list, expr_attr)
@@ -1646,8 +1656,14 @@ module Stmt = struct
             let+ expr = f expr in
             { stmt with stmt_desc = Basic (Return expr) }
         | Call call ->
-            let+ call_args = List.map call.call_args ~f in
-            { stmt with stmt_desc = Basic (Call { call with call_args }) }
+            let* call_args = List.map call.call_args ~f in
+            let+ call_implicit_args =
+              List.map call.call_implicit_args ~f:(Option.map ~f)
+            in
+            {
+              stmt with
+              stmt_desc = Basic (Call { call with call_args; call_implicit_args });
+            }
         | Use use_desc ->
             let* use_args = List.map use_desc.use_args ~f in
 
@@ -1681,6 +1697,25 @@ module Stmt = struct
         | BasicStmtExt (stmt_ext, stmt_args) ->
             let+ stmt_args = List.map stmt_args ~f:(fun expr -> f expr) in
             { stmt with stmt_desc = Basic (BasicStmtExt (stmt_ext, stmt_args)) }
+        | AUAction { auaction_kind } ->
+            let+ auaction_kind =
+              match auaction_kind with
+              | BindAU _ -> return auaction_kind
+              | OpenAU action ->
+                  let+ token = f action.token
+                  and+ proc_args = List.map action.proc_args ~f
+                  and+ lhs = List.map action.lhs ~f in
+                  Stmt.OpenAU { action with token; proc_args; lhs }
+              | CommitAU { token; proc_args; proc_rets } ->
+                  let+ token = f token
+                  and+ proc_args = List.map proc_args ~f
+                  and+ proc_rets = List.map proc_rets ~f in
+                  Stmt.CommitAU { token; proc_args; proc_rets }
+              | AbortAU { token; proc_args } ->
+                  let+ token = f token and+ proc_args = List.map proc_args ~f in
+                  Stmt.AbortAU { token; proc_args }
+            in
+            { stmt with stmt_desc = Basic (AUAction { auaction_kind }) }
         (* TODO: add remaining *)
         | _ -> return stmt)
     | StmtExt stmt_ext ->
@@ -1745,6 +1780,12 @@ module Stmt = struct
             Basic
               (VarDef { var_decl; var_init = new_init; var_is_free = var_def.var_is_free });
         }
+    | Stmt.Basic (Use use) ->
+        let* use_declarations =
+          List.map use.use_declarations ~f:(VarDecl.rewrite_types ~f)
+        in
+        let stmt = { stmt with stmt_desc = Basic (Use { use with use_declarations }) } in
+        rewrite_expressions_top ~f:(Expr.rewrite_types ~f) ~c:(rewrite_types ~f) stmt
     | Stmt.Basic (BasicStmtExt (stmt_ext, stmt_args)) ->
         let* ext_hooks = current_ext_hooks in
         let* stmt_ext = ext_hooks.basic_stmt_ext_rewrite_types ~f stmt_ext in
@@ -1816,17 +1857,37 @@ module Stmt = struct
             let+ expr = Expr.rewrite_qual_idents ~f expr in
             { stmt with stmt_desc = Basic (Return expr) }
         | Call call ->
-            let+ call_args = List.map call.call_args ~f:(Expr.rewrite_qual_idents ~f) in
+            let* call_args = List.map call.call_args ~f:(Expr.rewrite_qual_idents ~f) in
+            let+ call_implicit_args =
+              List.map call.call_implicit_args
+                ~f:(Option.map ~f:(Expr.rewrite_qual_idents ~f))
+            in
             let call_lhs = Base.List.map call.call_lhs ~f in
             let call_name = f call.call_name in
             {
               stmt with
-              stmt_desc = Basic (Call { call with call_lhs; call_name; call_args });
+              stmt_desc =
+                Basic
+                  (Call { call with call_lhs; call_name; call_args; call_implicit_args });
             }
         | Use use_desc ->
             let use_name = f use_desc.use_name in
 
             let* use_args = List.map use_desc.use_args ~f:(Expr.rewrite_qual_idents ~f) in
+            let use_initializations =
+              Base.List.map use_desc.use_initializations ~f:(fun name ->
+                  QualIdent.to_ident (f (QualIdent.from_ident name)))
+            in
+            let* use_declarations =
+              List.map use_desc.use_declarations ~f:(fun declaration ->
+                  let+ var_type = Type.rewrite_qual_idents ~f declaration.var_type in
+                  {
+                    declaration with
+                    var_name =
+                      QualIdent.to_ident (f (QualIdent.from_ident declaration.var_name));
+                    var_type;
+                  })
+            in
             let+ use_witnesses_or_binds =
               match use_desc.use_kind with
               | Fold ->
@@ -1843,7 +1904,16 @@ module Stmt = struct
             {
               stmt with
               stmt_desc =
-                Basic (Use { use_desc with use_name; use_args; use_witnesses_or_binds });
+                Basic
+                  (Use
+                     {
+                       use_desc with
+                       use_name;
+                       use_args;
+                       use_witnesses_or_binds;
+                       use_declarations;
+                       use_initializations;
+                     });
             }
         | New new_desc ->
             let new_lhs = f new_desc.new_lhs in
@@ -2251,6 +2321,18 @@ module Module = struct
             field_alias = Base.Option.map field_def.field_alias ~f;
             field_constraint = Base.Option.map field_def.field_constraint ~f;
           }
+    | MaskDef mask_def ->
+        let* mask_formals =
+          List.map mask_def.mask_formals
+            ~f:(VarDecl.rewrite_types ~f:(Type.rewrite_qual_idents ~f))
+        in
+        let+ mask_body =
+          Option.map mask_def.mask_body ~f:(fun entries ->
+              List.map entries ~f:(fun (head, args) ->
+                  let+ args = List.map args ~f:(Expr.rewrite_qual_idents ~f) in
+                  (AstDef.Callable.map_mask_head head ~f, args)))
+        in
+        MaskDef { mask_def with mask_formals; mask_body }
     | CallDef ({ call_decl = { call_decl_alias = Some target; _ } as decl; _ } as call) ->
         let* call_decl_formals =
           List.map decl.call_decl_formals

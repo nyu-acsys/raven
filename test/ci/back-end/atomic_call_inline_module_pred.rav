@@ -1,0 +1,44 @@
+// A call inside an open atomic update whose callee also has an ordinary postcondition
+// still expands the inline predicates that a module argument defines.
+
+field f: Int
+
+pred cell(x: Ref; a: Int) { own(x.f, a, 1.0) }
+
+interface Step {
+  type Carried
+  pred step(c: Carried, a: Int, b: Int)
+}
+
+module User[S: Step] {
+  free proc bump(x: Ref, implicit ghost a: Int) returns (r: Int)
+    atomic requires cell(x, a)
+    ensures r >= 0
+    atomic ensures exists c: S.Carried, b: Int :: cell(x, b) && (S.step(c, a, b) && r == a)
+}
+
+interface Unit {}
+
+module G[A: Unit] {
+  module Inc : Step {
+    type Carried = Bool
+    inline pred step(c: Carried, a: Int, b: Int) { b == a + 1 }
+  }
+
+  module U : User = User[Inc]
+
+  pred wrap(x: Ref; n: Int) { exists a: Int :: cell(x, a) && a == n }
+
+  proc client(x: Ref, implicit ghost n: Int) returns (r: Int)
+    atomic requires wrap(x, n)
+    atomic ensures wrap(x, n + 1) && r == n
+  {
+    ghost var phi := bindAU();
+    ghost var n0: Int := openAU(phi);
+    unfold wrap(x, n0);
+    val v: Int := U.bump(x);
+    fold wrap(x, n0 + 1);
+    commitAU(phi, v);
+    r := v;
+  }
+}

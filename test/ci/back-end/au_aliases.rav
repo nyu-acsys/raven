@@ -69,3 +69,14 @@ proc alias_branches(choice: Bool)
   }
   commitAU(first, ());
 }
+
+proc alias_through_cut()
+  atomic requires true
+  atomic ensures true
+{
+  ghost var original := bindAU();
+  ghost var saved := (original, true);
+  cut au<alias_through_cut>(saved#0, ());
+  openAU(original);
+  commitAU(original, ());
+}
