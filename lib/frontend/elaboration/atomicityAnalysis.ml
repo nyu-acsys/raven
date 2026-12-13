@@ -2647,6 +2647,25 @@ let rewrite_au_cmnds (stmt : Stmt.t) : (Stmt.t, atomicity_check) Rewriter.t_ext 
 
             let alpha_renaming_map = au_renaming callable_decl opened_au_token in
 
+            (* A commit holds the results it was given, also once the variables they were
+               read from are assigned again: a return takes its private results from it. *)
+            let* committed_results, results_init =
+              match auaction_desc.auaction_kind with
+              | CommitAU { proc_rets = [ result ]; _ } ->
+                  let+ snapshot, init =
+                    freeze_au_values ~loc ~name:"$au_results" [ result ]
+                  in
+                  ([ snapshot ], init)
+              | CommitAU { proc_rets; _ } ->
+                  let+ snapshot, init =
+                    freeze_au_values ~loc ~name:"$au_results" proc_rets
+                  in
+                  ( List.mapi proc_rets ~f:(fun i _ ->
+                        Expr.mk_tuple_lookup ~loc snapshot i),
+                    init )
+              | _ -> Rewriter.return ([], [])
+            in
+
             let exhale_stmts, inhale_stmt, atomicity_state =
               match auaction_desc.auaction_kind with
               | AbortAU abort_au_desc ->
@@ -2725,7 +2744,7 @@ let rewrite_au_cmnds (stmt : Stmt.t) : (Stmt.t, atomicity_check) Rewriter.t_ext 
                          [
                            opened_au_token.token;
                            Expr.mk_tuple opened_au_token.callable_args;
-                           Expr.mk_tuple commit_au_desc.proc_rets;
+                           Expr.mk_tuple committed_results;
                          ])
                   in
 
@@ -2752,7 +2771,9 @@ let rewrite_au_cmnds (stmt : Stmt.t) : (Stmt.t, atomicity_check) Rewriter.t_ext 
             in
             let new_stmt =
               Stmt.mk_block_stmt ~loc
-                ((identity_check :: exhale_stmts) @ (inhale_stmt :: committed_stmts))
+                ((identity_check :: exhale_stmts)
+                @ results_init
+                @ (inhale_stmt :: committed_stmts))
             in
 
             let* _ = Rewriter.set_user_state atomicity_state in
