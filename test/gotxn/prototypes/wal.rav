@@ -1,0 +1,122 @@
+// A write-ahead log with a single entry: it updates two data blocks atomically with
+// respect to crashes. The crash extension does not exist yet, so the checks it would
+// generate are written out: after each disk write, a non-consuming `assert` of the
+// procedure's crash condition.
+
+include "../disk.rav"
+
+module Wal {
+  import Disk._
+
+  // The disk layout.
+  val hdr: Int = 0
+  val log0: Int = 1
+  val log1: Int = 2
+  val data0: Int = 3
+  val data1: Int = 4
+
+  // The logical contents, as durable ghost state: half for the client, half for the log.
+  ghost field c0: Int
+  ghost field c1: Int
+
+  pred contents(s0: Int, s1: Int) {
+    own(loc(hdr).c0, s0, 0.5) && own(loc(hdr).c1, s1, 0.5)
+  }
+
+  inline pred half(s0: Int, s1: Int) {
+    own(loc(hdr).c0, s0, 0.5) && own(loc(hdr).c1, s1, 0.5)
+  }
+
+  // The durable state that represents the contents (s0, s1): data blocks while the
+  // header is clear, log blocks once it is set.
+  inline pred disk_rep(s0: Int, s1: Int) {
+    exists h: Int, l0: Int, l1: Int, d0: Int, d1: Int ::
+      own(loc(hdr).blk, h) && own(loc(log0).blk, l0) && own(loc(log1).blk, l1) &&
+      own(loc(data0).blk, d0) && own(loc(data1).blk, d1) &&
+      (h == 0 ? d0 == s0 && d1 == s1 : l0 == s0 && l1 == s1)
+  }
+
+  // The state after a completed operation or recovery.
+  inline pred clean(s0: Int, s1: Int) {
+    exists l0: Int, l1: Int ::
+      own(loc(hdr).blk, 0) && own(loc(log0).blk, l0) && own(loc(log1).blk, l1) &&
+      own(loc(data0).blk, s0) && own(loc(data1).blk, s1)
+  }
+
+  inline pred wal() {
+    exists t0: Int, t1: Int :: half(t0, t1) && clean(t0, t1)
+  }
+
+  // The crash condition of every operation: durable, and the same before and after the
+  // commit, since the ghost contents record which state the disk represents.
+  inline pred wal_crash() {
+    exists t0: Int, t1: Int :: half(t0, t1) && disk_rep(t0, t1)
+  }
+
+  // crashes wal_crash()
+  proc write(v0: Int, v1: Int, implicit ghost s0: Int, implicit ghost s1: Int)
+    requires wal()
+    ensures wal()
+    atomic requires contents(s0, s1)
+    atomic ensures contents(v0, v1)
+  {
+    Disk.write(log0, v0);
+    assert wal_crash();
+    Disk.write(log1, v1);
+    assert wal_crash();
+    // The commit point.
+    ghost val phi := bindAU();
+    ghost var a0: Int;
+    ghost var a1: Int;
+    a0, a1 := openAU(phi);
+    unfold contents(a0, a1);
+    Disk.write(hdr, 1);
+    loc(hdr).c0 := v0;
+    loc(hdr).c1 := v1;
+    fold contents(v0, v1);
+    commitAU(phi, ());
+    assert wal_crash();
+    Disk.write(data0, v0);
+    assert wal_crash();
+    Disk.write(data1, v1);
+    assert wal_crash();
+    Disk.write(hdr, 0);
+    assert wal_crash();
+  }
+
+  // Installs a committed entry. Idempotent: its crash condition is its precondition.
+  // crashes wal_crash()
+  proc recover()
+    requires wal_crash()
+    ensures wal()
+  {
+    var h: Int := loc(hdr).blk;
+    if (h != 0) {
+      var l0: Int := loc(log0).blk;
+      var l1: Int := loc(log1).blk;
+      Disk.write(data0, l0);
+      assert wal_crash();
+      Disk.write(data1, l1);
+      assert wal_crash();
+      Disk.write(hdr, 0);
+      assert wal_crash();
+    }
+  }
+
+  // Clients see the update as one step, and find their contents on disk after a crash.
+  proc update()
+    requires wal() && contents(1, 2)
+    ensures wal() && contents(3, 4)
+  {
+    write(3, 4);
+  }
+
+  proc restart(a0: Int, a1: Int)
+    requires wal_crash() && contents(a0, a1)
+    ensures clean(a0, a1) && half(a0, a1) && contents(a0, a1)
+  {
+    recover();
+    unfold contents(a0, a1);
+    fold contents(a0, a1);
+  }
+}

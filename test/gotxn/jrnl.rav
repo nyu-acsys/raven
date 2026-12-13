@@ -1,0 +1,222 @@
+// GoJournal's journal (JRNL) with its lifting specification, for objects of a whole
+// block. A durable points-to `dpt(a, v)` is half of block a; the journal's invariant
+// holds the other halves. An operation `op` lifts durable points-to into its views
+// `view(vs, a, v)`; `durable_pred` is its volatile state `op_rep` together with the
+// lifted halves, the durable footprint. Commit installs the views atomically, abort
+// hands the footprint back.
+//
+// Lifting moves the durable half itself into the operation, so an object cannot be
+// lifted twice, and the durable points-to names no volatile ghost state: a crash
+// condition built from them holds as is after a crash, without exchangers. The
+// checks the crash extension would generate are written out as in prototypes/wal.rav.
+//
+// Assumed, besides the disk model: the atomic multiwrite and the allocation of view
+// cells, modeled as Library.Array models arrays.
+
+include "disk.rav"
+
+// Stand-in for the logical log of wal_log.rav: an atomic write of several blocks.
+module Multi {
+  import Disk._
+
+  free atomic proc multiwrite(ds: Set[Int], m: Map[Int, Int], implicit ghost d: Map[Int, Int])
+    requires forall a: Int :: a in ds ==> own(loc(a).blk, d[a])
+    ensures forall a: Int :: a in ds ==> own(loc(a).blk, m[a])
+}
+
+// Families of ghost cells, one per object address, allocated at once.
+module Views : Library.Type {
+  free rep type T
+
+  free func cell(v: T, a: Int) returns (r: Ref)
+  free func handle(r: Ref) returns (v: T)
+  free func addr(r: Ref) returns (a: Int)
+
+  free auto axiom all_diff()
+    ensures forall v: T, a: Int :: {cell(v, a)} handle(cell(v, a)) == v && addr(cell(v, a)) == a
+
+  ghost field ov: Int
+
+  free proc alloc()
+    returns (v: T)
+    ensures forall a: Int :: 0 <= a ==> own(cell(v, a).ov, 0)
+}
+
+module Jrnl {
+  import Disk._
+
+  // The journal's halves of the object blocks, at addresses a >= 0: its invariant,
+  // which is durable and thus also its crash invariant.
+  pred jdisk(d: Map[Int, Int]) {
+    forall a: Int :: 0 <= a ==> own(loc(a).blk, d[a], 0.5)
+  }
+
+  inv jrnl_inv() {
+    exists d: Map[Int, Int] :: jdisk(d)
+  }
+
+  inline pred dpt(a: Int, v: Int) {
+    0 <= a && own(loc(a).blk, v, 0.5)
+  }
+
+  inline pred durables(ds: Set[Int], m: Map[Int, Int]) {
+    (forall a: Int :: a in ds ==> 0 <= a) &&
+    (forall a: Int :: a in ds ==> own(loc(a).blk, m[a], 0.5))
+  }
+
+  import Views.cell
+  import Views.ov
+
+  // An operation's view of each object, in its cells vs.
+  inline pred view(vs: Views.T, a: Int, v: Int) {
+    own(cell(vs, a).ov, v, 0.5)
+  }
+
+  // An operation's cells and buffer of overwritten objects.
+  field views: Views.T
+  field buf: Map[Int, Int]
+  field dirty: Set[Int]
+
+  // The volatile state of an operation with lifted objects ds, whose durable values
+  // are m0.
+  pred op_rep(op: Ref, vs: Views.T, ds: Set[Int], m0: Map[Int, Int]) {
+    exists b: Map[Int, Int], dd: Set[Int] ::
+      own(op.views, vs) && own(op.buf, b) && own(op.dirty, dd) && dd subseteq ds &&
+      (forall a: Int :: a in ds ==> own(cell(vs, a).ov, a in dd ? b[a] : m0[a], 0.5)) &&
+      (forall a: Int :: 0 <= a && !(a in ds) ==> own(cell(vs, a).ov, 0))
+  }
+
+  // The operation and its durable footprint, which is visible to crash conditions.
+  inline pred durable_pred(op: Ref, vs: Views.T, ds: Set[Int], m0: Map[Int, Int]) {
+    op_rep(op, vs, ds, m0) && durables(ds, m0)
+  }
+
+  proc begin()
+    returns (op: Ref, vs: Views.T)
+    ensures durable_pred(op, vs, {}, { a: Int :: 0 })
+  {
+    vs := Views.alloc();
+    op := new(views: vs, buf: { a: Int :: 0 }, dirty: {});
+    fold op_rep(op, vs, {}, { a: Int :: 0 });
+  }
+
+  // Lifting: a ghost step from a durable points-to to a view.
+  proc lift(op: Ref, a: Int, implicit ghost vs: Views.T, implicit ghost ds: Set[Int],
+            implicit ghost m0: Map[Int, Int],
+            implicit ghost v: Int)
+    requires durable_pred(op, vs, ds, m0) && dpt(a, v) && !(a in ds)
+    ensures durable_pred(op, vs, ds ++ {a}, m0[a := v]) && view(vs, a, v)
+  {
+    unfold op_rep(op, vs, ds, m0);
+    val c: Views.T := op.views;
+    cell(c, a).ov := v;
+    fold op_rep(op, vs, ds ++ {a}, m0[a := v]);
+  }
+
+  proc read(op: Ref, a: Int, implicit ghost vs: Views.T, implicit ghost ds: Set[Int],
+            implicit ghost m0: Map[Int, Int],
+            implicit ghost v: Int)
+    returns (r: Int)
+    requires durable_pred(op, vs, ds, m0) && a in ds && view(vs, a, v)
+    ensures durable_pred(op, vs, ds, m0) && view(vs, a, v) && r == v
+  {
+    unfold op_rep(op, vs, ds, m0);
+    val dd: Set[Int] := op.dirty;
+    if (a in dd) {
+      val b: Map[Int, Int] := op.buf;
+      r := b[a];
+    } else {
+      r := loc(a).blk;
+    }
+    fold op_rep(op, vs, ds, m0);
+  }
+
+  proc overwrite(op: Ref, a: Int, x: Int, implicit ghost vs: Views.T,
+                 implicit ghost ds: Set[Int],
+                 implicit ghost m0: Map[Int, Int], implicit ghost v: Int)
+    requires durable_pred(op, vs, ds, m0) && a in ds && view(vs, a, v)
+    ensures durable_pred(op, vs, ds, m0) && view(vs, a, x)
+  {
+    unfold op_rep(op, vs, ds, m0);
+    val b: Map[Int, Int] := op.buf;
+    val dd: Set[Int] := op.dirty;
+    op.buf := b[a := x];
+    op.dirty := dd ++ {a};
+    val c: Views.T := op.views;
+    cell(c, a).ov := x;
+    fold op_rep(op, vs, ds, m0);
+  }
+
+  // Installs the views m1 atomically.
+  // crashes durables(ds, m0) || durables(ds, m1)
+  proc commit(op: Ref, implicit ghost vs: Views.T, implicit ghost ds: Set[Int],
+              implicit ghost m0: Map[Int, Int],
+              implicit ghost m1: Map[Int, Int])
+    requires jrnl_inv() && durable_pred(op, vs, ds, m0)
+    requires forall a: Int :: a in ds ==> view(vs, a, m1[a])
+    ensures durables(ds, m1)
+  {
+    unfold op_rep(op, vs, ds, m0);
+    val b: Map[Int, Int] := op.buf;
+    val dd: Set[Int] := op.dirty;
+    // The views agree with the buffer.
+    assert forall a: Int :: a in ds ==> m1[a] == (a in dd ? b[a] : m0[a]) with {
+      if (a in ds) {
+        assert own(cell(vs, a).ov, m1[a], 0.5);
+      }
+    }
+    // Crash points before the write: the old values.
+    assert durables(ds, m0);
+    ghost var d: Map[Int, Int];
+    unfold jrnl_inv()[d := d];
+    unfold jdisk(d);
+    Multi.multiwrite(dd, b, d);
+    ghost val d1: Map[Int, Int] := { a: Int :: a in dd ? b[a] : d[a] };
+    fold jdisk(d1);
+    fold jrnl_inv()[d := d1];
+    // Crash points after it: the new values.
+    assert durables(ds, m1);
+  }
+
+  // A ghost step: the durable footprint goes back unchanged.
+  proc abort(op: Ref, implicit ghost vs: Views.T, implicit ghost ds: Set[Int],
+             implicit ghost m0: Map[Int, Int])
+    requires durable_pred(op, vs, ds, m0)
+    ensures durables(ds, m0)
+  {
+    unfold op_rep(op, vs, ds, m0);
+  }
+}
+
+// A client: moves x from object a to object b, all or nothing even across crashes.
+module Transfer {
+  import Jrnl._
+
+  // crashes (dpt(a, va) && dpt(b, vb)) || (dpt(a, va - x) && dpt(b, vb + x))
+  proc transfer(a: Int, b: Int, x: Int, implicit ghost va: Int, implicit ghost vb: Int)
+    returns (ok: Bool)
+    requires jrnl_inv() && a != b && dpt(a, va) && dpt(b, vb)
+    ensures ok ? dpt(a, va - x) && dpt(b, vb + x) : dpt(a, va) && dpt(b, vb)
+  {
+    var op: Ref;
+    var vs: Views.T;
+    op, vs := begin();
+    lift(op, a);
+    lift(op, b);
+    // Crash points with lifted objects: their durable footprint.
+    assert dpt(a, va) && dpt(b, vb);
+    val ra: Int := read(op, a);
+    if (ra < x) {
+      abort(op);
+      ok := false;
+    } else {
+      val rb: Int := read(op, b);
+      overwrite(op, a, ra - x);
+      overwrite(op, b, rb + x);
+      ghost val ds: Set[Int] := ({} ++ {a}) ++ {b};
+      ghost val m0: Map[Int, Int] := { k: Int :: 0 }[a := va][b := vb];
+      commit(op, vs, ds, m0, m0[a := ra - x][b := rb + x]);
+      ok := true;
+    }
+  }
+}

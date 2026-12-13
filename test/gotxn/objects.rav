@@ -1,0 +1,62 @@
+include "block.rav"
+
+// Clients of the block abstraction, one per object kind of the journal: bitmap bits,
+// inode byte ranges, and the read-modify-write that installs a bit object into a block.
+
+module Objects {
+  import Block.size
+
+  // An allocator bitmap block as the set of allocated numbers. Bit view only.
+  inline pred bitmap(bm: Block.T, used: Set[Int]) {
+    forall i: Int :: {Block.bit(bm, i)} {i in used}
+      0 <= i && i < 8 * size ==> (Block.bit(bm, i) <=> i in used)
+  }
+
+  lemma allocate(bm: Block.T, used: Set[Int], n: Int)
+    requires bitmap(bm, used) && 0 <= n && n < 8 * size && !(n in used)
+    ensures bitmap(Block.set_bit(bm, n, true), used ++ {n})
+  {}
+
+  // Installing an inode leaves the bits of other objects in the block unchanged.
+  lemma install_inode(b: Block.T, off: Int, ino: Map[Int, Byte.T], used: Set[Int])
+    requires Block.valid(b) && 0 <= off && off + 128 <= size
+    requires forall i: Int :: {Block.bit(b, i)} {i in used}
+      0 <= i && i < 8 * off ==> (Block.bit(b, i) <=> i in used)
+    ensures Block.valid(Block.install(b, off, ino, 128))
+    ensures forall l: Int :: {ino[l]}
+      0 <= l && l < 128 ==> Block.byte(Block.install(b, off, ino, 128), off + l) == ino[l]
+    ensures forall i: Int :: {Block.bit(Block.install(b, off, ino, 128), i)}
+      0 <= i && i < 8 * off ==>
+        (Block.bit(Block.install(b, off, ino, 128), i) <=> i in used)
+  {}
+
+  // The byte holding bit i of a block after setting that bit. The views meet here.
+  lemma byte_of_set_bit(b: Block.T, i: Int, v: Bool, j: Int)
+    requires 0 <= i && i < 8 * size && 0 <= j && 8 * j <= i && i < 8 * j + 8
+    ensures Block.byte(Block.set_bit(b, i, v), j) ==
+      Byte.with_bit(Block.byte(b, j), i - 8 * j, v)
+  {
+    val nb := Block.byte(Block.set_bit(b, i, v), j);
+    val wb := Byte.with_bit(Block.byte(b, j), i - 8 * j, v);
+    assert forall k: Int :: {Byte.bit(nb, k)} {Byte.bit(wb, k)}
+      0 <= k && k < 8 ==> Byte.bit(nb, k) == Byte.bit(wb, k) with {
+      if (0 <= k && k < 8) {
+        Block.bit_in_byte(Block.set_bit(b, i, v), 8 * j + k, j, k);
+        Block.bit_in_byte(b, 8 * j + k, j, k);
+      }
+    }
+    Byte.ext(nb, wb);
+  }
+
+  // OBJ's commit of a bit object: read the containing byte, set the bit, write it back.
+  proc install_bit(b: Block.T, i: Int, v: Bool) returns (r: Block.T)
+    requires Block.valid(b) && 0 <= i && i < 8 * size
+    ensures Block.valid(r) && r == Block.set_bit(b, i, v)
+  {
+    val j := i / 8;
+    val old_byte := Block.byte(b, j);
+    r := Block.set_byte(b, j, Byte.with_bit(old_byte, i % 8, v));
+    byte_of_set_bit(b, i, v, j);
+    Block.ext(r, Block.set_bit(b, i, v));
+  }
+}

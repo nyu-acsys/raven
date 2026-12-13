@@ -1,0 +1,196 @@
+// Disk blocks with a byte view and a bit view. Clients reason with read-over-write laws
+// only; the bit arithmetic stays inside the implementations.
+
+interface ByteSpec {
+  rep type T
+
+  val zero: T
+
+  // Bit k of a byte, for 0 <= k < 8.
+  func bit(b: T, k: Int) returns (r: Bool)
+
+  func with_bit(b: T, k: Int, v: Bool) returns (r: T)
+
+  auto lemma zero_bit()
+    ensures forall k: Int :: {bit(zero, k)} !bit(zero, k)
+
+  auto lemma bit_same()
+    ensures forall b: T, k: Int, v: Bool :: {bit(with_bit(b, k, v), k)}
+      0 <= k && k < 8 ==> bit(with_bit(b, k, v), k) == v
+
+  auto lemma bit_other()
+    ensures forall b: T, k: Int, v: Bool, j: Int :: {bit(with_bit(b, k, v), j)}
+      0 <= j && j < 8 && j != k ==> bit(with_bit(b, k, v), j) == bit(b, j)
+
+  lemma ext(b1: T, b2: T)
+    requires forall k: Int :: {bit(b1, k)} {bit(b2, k)}
+      0 <= k && k < 8 ==> bit(b1, k) == bit(b2, k)
+    ensures b1 == b2
+}
+
+// A byte as its eight bits.
+module Byte :> ByteSpec {
+  rep type T = data {
+    case byte(b0: Bool, b1: Bool, b2: Bool, b3: Bool, b4: Bool, b5: Bool, b6: Bool, b7: Bool)
+  }
+
+  val zero: T = byte(false, false, false, false, false, false, false, false)
+
+  func bit(b: T, k: Int) returns (r: Bool) {
+    k == 0 ? b.b0 : k == 1 ? b.b1 : k == 2 ? b.b2 : k == 3 ? b.b3 :
+    k == 4 ? b.b4 : k == 5 ? b.b5 : k == 6 ? b.b6 : k == 7 ? b.b7 : false
+  }
+
+  func with_bit(b: T, k: Int, v: Bool) returns (r: T) {
+    byte(k == 0 ? v : b.b0, k == 1 ? v : b.b1, k == 2 ? v : b.b2, k == 3 ? v : b.b3,
+         k == 4 ? v : b.b4, k == 5 ? v : b.b5, k == 6 ? v : b.b6, k == 7 ? v : b.b7)
+  }
+
+  auto lemma zero_bit() {}
+
+  auto lemma bit_same() {}
+
+  auto lemma bit_other() {}
+
+  lemma ext(b1: T, b2: T) {
+    assert bit(b1, 0) == bit(b2, 0) && bit(b1, 1) == bit(b2, 1);
+    assert bit(b1, 2) == bit(b2, 2) && bit(b1, 3) == bit(b2, 3);
+    assert bit(b1, 4) == bit(b2, 4) && bit(b1, 5) == bit(b2, 5);
+    assert bit(b1, 6) == bit(b2, 6) && bit(b1, 7) == bit(b2, 7);
+  }
+}
+
+interface BlockSpec {
+  rep type T
+
+  // Bytes per block.
+  val size: Int = 4096
+
+  // Blocks the module's operations produce: canonical outside [0, size).
+  func valid(b: T) returns (r: Bool)
+
+  val zero: T
+
+  func byte(b: T, j: Int) returns (r: Byte.T)
+
+  func set_byte(b: T, j: Int, v: Byte.T) returns (r: T)
+
+  // Bit i of the block, for 0 <= i < 8 * size.
+  func bit(b: T, i: Int) returns (r: Bool)
+
+  func set_bit(b: T, i: Int, v: Bool) returns (r: T)
+
+  // The n bytes of obj at offset off.
+  func install(b: T, off: Int, obj: Map[Int, Byte.T], n: Int) returns (r: T)
+
+  auto lemma valid_zero()
+    ensures valid(zero)
+
+  auto lemma valid_set_byte()
+    ensures forall b: T, j: Int, v: Byte.T :: {set_byte(b, j, v)}
+      valid(b) && 0 <= j && j < size ==> valid(set_byte(b, j, v))
+
+  auto lemma valid_set_bit()
+    ensures forall b: T, i: Int, v: Bool :: {set_bit(b, i, v)}
+      valid(b) && 0 <= i && i < 8 * size ==> valid(set_bit(b, i, v))
+
+  auto lemma valid_install()
+    ensures forall b: T, off: Int, obj: Map[Int, Byte.T], n: Int :: {install(b, off, obj, n)}
+      valid(b) && 0 <= off && 0 <= n && off + n <= size ==> valid(install(b, off, obj, n))
+
+  // Byte view
+
+  auto lemma zero_byte()
+    ensures forall j: Int :: {byte(zero, j)} byte(zero, j) == Byte.zero
+
+  auto lemma byte_set_byte()
+    ensures forall b: T, j: Int, v: Byte.T, l: Int :: {byte(set_byte(b, j, v), l)}
+      0 <= j && j < size ==> byte(set_byte(b, j, v), l) == (l == j ? v : byte(b, l))
+
+  auto lemma byte_install()
+    ensures forall b: T, off: Int, obj: Map[Int, Byte.T], n: Int, l: Int ::
+      {byte(install(b, off, obj, n), l)}
+      0 <= off && 0 <= n && off + n <= size ==>
+        byte(install(b, off, obj, n), l) ==
+          (off <= l && l < off + n ? obj[l - off] : byte(b, l))
+
+  // Bit view
+
+  auto lemma bit_set_bit()
+    ensures forall b: T, i: Int, v: Bool, l: Int :: {bit(set_bit(b, i, v), l)}
+      0 <= i && i < 8 * size && 0 <= l && l < 8 * size ==>
+        bit(set_bit(b, i, v), l) == (l == i ? v : bit(b, l))
+
+  // Frame laws across views, in bit coordinates and hence linear.
+
+  auto lemma bit_set_byte()
+    ensures forall b: T, j: Int, v: Byte.T, l: Int :: {bit(set_byte(b, j, v), l)}
+      0 <= j && j < size && 0 <= l && l < 8 * size && (l < 8 * j || 8 * j + 8 <= l) ==>
+        bit(set_byte(b, j, v), l) == bit(b, l)
+
+  auto lemma bit_install()
+    ensures forall b: T, off: Int, obj: Map[Int, Byte.T], n: Int, l: Int ::
+      {bit(install(b, off, obj, n), l)}
+      0 <= off && 0 <= n && off + n <= size && 0 <= l && l < 8 * size &&
+      (l < 8 * off || 8 * (off + n) <= l) ==>
+        bit(install(b, off, obj, n), l) == bit(b, l)
+
+  auto lemma byte_set_bit()
+    ensures forall b: T, i: Int, v: Bool, l: Int :: {byte(set_bit(b, i, v), l)}
+      0 <= i && i < 8 * size && (i < 8 * l || 8 * l + 8 <= i) ==>
+        byte(set_bit(b, i, v), l) == byte(b, l)
+
+  // Linking the views: the only place byte and bit coordinates meet.
+  lemma bit_in_byte(b: T, i: Int, j: Int, k: Int)
+    requires 0 <= i && i < 8 * size && 0 <= k && k < 8 && i == 8 * j + k
+    ensures bit(b, i) == Byte.bit(byte(b, j), k)
+
+  lemma ext(b1: T, b2: T)
+    requires valid(b1) && valid(b2)
+    requires forall j: Int :: {byte(b1, j)} {byte(b2, j)}
+      0 <= j && j < size ==> byte(b1, j) == byte(b2, j)
+    ensures b1 == b2
+}
+
+// A block as a map from byte positions to bytes, the zero byte outside [0, size).
+module Block :> BlockSpec {
+  rep type T = Map[Int, Byte.T]
+
+  func valid(b: T) returns (r: Bool) {
+    forall j: Int :: {b[j]} (j < 0 || size <= j) ==> b[j] == Byte.zero
+  }
+
+  val zero: T = { j: Int :: Byte.zero }
+
+  func byte(b: T, j: Int) returns (r: Byte.T) { b[j] }
+
+  func set_byte(b: T, j: Int, v: Byte.T) returns (r: T) { b[j := v] }
+
+  func bit(b: T, i: Int) returns (r: Bool) { Byte.bit(b[i / 8], i % 8) }
+
+  func set_bit(b: T, i: Int, v: Bool) returns (r: T) {
+    b[i / 8 := Byte.with_bit(b[i / 8], i % 8, v)]
+  }
+
+  func install(b: T, off: Int, obj: Map[Int, Byte.T], n: Int) returns (r: T) {
+    { l: Int :: off <= l && l < off + n ? obj[l - off] : b[l] }
+  }
+
+  auto lemma valid_zero() {}
+  auto lemma valid_set_byte() {}
+  auto lemma valid_set_bit() {}
+  auto lemma valid_install() {}
+  auto lemma zero_byte() {}
+  auto lemma byte_set_byte() {}
+  auto lemma byte_install() {}
+  auto lemma bit_set_bit() {}
+  auto lemma bit_set_byte() {}
+  auto lemma bit_install() {}
+  auto lemma byte_set_bit() {}
+
+  lemma bit_in_byte(b: T, i: Int, j: Int, k: Int) {}
+
+  lemma ext(b1: T, b2: T) {
+    assert forall j: Int :: {b1[j]} {b2[j]} byte(b1, j) == byte(b2, j);
+  }
+}

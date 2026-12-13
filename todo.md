@@ -1,3 +1,42 @@
+13 dec, 2026:
+- [ ] Fix vacuous proofs with an unguarded quantified permission: after
+    `requires forall a: Int :: own(loc(a).blk, d[a], 0.5)`, with `loc` a `free func`
+    with an inverse, the VCG backend proves `assert false`; the symbolic backend does
+    not, and a guard (`0 <= a ==> ...`) avoids it. Also when the quantifier is a
+    predicate's body and the predicate is unfolded.
+- [ ] Prove the injectivity of an iterated separating conjunction indexed through a
+    sequence, `forall k: Int :: 0 <= k && k < Seq.length(ds) ==> own(loc(ds[k]).f, ...)`,
+    given `ds`'s distinctness: it fails even with the distinctness in the same clause.
+- [ ] Derive the agreement of two quantified fractional permissions on the same
+    locations: `forall a :: a in s ==> own(c(a).f, m1[a], 0.5)` and
+    `... own(c(a).f, m2[a], 0.5)` give `m1[a] == m2[a]` only with a per-element hint.
+- [ ] Compute witnesses for a map-valued existential over quantified field ownership,
+    e.g. `exists r: Map[Int, Int] :: (forall i: Int :: 0 <= i && i < n ==>
+    own(loc(i).f, r[i])) && ...`: no witness is found. Wrapping the quantified `own` in
+    a predicate taking `r` works around it.
+- [ ] Compute witnesses when a body holds two instances of the same predicate that
+    differ only in a constant argument (`slots(la, ra) && slots(lv, rv)`): neither
+    `ra` nor `rv` is found, while two distinct predicates work.
+- [ ] Report ambiguous bare names from wildcard imports: with `import Disk._` and
+    `import Wal._` both declaring `write`, a call `write(v0, v1)` silently resolves to
+    `Disk.write`.
+- [ ] Improve the error for several results passed to `commitAU` without a tuple:
+    `commitAU(phi, ok, txn)` reads `ok` as the procedure's arguments and reports a
+    type mismatch; suggest `commitAU(phi, (ok, txn))`.
+    `test/concurrent/templates/give-up-simplified.rav` uses that form, has no test,
+    and fails type checking.
+- [ ] Report an unknown operator as such: `<==>` gives "Ambiguous function name in
+    (1 candidates)".
+- [ ] Unfolding an inline predicate gives a diagnostic labeled `[Warning]` whose text
+    starts with "Error:"; make the two agree.
+- [ ] Consider allowing a bare `return` in a procedure with results, returning their
+    current values; it is rejected ("found 0 return variable(s)").
+- [ ] Consider carrying a procedure's pure preconditions on parameters into loop
+    invariants, or hinting at them when a loop invariant fails: loops become
+    procedures, so such facts are lost unless restated.
+- [ ] Decide whether `assert forall ... with { ... }` should assume the quantifier's
+    guard inside the `with` block; hints currently need an explicit `if`.
+
 3 dec, 2026:
 - [ ] Show the failing part of a failed `assert`: other checks report the failing conjunct
     of the asserted expression, or of an inline predicate it applies, as a related

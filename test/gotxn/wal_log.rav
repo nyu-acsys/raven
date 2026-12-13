@@ -1,0 +1,226 @@
+// GoJournal's logical log (WAL) over the circular log of circ.rav, with group commit:
+// `commit` appends a transaction to the in-memory log and is not durable; `flush`
+// appends the in-memory log to the circular log, making every transaction committed so
+// far durable. The logical state is a sequence of transactions, as durable ghost state.
+//
+// A crash keeps any prefix of the transactions at least as long as the durable lower
+// bound: nondeterministic, so the crash condition is existential over the surviving
+// prefix `dtx`. Clients learn durability through lower bounds on the durable prefix,
+// which survive a crash; lower bounds on the committed transactions are volatile.
+// The checks the crash extension would generate are written out as non-consuming
+// asserts of the crash condition.
+
+include "circ.rav"
+
+module WalLog {
+  import Disk._
+  import Circ.logsz
+  import Circ.ext
+
+  module AM = Library.Auth[Library.MaxNat]
+  import AM.frag
+  import AM.auth_frag
+
+  // A durable location for the logical state.
+  val whdr: Int = 2048
+
+  // n transactions; transaction i > 0 covers the positions [ends[i - 1], ends[i]) of
+  // the updates' addresses and values.
+  ghost field ln: Int
+  ghost field lends: Map[Int, Int]
+  ghost field las: Map[Int, Int]
+  ghost field lvs: Map[Int, Int]
+  // The durable lower bound.
+  ghost field ldlb: AM
+
+  pred log_state(n: Int, ends: Map[Int, Int], as: Map[Int, Int], vs: Map[Int, Int]) {
+    own(loc(whdr).ln, n, 0.5) && own(loc(whdr).lends, ends, 0.5) &&
+    own(loc(whdr).las, as, 0.5) && own(loc(whdr).lvs, vs, 0.5)
+  }
+
+  inline pred log_half(n: Int, ends: Map[Int, Int], as: Map[Int, Int], vs: Map[Int, Int]) {
+    own(loc(whdr).ln, n, 0.5) && own(loc(whdr).lends, ends, 0.5) &&
+    own(loc(whdr).las, as, 0.5) && own(loc(whdr).lvs, vs, 0.5)
+  }
+
+  inline pred durable_lb(k: Int) {
+    own(loc(whdr).ldlb, frag(k))
+  }
+
+  // The circular log holds the first dtx transactions, at least the durable ones.
+  inline pred on_disk(n: Int, ends: Map[Int, Int], as: Map[Int, Int], vs: Map[Int, Int],
+                      dlb: Int, dtx: Int,
+                      cs: Int, ce: Int, cas: Map[Int, Int], cvs: Map[Int, Int])
+  {
+    0 <= dlb && dlb <= dtx && dtx <= n && ce == ends[dtx] &&
+    (forall p: Int :: cs <= p && p < ce ==> cas[p] == as[p] && cvs[p] == vs[p])
+  }
+
+  // The durable state when the first dtx transactions survive a crash.
+  inline pred durable(dtx: Int) {
+    exists n: Int, ends: Map[Int, Int], as: Map[Int, Int], vs: Map[Int, Int], dlb: Int,
+           cs: Int, ce: Int, cas: Map[Int, Int], cvs: Map[Int, Int] ::
+      log_half(n, ends, as, vs) && own(loc(whdr).ldlb, auth_frag(dlb, dlb)) &&
+      Circ.circ_state(cs, ce, cas, cvs) &&
+      on_disk(n, ends, as, vs, dlb, dtx, cs, ce, cas, cvs)
+  }
+
+  // The crash condition, besides the circular log's crash invariant.
+  pred wal_crash() {
+    exists dtx: Int :: durable(dtx)
+  }
+
+  // The in-memory state: the circular log's handle, its end on disk and in memory, a
+  // lower bound on its start, the in-memory log, and a lower bound on the transactions,
+  // valid until a crash.
+  field circ: Ref
+  field disk_end: Int
+  field mem_end: Int
+  field slb: Int
+  field ma: Map[Int, Int]
+  field mv: Map[Int, Int]
+  ghost field nmon: AM
+
+  inline pred committed_lb(w: Ref, k: Int) {
+    own(w.nmon, frag(k))
+  }
+
+  // The resource a lock around the log would protect.
+  pred wal_rep(w: Ref) {
+    exists c: Ref, de: Int, me: Int, s0: Int, ma: Map[Int, Int], mv: Map[Int, Int],
+           n: Int, ends: Map[Int, Int], as: Map[Int, Int], vs: Map[Int, Int],
+           dlb: Int, dtx: Int, cs: Int, cas: Map[Int, Int], cvs: Map[Int, Int] ::
+      own(w.circ, c) && own(w.disk_end, de) && own(w.mem_end, me) && own(w.slb, s0) &&
+      own(w.ma, ma) && own(w.mv, mv) && own(w.nmon, auth_frag(n, n)) &&
+      Circ.circ_inv(c) && Circ.end_is(c, de) && Circ.start_lb(c, s0) &&
+      log_half(n, ends, as, vs) && own(loc(whdr).ldlb, auth_frag(dlb, dlb)) &&
+      Circ.circ_state(cs, de, cas, cvs) &&
+      on_disk(n, ends, as, vs, dlb, dtx, cs, de, cas, cvs) &&
+      me == ends[n] && de <= me && me <= s0 + logsz &&
+      (forall p: Int :: de <= p && p < me ==> ma[p] == as[p] && mv[p] == vs[p])
+  }
+
+  // The lock's resource implies its crash invariant.
+  lemma rep_crash(w: Ref)
+    requires wal_rep(w)
+    ensures wal_crash()
+  {
+    ghost var d: Int;
+    unfold wal_rep(w)[d := dtx];
+    fold wal_crash()[dtx := d];
+  }
+
+  // Appends a transaction of n updates in memory; fails if the circular log could not
+  // take it.
+  proc commit(w: Ref, n: Int, xa: Map[Int, Int], xv: Map[Int, Int],
+              implicit ghost k: Int, implicit ghost ends: Map[Int, Int],
+              implicit ghost as: Map[Int, Int], implicit ghost vs: Map[Int, Int])
+    returns (ok: Bool, implicit ghost txn: Int)
+    requires wal_rep(w) && 0 <= n
+    ensures wal_rep(w) && (ok ==> committed_lb(w, txn))
+    atomic requires log_state(k, ends, as, vs)
+    atomic ensures ok ==> txn == k + 1 &&
+      log_state(k + 1, ends[k + 1 := ends[k] + n],
+                ext(as, ends[k], n, xa), ext(vs, ends[k], n, xv))
+    atomic ensures !ok ==> log_state(k, ends, as, vs)
+  {
+    ghost val phi := bindAU();
+    ghost var d: Int;
+    unfold wal_rep(w)[d := dtx];
+    val me: Int := w.mem_end;
+    val s0: Int := w.slb;
+    ghost var k1: Int;
+    ghost var ends1: Map[Int, Int];
+    ghost var as1: Map[Int, Int];
+    ghost var vs1: Map[Int, Int];
+    if (me + n > s0 + logsz) {
+      ok := false;
+      k1, ends1, as1, vs1 := openAU(phi);
+      commitAU(phi, (ok, txn));
+      fold wal_rep(w)[dtx := d];
+      return (ok, txn);
+    }
+    val ma: Map[Int, Int] := w.ma;
+    val mv: Map[Int, Int] := w.mv;
+    w.ma := ext(ma, me, n, xa);
+    w.mv := ext(mv, me, n, xv);
+
+    // The commit point: in memory only.
+    k1, ends1, as1, vs1 := openAU(phi);
+    unfold log_state(k1, ends1, as1, vs1);
+    w.mem_end := me + n;
+    loc(whdr).ln := k1 + 1;
+    loc(whdr).lends := ends1[k1 + 1 := me + n];
+    loc(whdr).las := ext(as1, me, n, xa);
+    loc(whdr).lvs := ext(vs1, me, n, xv);
+    fpu(w.nmon, auth_frag(k1, k1), auth_frag(k1 + 1, k1 + 1));
+    ok := true;
+    txn := k1 + 1;
+    fold log_state(k1 + 1, ends1[k1 + 1 := ends1[k1] + n],
+                   ext(as1, ends1[k1], n, xa), ext(vs1, ends1[k1], n, xv));
+    commitAU(phi, (ok, txn));
+    // Crash point: the transaction is not on disk.
+    assert durable(d);
+    fold wal_rep(w)[dtx := d];
+  }
+
+  // Makes the transactions committed so far durable.
+  proc flush(w: Ref, txn: Int)
+    requires wal_rep(w) && committed_lb(w, txn)
+    ensures wal_rep(w) && durable_lb(txn)
+  {
+    ghost var d: Int;
+    ghost var n: Int;
+    ghost var dlb: Int;
+    ghost var cs: Int;
+    ghost var cas: Map[Int, Int];
+    ghost var cvs: Map[Int, Int];
+    unfold wal_rep(w)[d := dtx, n := n, dlb := dlb, cs := cs, cas := cas, cvs := cvs];
+    val c: Ref := w.circ;
+    val de: Int := w.disk_end;
+    val me: Int := w.mem_end;
+    val s0: Int := w.slb;
+    val ma: Map[Int, Int] := w.ma;
+    val mv: Map[Int, Int] := w.mv;
+    val xa: Map[Int, Int] := { j: Int :: ma[de + j] };
+    val xv: Map[Int, Int] := { j: Int :: mv[de + j] };
+    // Crash points before the circular log's commit: the old prefix survives.
+    assert durable(d);
+    Circ.append(c, de, s0, me - de, xa, xv);
+    // Crash points after it: all n transactions survive.
+    assert durable(n);
+    w.disk_end := me;
+    fpu(loc(whdr).ldlb, auth_frag(dlb, dlb), auth_frag(n, n));
+    fold wal_rep(w)[dtx := n, cs := cs, cas := ext(cas, de, me - de, xa),
+                    cvs := ext(cvs, de, me - de, xv)];
+  }
+
+  // After a crash: the circular log's recovery, then the crash transition of the
+  // logical state, which keeps the dtx transactions on disk. Those include the durable
+  // ones the client knows of.
+  // crashes wal_crash() && Circ.circ_crash()
+  proc recover(implicit ghost n: Int, implicit ghost ends: Map[Int, Int],
+               implicit ghost as: Map[Int, Int], implicit ghost vs: Map[Int, Int],
+               implicit ghost k: Int)
+    returns (w: Ref, ghost d: Int)
+    requires wal_crash() && Circ.circ_crash() && log_state(n, ends, as, vs) && durable_lb(k)
+    ensures wal_rep(w) && log_state(d, ends, as, vs) && durable_lb(k) && k <= d && d <= n
+  {
+    ghost var dlb: Int;
+    unfold wal_crash()[d := dtx];
+    dlb :| own(loc(whdr).ldlb, auth_frag(dlb, dlb));
+    var c: Ref;
+    var s1: Int;
+    var e1: Int;
+    var xa: Map[Int, Int];
+    var xv: Map[Int, Int];
+    c, s1, e1, xa, xv := Circ.recover();
+    unfold log_state(n, ends, as, vs);
+    loc(whdr).ln := d;
+    fpu(loc(whdr).ldlb, auth_frag(dlb, dlb), auth_frag(d, d));
+    fold log_state(d, ends, as, vs);
+    w := new(circ: c, disk_end: e1, mem_end: e1, slb: s1, ma: xa, mv: xv,
+             nmon: auth_frag(d, d));
+    fold wal_rep(w)[dtx := d];
+  }
+}

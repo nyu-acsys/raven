@@ -1,0 +1,89 @@
+// A crash-aware lock around the write-ahead log of wal.rav. The lock's resource is the
+// clean log, `wal()`; its crash invariant is the log's crash condition, `wal_crash()`.
+// The extension would check what is written out here:
+// - allocation: the resource implies the crash invariant (`crash_of_wal`);
+// - critical sections: procedures whose crash condition is the crash invariant
+//   (`Wal.write`, with its crash-point checks);
+// - outside critical sections: crash condition `true`, as the lock's crash invariant
+//   covers the durable state, whether the lock is held or not.
+
+include "wal.rav"
+
+import Library.Atomics._
+
+module Locked {
+  import Wal._
+
+  field held: Bool
+
+  inv lock_inv(l: Ref) {
+    exists b: Bool :: own(l.held, b) && (b ? true : wal())
+  }
+
+  // Free, the lock holds its resource; at a crash, that must satisfy the crash invariant.
+  lemma crash_of_wal()
+    requires wal()
+    ensures wal_crash()
+  {}
+
+  proc create()
+    returns (l: Ref)
+    requires wal()
+    ensures lock_inv(l)
+  {
+    l := new(held: false);
+    fold lock_inv(l);
+  }
+
+  // Takes the resource, and with it the obligation to keep `wal_crash()` at every crash.
+  proc acquire(l: Ref)
+    requires lock_inv(l)
+    ensures lock_inv(l) && wal()
+  {
+    unfold lock_inv(l);
+    val res: Bool := cas(l.held, false, true);
+    fold lock_inv(l);
+    if (!res) {
+      acquire(l);
+    }
+  }
+
+  proc release(l: Ref)
+    requires lock_inv(l) && wal()
+    ensures lock_inv(l)
+  {
+    unfold lock_inv(l);
+    l.held := false;
+    fold lock_inv(l);
+  }
+
+  // crashes true
+  proc locked_write(l: Ref, v0: Int, v1: Int, implicit ghost s0: Int, implicit ghost s1: Int)
+    requires lock_inv(l)
+    ensures lock_inv(l)
+    atomic requires contents(s0, s1)
+    atomic ensures contents(v0, v1)
+  {
+    acquire(l);
+    // The critical section: its crash condition `wal_crash()` is the crash invariant.
+    ghost val phi := bindAU();
+    ghost var a0: Int;
+    ghost var a1: Int;
+    a0, a1 := openAU(phi);
+    Wal.write(v0, v1);
+    commitAU(phi, ());
+    release(l);
+  }
+
+  // The lock is volatile: after a crash, recovery starts from the crash invariant alone
+  // and allocates a fresh lock.
+  // crashes wal_crash()
+  proc restart()
+    returns (l: Ref)
+    requires wal_crash()
+    ensures lock_inv(l)
+  {
+    recover();
+    l := create();
+  }
+}
