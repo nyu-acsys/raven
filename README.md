@@ -39,7 +39,7 @@ Raven's underlying meta-theory is based on the [Iris](https://iris-project.org/)
 The [Raven extension](https://marketplace.visualstudio.com/items?itemName=nyu-acsys.raven-verifier) for Visual Studio Code bundles the verifier and Z3 for Linux, macOS and Windows, so nothing else needs to be installed. Its source is at [nyu-acsys/raven-lang](https://github.com/nyu-acsys/raven-lang).
 
 ### Prebuilt binaries
-Each [release](https://github.com/nyu-acsys/raven/releases) comes with binaries for Linux (`linux-x64`, `linux-arm64`), macOS (`darwin-x64`, `darwin-arm64`) and Windows (`win32-x64`). They need [Z3](https://github.com/Z3Prover/z3) (>= 4.13.0) on the path. For example:
+Each [release](https://github.com/nyu-acsys/raven/releases) comes with binaries for Linux (`linux-x64`, `linux-arm64`), macOS (`darwin-arm64`) and Windows (`win32-x64`). They need [Z3](https://github.com/Z3Prover/z3) (>= 4.13.0) on the path. For example:
 ```
 $ curl -L https://github.com/nyu-acsys/raven/releases/latest/download/raven-linux-x64.tar.gz | tar xz
 $ ./raven --version

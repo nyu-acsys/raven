@@ -18,8 +18,6 @@ jobs:
             artifact: raven-linux-x64
           - os: ubuntu-24.04-arm
             artifact: raven-linux-arm64
-          - os: macos-15-intel
-            artifact: raven-darwin-x64
           - os: macos-latest
             artifact: raven-darwin-arm64
           - os: windows-latest
