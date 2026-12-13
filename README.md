@@ -9,7 +9,7 @@
   <a href="https://github.com/nyu-acsys/raven/actions/workflows/ci.yml"><img alt="ci" src="https://github.com/nyu-acsys/raven/actions/workflows/ci.yml/badge.svg?branch=main"/></a>
 </p>
 
-Raven is an intermediate verification language and SMT-based deductive verifier based on concurrent separation logic. It is intended as an intermediate layer for building program verification tools that target concurrent programs. Raven can also be used as a standalone educational tool.
+Raven is an intermediate verification language and SMT-based deductive verifier based on concurrent separation logic. It is intended as an intermediate layer for building program verification tools that target concurrent programs, such as [Caravan](https://nyu-acsys.github.io/caravan/), a verifier for multicore OCaml. Raven can also be used as a standalone educational tool.
 
 > **[nyu-acsys.github.io/raven](https://nyu-acsys.github.io/raven/)** — project page, with an introduction to the language and a [hands-on tutorial](https://nyu-acsys.github.io/raven/tutorial/). This file covers installing, running and developing Raven itself.
 
