@@ -28,6 +28,7 @@ All notable changes to this project will be documented in this file.
 - Raven uses scalar values for tracked heap entries, including atomic-update tokens, and inlines existential witnesses that return a known input.
 - Exclusively owned heap locations are known to be distinct, speeding up verification.
 - Raven skips the standard library modules a program cannot use, which shortens every run.
+- Releases no longer include `darwin-x64` binaries for Intel Macs.
 
 ### Fixed
 
