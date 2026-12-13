@@ -69,3 +69,19 @@ proc branched_at_cut(r: Ref, c: Bool, d: Bool)
   cut own(r.f, n);
   assert n != 2;
 }
+
+pred cell(r: Ref; v: Int) {
+  own(r.f, v)
+}
+
+proc predicate_value(r: Ref)
+  requires r != null && cell(r, 3)
+{
+  exhale cell(r, 4);
+}
+
+proc predicate_elsewhere(r: Ref, s: Ref)
+  requires r != null && s != null && r != s && cell(r, 3)
+{
+  exhale cell(s, 3);
+}

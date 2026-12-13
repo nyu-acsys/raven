@@ -1,15 +1,13 @@
-A model coalesces aliases while the symbolic heap keeps the write expression.
+A model coalesces aliases.
 
   $ dune exec -- raven --shh --backend=symbolic --counterexamples --only=fixed ./counterexample.rav > fixed.log 2>&1
   [1]
-  $ grep -E '^  (r = Ref#1|s = Ref#1|Ref#1\.f = 4 \(permission 1\)|Symbolic heap at statement entry)' fixed.log
+  $ grep -E '^  (r = Ref#1|s = Ref#1|Ref#1\.f = 4 \(permission 1\))' fixed.log
     r = Ref#1
     s = Ref#1
     Ref#1.f = 4 (permission 1)
-    Symbolic heap at statement entry (ordered updates from empty)
-  $ grep -Fq 'frac_chunk(x + 1, 1.0)' fixed.log
 
-Quantified ownership is shown symbolically, with model samples at the reference locals.
+Quantified ownership is sampled at the reference locals.
 
   $ dune exec -- raven --shh --backend=symbolic --counterexamples --only=sampled ./symbolic_counterexample.rav > sampled.log 2>&1
   [1]
@@ -17,10 +15,8 @@ Quantified ownership is shown symbolically, with model samples at the reference 
     value = 4
     Ref#1.f = 4 (permission 1)
     Ref#2.f = 4 (permission 1)
-  $ grep -Fq 'for each key' sampled.log
-  $ grep -Fq 'at update =' sampled.log
 
-The second conjunct sees the residue of the first, while the report also shows the
+The second conjunct sees the residue of the first, while the report shows the
 statement-entry heap.
 
   $ dune exec -- raven --shh --backend=symbolic --counterexamples --only=overconsumed ./symbolic_counterexample.rav > overconsumed.log 2>&1
@@ -45,21 +41,28 @@ the permission of a fractional field unless it is full, and nothing for none.
     available = nothing
     requested = own(s.g, 2)
 
-A failing snapshot frame shows the saved resource separately from the entry heap.
+Predicates and invariants are shown as their instances, with their outputs.
 
   $ dune exec -- raven --shh --backend=symbolic --counterexamples --only=spends_quantified ./atomic_call_abort_frame.rav > snapshot.log 2>&1
   [1]
-  $ grep -E '^  (Symbolic heap at statement entry|Saved snapshot)' snapshot.log
-    Symbolic heap at statement entry (ordered updates from empty)
-    Saved snapshot (ordered updates from empty)
+  $ grep -E '^  cInv' snapshot.log
+    cInv(Ref#1)
+  $ dune exec -- raven --shh --backend=symbolic --counterexamples --only=predicate_value ./symbolic_counterexample.rav > predicate.log 2>&1
+  [1]
+  $ grep -E '^  (cell|available|requested)' predicate.log
+    cell(Ref#1, 3)
+    available = cell(r, 3)
+    requested = cell(r, 4)
+  $ dune exec -- raven --shh --backend=symbolic --counterexamples --only=predicate_elsewhere ./symbolic_counterexample.rav 2>&1 | grep -E '^  (available|requested)'
+    available = nothing
+    requested = cell(s, 3)
 
-A joined heap shows the model's chosen chunk and the two symbolic alternatives.
+A joined heap shows the model's chosen chunk.
 
   $ dune exec -- raven --shh --backend=symbolic --symbolic-joins --counterexamples --only=joined ./symbolic_counterexample.rav > joined.log 2>&1
   [1]
   $ tr -d '\r' < joined.log | grep -Ec '^  Ref#1\.f = [56] \(permission 1\)$'
   1
-  $ grep -Eq 'f\[r\] := .*choice \?.*frac_chunk\(5, 1\.0\).*frac_chunk\(6, 1\.0\)' joined.log
   $ grep -Eo 'f = [56] |Branch: [a-z]+ at line 21' joined.log | awk '{print ($2 == "=" ? $3 : $2)}' | paste -sd' ' - | grep -Ecx '5 then|6 else'
   1
 
@@ -77,5 +80,10 @@ The ordinary failure diagnostic has no counterexample information.
 
   $ dune exec -- raven --shh --backend=symbolic --only=overconsumed ./symbolic_counterexample.rav > ordinary.log 2>&1
   [1]
-  $ grep -Ei 'counterexample:|symbolic heap at statement entry' ordinary.log
+  $ grep -Ei 'counterexample:' ordinary.log
+  [1]
+
+No counterexample shows names of the encoding.
+
+  $ cat *.log | grep -E '[$]|frac_|PredHeapRA|agree|count_|Symbolic heap'
   [1]

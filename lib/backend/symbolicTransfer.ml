@@ -68,28 +68,26 @@ let prove env stmt (spec : Stmt.spec) ?related ?heap_at_entry ?saved_snapshot
           CheckerContext.assertion_failure ~result spec env.callable loc
         in
         let counterexample =
-          if path.checker.counterexamples then
-            let show = counterexample_expression variables in
-            let lines =
-              symbolic_heap_lines ~show
-                ~title:"Symbolic heap at statement entry (ordered updates from empty)"
-                heap
-              @ Option.value_map saved_snapshot ~default:[] ~f:(fun saved ->
-                  symbolic_heap_lines ~show
-                    ~title:"Saved snapshot (ordered updates from empty)" saved)
-            in
-            match Option.join model with
-            | Some model ->
-                Counterexample.to_errors
-                  ~certain:(Poly.equal result SmtSolver.Invalid)
-                  { model with lines = model.lines @ lines }
-            | None ->
+          if path.checker.counterexamples then begin
+            (* The symbolic heap is in terms of the encoding, for debugging only. *)
+            Logs.debug (fun m ->
+                let show = counterexample_expression variables in
                 let lines =
-                  lines
+                  symbolic_heap_lines ~show
+                    ~title:"Symbolic heap at statement entry (ordered updates from empty)"
+                    heap
+                  @ Option.value_map saved_snapshot ~default:[] ~f:(fun saved ->
+                      symbolic_heap_lines ~show
+                        ~title:"Saved snapshot (ordered updates from empty)" saved)
                   @ Option.value_map resource_check ~default:[]
                       ~f:(symbolic_resource_check ~show)
                 in
-                [ (Error.RelatedLoc, Loc.dummy, String.concat ~sep:"\n" lines) ]
+                m "%s" (String.concat ~sep:"\n" lines));
+            Option.value_map (Option.join model) ~default:[] ~f:(fun model ->
+                Counterexample.to_errors
+                  ~certain:(Poly.equal result SmtSolver.Invalid)
+                  model)
+          end
           else []
         in
         lift

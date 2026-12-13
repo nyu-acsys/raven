@@ -407,11 +407,69 @@ let resource_name (family : Expr.resource_family) =
   | PredicateResource name -> "predicate " ^ QualIdent.to_string_user name
   | AtomicUpdateResource name -> "atomic update " ^ QualIdent.to_string_user name
 
-let resource_at_key ~reference (family : Expr.resource_family) key =
-  let key = render ~reference key in
+(** The components of a tuple value, or the value itself. *)
+let tuple_items (value : Sexp.t) =
+  match value with
+  | List (Atom tuple :: items) when String.is_prefix tuple ~prefix:"$tuple_" -> items
+  | Atom tuple when String.is_prefix tuple ~prefix:"$tuple_" -> []
+  | value -> [ value ]
+
+(** The instance [name(args)] of a predicate's chunk [value], with its outputs, or [None]
+    for the empty chunk. *)
+let predicate_instance ~reference ~name ~(args : string list) (value : Sexp.t) =
+  let instance ?(count = "1") outputs =
+    let instance =
+      Printf.sprintf "%s(%s)" name
+        (String.concat ~sep:", " (args @ List.map outputs ~f:(render ~reference)))
+    in
+    if String.equal count "1" then instance
+    else Printf.sprintf "%s (%s instances)" instance count
+  in
+  match value with
+  | Atom count when Char.is_digit count.[0] ->
+      Option.some_if (not (String.equal count "0")) (instance ~count [])
+  | List [ Atom constructor; Atom count; outputs ]
+    when String.equal (base_name constructor) "count_cons" ->
+      Some (instance ~count (tuple_items outputs))
+  | Atom agree when String.equal (base_name agree) "agree" -> Some (instance [])
+  | List [ Atom constructor; outputs ] when String.equal (base_name constructor) "agree"
+    ->
+      Some (instance (tuple_items outputs))
+  | Atom empty
+    when List.mem [ "count_null"; "agree_null" ] (base_name empty) ~equal:String.equal ->
+      None
+  | value ->
+      Some (name ^ "(" ^ String.concat ~sep:", " args ^ ") = " ^ render ~reference value)
+
+(** The state of an atomic update's token [value]. *)
+let atomic_update_state ~reference (value : Sexp.t) =
+  match value with
+  | List [ Atom constructor; _ ]
+    when String.equal (base_name constructor) "au_uncommitted" ->
+      Some "uncommitted"
+  | List [ Atom constructor; _; result ]
+    when String.equal (base_name constructor) "au_committed" ->
+      Some ("committed with result " ^ render ~reference result)
+  | Atom empty when String.equal (base_name empty) "au_null" -> None
+  | value -> Some (render ~reference value)
+
+(** The chunk [value] of [family] at [key], as the resource it holds, or [None] for the
+    empty chunk. [argument] shows the key's components. *)
+let resource_chunk ~reference ~argument (family : Expr.resource_family) key value =
+  let args = List.map (tuple_items key) ~f:argument in
   match family with
-  | FieldResource _ -> key ^ "." ^ resource_name family
-  | PredicateResource _ | AtomicUpdateResource _ -> resource_name family ^ " at " ^ key
+  | FieldResource name ->
+      let field = QualIdent.to_string_user name in
+      Option.map (render_field ~reference value) ~f:(fun value ->
+          String.concat args ^ "." ^ field ^ " = " ^ value)
+  | PredicateResource name ->
+      predicate_instance ~reference ~name:(QualIdent.to_string_user name) ~args value
+  | AtomicUpdateResource name ->
+      Option.map (atomic_update_state ~reference value) ~f:(fun state ->
+          Printf.sprintf "atomic update %s(%s) %s"
+            (QualIdent.to_string_user name)
+            (String.concat ~sep:", " args)
+            state)
 
 let symbolic_cells ~reference (cells : symbolic_cell list) values =
   let seen = Hash_set.Poly.create () in
@@ -430,16 +488,7 @@ let symbolic_cells ~reference (cells : symbolic_cell list) values =
           if Hash_set.mem seen entry then None
           else begin
             Hash_set.add seen entry;
-            let name = resource_at_key ~reference cell.family key in
-            let value =
-              match cell.family with
-              | FieldResource _ ->
-                  Option.value
-                    (render_field ~reference chunk)
-                    ~default:(render ~reference chunk)
-              | PredicateResource _ | AtomicUpdateResource _ -> render ~reference chunk
-            in
-            Some (name ^ " = " ^ value)
+            resource_chunk ~reference ~argument:(render ~reference) cell.family key chunk
           end
       | _ -> None)
 
@@ -455,32 +504,33 @@ let own_field ~reference ~field key (value : Sexp.t) =
   | Atom null when String.equal (base_name null) "frac_null" -> "nothing"
   | value -> own [ render ~reference value ]
 
-(** The resources a failing check finds and asks for. A field's are [own] predicates, with
-    its key named by a [variable] holding it. *)
+(** The resources a failing check finds and asks for, as the assertions that hold them,
+    with references named by a [variable] holding them. *)
 let symbolic_checks ~reference ~variable (checks : resource_check list) values =
-  let chunk (family : Expr.resource_family) value =
-    match family with
-    | FieldResource _ ->
-        Option.value (render_field ~reference value) ~default:"no permission"
-    | PredicateResource _ | AtomicUpdateResource _ -> render ~reference value
+  let argument value =
+    let shown = render ~reference value in
+    Option.value (variable shown) ~default:shown
   in
   List.concat_map
     (List.zip_exn checks (List.chunks_of values ~length:4))
     ~f:(function
       | { family = FieldResource field; _ }, [ key; held; held_is_identity; requested ] ->
-          let key = render ~reference key in
-          let key = Option.value (variable key) ~default:key in
-          let own = own_field ~reference ~field:(QualIdent.to_string_user field) key in
+          let own =
+            own_field ~reference ~field:(QualIdent.to_string_user field) (argument key)
+          in
           let available =
             if Sexp.equal held_is_identity (Atom "true") then "nothing" else own held
           in
           [ "available = " ^ available; "requested = " ^ own requested ]
-      | check, [ key; held; _; requested ] ->
-          let name = resource_at_key ~reference check.family key in
-          [
-            name ^ " available = " ^ chunk check.family held;
-            name ^ " requested = " ^ chunk check.family requested;
-          ]
+      | check, [ key; held; held_is_identity; requested ] ->
+          let shown value =
+            Option.value ~default:"nothing"
+              (resource_chunk ~reference ~argument check.family key value)
+          in
+          let available =
+            if Sexp.equal held_is_identity (Atom "true") then "nothing" else shown held
+          in
+          [ "available = " ^ available; "requested = " ^ shown requested ]
       | _ -> [])
 
 let collect_symbolic ~variables ~sequence_functions ~(cells : symbolic_cell list)
