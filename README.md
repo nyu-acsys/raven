@@ -69,7 +69,7 @@ Verification successful.
 $ docker run --rm raven test/ci/front-end/fail/tuple.rav
 Raven version 1.x.y
 [Error] File "test/ci/front-end/fail/tuple.rav", line 7, columns 20-22:
-7 |     var zz: Int := x#2;
+7 |     var zz: Int := x#2
                         ^^
 Type Error: Tuple index 2 is out of bounds; (Int, Bool) has 2 component(s).
 ```
@@ -80,8 +80,8 @@ $ docker run --rm --entrypoint cat raven test/ci/front-end/bool_perm_ite.rav
 field f: Int
 
 proc p(x: Ref) {
-    inhale !true ? true : own(x.f, 1, 1.0);
-    exhale true ?  own(x.f, 1, 1.0) : true;
+  inhale !true ? true : own(x.f, 1, 1.0)
+  exhale true ?  own(x.f, 1, 1.0) : true
 }
 ```
 The complete suite of Raven's examples can be browsed at [test](./test) in this repository.
@@ -106,7 +106,7 @@ Building Raven requires [`opam`](https://opam.ocaml.org/) (>= 2.1.0), OCaml (5.x
 ```
 $ git clone https://github.com/nyu-acsys/raven.git
 $ cd ./raven
-$ opam switch create raven 5.2.0
+$ opam switch create raven 5.5.0
 $ eval $(opam env)
 $ opam install . --deps-only --with-test
 $ dune build; dune install; dune runtest
@@ -124,9 +124,9 @@ Here is a failing example:
 ```
 $ raven test/ci/back-end/fail/fpu_fail.rav
 Raven version 1.x.y
-[Error] File "test/ci/back-end/fail/fpu_fail.rav", line 7, columns 2-14:
-7 |   fpu(x.f, 4);
-      ^^^^^^^^^^^^
+[Error] File "test/ci/back-end/fail/fpu_fail.rav", line 7, columns 2-13:
+7 |   fpu(x.f, 4)
+      ^^^^^^^^^^^
 Verification Error: This update may not be frame-preserving.
 ```
 
