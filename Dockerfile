@@ -5,8 +5,9 @@
 #   docker run --rm raven test/concurrent/lock/ticket-lock.rav
 #
 # Both stages use the same Alpine release, so the binary built in the first runs
-# against the libraries it was linked with.
-ARG ALPINE_VERSION=3.24
+# against the libraries it was linked with. Alpine 3.24's musl rejects the signal stacks
+# OCaml 5.2's runtime allocates on CPUs that need larger ones.
+ARG ALPINE_VERSION=3.23
 
 # --- Stage 1: build ---
 FROM ocaml/opam:alpine-${ALPINE_VERSION}-ocaml-5.2 AS build
