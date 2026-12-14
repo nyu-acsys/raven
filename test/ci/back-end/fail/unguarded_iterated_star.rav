@@ -1,0 +1,29 @@
+// An iterated separating conjunction over all values of its variable: its index need
+// not be onto, so owning a cell for every index is consistent, also with allocation.
+
+field f: Int
+
+free func loc(a: Int) returns (r: Ref)
+free func addr(r: Ref) returns (a: Int)
+
+free auto axiom inj()
+  ensures forall a: Int :: {loc(a)} addr(loc(a)) == a
+
+pred cells(d: Map[Int, Int]) {
+  forall a: Int :: own(loc(a).f, d[a], 0.5)
+}
+
+proc required(d: Map[Int, Int])
+  requires forall a: Int :: own(loc(a).f, d[a], 0.5)
+{
+  assert own(loc(3).f, d[3], 0.5);
+  var x: Ref := new(f: 0);
+  assert false;
+}
+
+proc unfolded(d: Map[Int, Int])
+  requires cells(d)
+{
+  unfold cells(d);
+  assert false;
+}

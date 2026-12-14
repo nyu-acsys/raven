@@ -1,5 +1,5 @@
 13 dec, 2026:
-- [ ] Fix vacuous proofs with an unguarded quantified permission: after
+- [x] Fix vacuous proofs with an unguarded quantified permission: after
     `requires forall a: Int :: own(loc(a).blk, d[a], 0.5)`, with `loc` a `free func`
     with an inverse, the VCG backend proves `assert false`; the symbolic backend does
     not, and a guard (`0 <= a ==> ...`) avoids it. Also when the quantifier is a

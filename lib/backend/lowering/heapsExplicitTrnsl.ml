@@ -77,15 +77,14 @@ let compute_env_local_var_decls ~loc (expr : expr) (conds : conditions)
   Rewriter.return local_var_decls
 
 (* The inverse function of an iterated separating conjunction
-   [forall x :: p(x) ==> own(l(x).f, v(x))]: [inv(r)] is the [x] with [l(x) == r], which
-   the right inverse states within the guard. Where [l] holds every bound variable as a
+   [forall x :: p(x) ==> own(l(x).f, v(x))]: [inv(r)] is the [x] with [l(x) == r] if
+   there is one. Only left inverses are stated: [l] need not be onto, so its users test
+   [r == l(inv(r))] for membership in the image. Where [l] holds every bound variable as a
    component, it is injective regardless of the guard, and the left inverse
    [inv(l(x)) == x] holds unconditionally. Otherwise [l] may be injective only within the
    guard, and the left inverse is stated for keys [key(x) = (p(x), l(x), p(x) ? c : x)],
    which are injective everywhere given injectivity within the guard: [inv(r)] is the
-   inverse of the key [(true, r, c)]. Both left inverses are equalities for every [x],
-   so neither leaves [inv(l(x))] unconstrained outside the guard, which would let it
-   feed the right inverse in a matching loop. *)
+   inverse of the key [(true, r, c)]. *)
 let generate_inv_function ~loc (universal_quants : universal_quants) (conds : conditions)
     (inv_expr : expr) ~(arg_expr : expr) : expr Rewriter.t =
   (* Injectivity may rely on the context, which holds wherever the guard is used. *)
@@ -228,12 +227,6 @@ let generate_inv_function ~loc (universal_quants : universal_quants) (conds : co
      *
      *  auto lemma inverse_func_valid()
      *    ensures forall 
-     *        res: Ref, env1: T1, env2: T2 :: 
-     *          {inv(res, env1, env2)} 
-     *      p( inv(res, env1, env2)#0, inv(res, env1, env2)#1, env2 ) ==> 
-     *        l( inv(res, env1, env2)#0, inv(res, env1, env2)#1, env1 ) == res
-     *
-     *    ensures forall 
      *        ret: (Int, Bool), env1: T1, env2: T2 :: 
      *          {l(ret#0, ret#1, env1)} 
      *      p(ret#0, ret#1, env2) ==> inv(l(ret#0, ret#1, env1), env1, env2) == ret
@@ -255,55 +248,6 @@ let generate_inv_function ~loc (universal_quants : universal_quants) (conds : co
       in
 
       let preconds, postconds =
-        let postcond1 =
-          (* inv(res, env1, env2) *)
-          let inverted_expr_with_res =
-            Expr.mk_app ~loc ~typ:ret_type (Var inv_fn_qual_ident)
-              (List.map formal_var_decls ~f:Expr.from_var_decl)
-          in
-          let spec_expr1 =
-            (* x ~> inv(res, env1, env2)#0;; y ~> inv(res, env1, env2)#1 *)
-            let inv_renam_map =
-              if Int.(List.length universal_quants.univ_vars = 1) then
-                match List.hd_exn universal_quants.univ_vars with
-                | _, vd ->
-                    Map.singleton
-                      (module QualIdent)
-                      (QualIdent.from_ident vd.var_name)
-                      inverted_expr_with_res
-              else
-                List.foldi universal_quants.univ_vars
-                  ~init:(Map.empty (module QualIdent))
-                  ~f:(fun i mp (_, vd) ->
-                    Map.add_exn mp
-                      ~key:(QualIdent.from_ident vd.var_name)
-                      ~data:(Expr.mk_tuple_lookup ~loc inverted_expr_with_res i))
-            in
-
-            Expr.mk_binder Forall ~loc formal_var_decls
-              ~trigs:
-                [
-                  [
-                    Expr.mk_app ~loc ~typ:ret_type (Var inv_fn_qual_ident)
-                      (List.map formal_var_decls ~f:Expr.from_var_decl);
-                  ];
-                ]
-              (Expr.mk_impl ~loc
-                 (Expr.mk_and ~loc
-                    (List.map conds ~f:(fun e -> Expr.alpha_renaming e inv_renam_map)))
-                 (Expr.mk_eq ~loc
-                    (Expr.from_var_decl arg_var_decl)
-                    (Expr.alpha_renaming inv_expr inv_renam_map)))
-          in
-          let error =
-            ( Error.Verification Error.Injectivity,
-              loc,
-              "This iterated separating conjunction may not be injective on the \
-               quantified variable(s)" )
-          in
-          Stmt.mk_spec ~spec_error:[ (fun _ _ -> error) ] spec_expr1
-        in
-
         (* The left inverses, for locations and for keys (see above). *)
         let ret_var_decls =
           List.map universal_quants.univ_vars ~f:(fun (_, vd) ->
@@ -383,8 +327,8 @@ let generate_inv_function ~loc (universal_quants : universal_quants) (conds : co
             ~trigs:[ [ inv_l ] ] (Expr.mk_eq ~loc rets inv_l)
         in
         if trivially_injective universal_quants inv_expr then
-          ([], [ postcond1; spec direct_left_inverse ])
-        else ([], [ postcond1; spec by_key; spec key_def; spec left_inverse ])
+          ([], [ spec direct_left_inverse ])
+        else ([], [ spec by_key; spec key_def; spec left_inverse ])
       in
 
       let+ injectivity_assertion =
