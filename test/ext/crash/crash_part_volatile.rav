@@ -1,0 +1,15 @@
+// A crash part must be durable.
+include "disk.rav"
+
+module Volatile {
+  import Disk._
+
+  ghost field tok: Bool
+  ghost field cnt: Int
+
+  inv log_inv(c: Ref)
+    crashes own(c.cnt, 0) with c.tok
+  {
+    own(c.cnt, 0)
+  }
+}

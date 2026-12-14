@@ -1,0 +1,14 @@
+// Only an invariant has a crash part.
+include "disk.rav"
+
+module Pred {
+  import Disk._
+
+  ghost field tok: Bool
+
+  pred blocks(c: Ref)
+    crashes own(loc(0).blk, 0) with c.tok
+  {
+    own(loc(0).blk, 0)
+  }
+}

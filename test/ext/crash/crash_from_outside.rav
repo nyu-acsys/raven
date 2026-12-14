@@ -1,0 +1,21 @@
+// crash from is only for crash proofs.
+include "disk.rav"
+
+module Outside {
+  import Disk._
+
+  ghost field tok: Bool
+
+  inv log_inv(c: Ref)
+    crashes exists v: Int :: own(loc(0).blk, v) with c.tok
+  {
+    exists v: Int :: own(loc(0).blk, v)
+  }
+
+  proc p(c: Ref)
+    requires log_inv(c) && own(c.tok, true)
+    crashes exists v: Int :: own(loc(0).blk, v)
+  {
+    crash from log_inv(c);
+  }
+}

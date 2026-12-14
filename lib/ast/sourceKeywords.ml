@@ -79,6 +79,7 @@ type t =
   | Recovery
   | Crash
   | Durable
+  | From
   | EC
   | Contra
   | Error
@@ -165,6 +166,7 @@ let entries =
     ("recovery", Recovery);
     ("crash", Crash);
     ("durable", Durable);
+    ("from", From);
     ("EC", EC);
     ("contra", Contra);
     ("error", Error);

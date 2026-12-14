@@ -1,0 +1,49 @@
+// Crash parts need the token, once, of an invariant in the mask, whose body entails them.
+include "disk.rav"
+
+module Log {
+  import Disk._
+
+  ghost field tok: Bool
+  ghost field cnt: Int
+
+  inline pred block() {
+    exists v: Int :: own(loc(0).blk, v)
+  }
+
+  inv log_inv(c: Ref)
+    crashes block() with c.tok
+  {
+    block()
+  }
+
+  // The body does not hold the block.
+  inv bad_inv(c: Ref)
+    crashes block() with c.tok
+  {
+    exists v: Int :: own(c.cnt, v)
+  }
+
+  proc no_token(c: Ref)
+    requires log_inv(c)
+    crashes block()
+  {
+    crash with { crash from log_inv(c); }
+  }
+
+  proc twice(c: Ref)
+    requires log_inv(c) && own(c.tok, true)
+    crashes block() && block()
+  {
+    crash with { crash from log_inv(c); crash from log_inv(c); }
+  }
+
+  // The invariant is not in the mask.
+  proc no_mask(c: Ref)
+    requires log_inv(c) && own(c.tok, true)
+    crashes block()
+    opens { }
+  {
+    crash with { crash from log_inv(c); }
+  }
+}

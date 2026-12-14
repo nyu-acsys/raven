@@ -185,6 +185,7 @@ It introduces:
   - a contract clause `crashes C` on procedures and loops: the crash condition, which must hold of the resources the procedure owns wherever a crash can be observed. A procedure without one has the crash condition `true`; a loop without one has its procedure's. `C` must be durable: it may only mention durable fields, and predicates whose bodies do.
   - `recovery proc`: a procedure that runs after a crash. Its precondition must be durable, and its crash condition must entail its precondition, so that it may restart after a crash during recovery.
   - a statement `crash with { proof }`: ghost code for the next crash point, run only to check the crash condition there, e.g. to fold a predicate of the condition that the code holds unfolded. Right after a call to a logically atomic procedure, the next crash point is the one after the callee commits.
+  - a clause `crashes D with x.t` on an invariant: its crash part, the durable part `D` of its body, which the holder of the token `x.t`, a ghost field location, has at a crash. In a crash proof, the statement `crash from I(args);` gives up the token and gets `D`. The invariant must be in the procedure's mask, and not open.
 
 A durable physical field may only be accessed in a physically atomic step, such as a disk model's block read and write.
 
@@ -201,6 +202,27 @@ recovery proc recover()
   ensures wal()
   crashes wal_crash()
 { ... }
+```
+
+A crash invariant keeps durable state in an invariant that concurrent operations share. Every atomic step restores the invariant, so a crash finds it closed:
+```
+inv log_inv(c: Ref)
+  crashes block() with c.tok
+{
+  block()
+}
+
+proc write(c: Ref, x: Int)
+  requires log_inv(c) && own(c.tok, true)
+  ensures own(c.tok, true)
+  crashes block()
+{
+  crash with { crash from log_inv(c); }
+  unfold log_inv(c);
+  Disk.write(0, x);
+  fold log_inv(c);
+  crash with { crash from log_inv(c); }
+}
 ```
 
 ### Prophecy Extension

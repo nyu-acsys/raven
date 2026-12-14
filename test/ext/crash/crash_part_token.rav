@@ -1,0 +1,14 @@
+// A token is a ghost field location.
+include "disk.rav"
+
+module Token {
+  import Disk._
+
+  field tok: Bool
+
+  inv log_inv(c: Ref)
+    crashes own(loc(0).blk, 0) with c.tok
+  {
+    own(loc(0).blk, 0)
+  }
+}

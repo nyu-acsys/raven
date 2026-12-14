@@ -1,0 +1,53 @@
+// Crash invariants: the crash part of an invariant is available at a crash to the holder
+// of its token.
+include "disk.rav"
+
+module Log {
+  import Disk._
+
+  ghost field tok: Bool
+
+  inline pred block() {
+    exists v: Int :: own(loc(0).blk, v)
+  }
+
+  inv log_inv(c: Ref)
+    crashes block() with c.tok
+  {
+    block()
+  }
+
+  // Recovery allocates the invariant and its token.
+  recovery proc recover() returns (c: Ref)
+    requires block()
+    ensures log_inv(c) && own(c.tok, true)
+    crashes block()
+  {
+    c := new(tok: true);
+    fold log_inv(c);
+    crash with { crash from log_inv(c); }
+  }
+
+  // The block changes in an atomic step inside the invariant.
+  proc write(c: Ref, x: Int)
+    requires log_inv(c) && own(c.tok, true)
+    ensures own(c.tok, true)
+    crashes block()
+  {
+    crash with { crash from log_inv(c); }
+    unfold log_inv(c);
+    Disk.write(0, x);
+    fold log_inv(c);
+    crash with { crash from log_inv(c); }
+  }
+
+  // A caller holding the token passes the crash part on.
+  proc write_twice(c: Ref)
+    requires log_inv(c) && own(c.tok, true)
+    ensures own(c.tok, true)
+    crashes block()
+  {
+    write(c, 1);
+    write(c, 2);
+  }
+}

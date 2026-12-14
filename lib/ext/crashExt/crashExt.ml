@@ -10,7 +10,10 @@ open ExtApi
 module CrashExt (Cont : Ext) = struct
   include Cont
 
-  type Stmt.contract_ext += Crashes = CrashPoints.Crashes
+  type Stmt.contract_ext +=
+    | Crashes = CrashPoints.Crashes
+    | CrashPart = CrashPoints.CrashPart
+
   type Callable.call_modifier += Recovery = CrashPoints.Recovery
 
   let call_modifier_to_string = function
@@ -41,37 +44,43 @@ module CrashExt (Cont : Ext) = struct
     | _ -> Cont.type_check_call_modifier call_decl modifier
 
   type Module.field_ext += Durable = CrashPoints.Durable
-  type Stmt.stmt_ext += CrashWith = CrashPoints.CrashWith
+
+  type Stmt.stmt_ext +=
+    | CrashWith = CrashPoints.CrashWith
+    | CrashFrom = CrashPoints.CrashFrom
 
   let pr_stmt_ext (printers : Stmt.ext_printers) ppf stmt_ext =
     match stmt_ext with
     | CrashWith proof ->
         Stdlib.Format.fprintf ppf "@[<2>crash with %a@]" printers.pr_stmt proof
+    | CrashFrom e -> Stdlib.Format.fprintf ppf "@[<2>crash from %a;@]" printers.pr_expr e
     | _ -> Cont.pr_stmt_ext printers ppf stmt_ext
 
   (* The proof runs in a discarded branch: it changes nothing. *)
   let stmt_ext_symbols = function
     | CrashWith _ -> Set.empty (module QualIdent)
+    | CrashFrom e -> Expr.symbols e
     | stmt_ext -> Cont.stmt_ext_symbols stmt_ext
 
   let stmt_ext_local_vars_modified = function
-    | CrashWith _ -> []
+    | CrashWith _ | CrashFrom _ -> []
     | stmt_ext -> Cont.stmt_ext_local_vars_modified stmt_ext
 
   let stmt_ext_fields_accessed = function
-    | CrashWith _ -> []
+    | CrashWith _ | CrashFrom _ -> []
     | stmt_ext -> Cont.stmt_ext_fields_accessed stmt_ext
 
   let stmt_ext_is_recognized = function
-    | CrashWith _ -> true
+    | CrashWith _ | CrashFrom _ -> true
     | stmt_ext -> Cont.stmt_ext_is_recognized stmt_ext
 
   let stmt_ext_contents = function
     | CrashWith proof -> ([], [ proof ])
+    | CrashFrom _ -> ([], [])
     | stmt_ext -> Cont.stmt_ext_contents stmt_ext
 
   let stmt_ext_atomicity = function
-    | CrashWith _ -> Stmt.NoStep
+    | CrashWith _ | CrashFrom _ -> Stmt.NoStep
     | stmt_ext -> Cont.stmt_ext_atomicity stmt_ext
 
   let stmt_ext_rewrite ~(f : expr -> expr Rewriter.t) ~(c : Stmt.t -> Stmt.t Rewriter.t)
@@ -81,6 +90,9 @@ module CrashExt (Cont : Ext) = struct
     | CrashWith proof ->
         let+ proof = c proof in
         CrashWith proof
+    | CrashFrom e ->
+        let+ e = f e in
+        CrashFrom e
     | _ -> Cont.stmt_ext_rewrite ~f ~c stmt_ext
 
   let type_check_stmt_ext (call_decl : Callable.call_decl) (stmt_ext : Stmt.stmt_ext)
@@ -95,6 +107,24 @@ module CrashExt (Cont : Ext) = struct
           type_check_stmt_functs.check_stmt call_decl proof disam_tbl
         in
         (Stmt.StmtExt (CrashWith proof), disam_tbl)
+    | CrashFrom e ->
+        let* e =
+          type_check_stmt_functs.disambiguate_and_check_expr e
+            (Type.set_ghost true Type.perm)
+            disam_tbl
+        in
+        let* callee =
+          match e with
+          | App (Var qi, _, _) -> CrashPoints.find_callable qi
+          | _ -> Rewriter.return None
+        in
+        begin match callee with
+        | Some { call_decl = { call_decl_kind = Invariant; _ } as decl; _ }
+          when Option.is_some (CrashPoints.crash_part decl) ->
+            ()
+        | _ -> Error.type_error loc "crash from needs an invariant with a crash part"
+        end;
+        Rewriter.return (Stmt.StmtExt (CrashFrom e), disam_tbl)
     | _ ->
         Cont.type_check_stmt_ext call_decl stmt_ext loc disam_tbl type_check_stmt_functs
 
@@ -103,6 +133,7 @@ module CrashExt (Cont : Ext) = struct
     match stmt_ext with
     | CrashWith _ ->
         Error.internal_error loc "crash with reached the rewrite phase unconsumed"
+    | CrashFrom _ -> Error.type_error loc CrashPoints.crash_from_msg
     | _ -> Cont.rewrite_stmt_ext stmt_ext loc
 
   let field_ext_to_string = function
@@ -121,10 +152,12 @@ module CrashExt (Cont : Ext) = struct
   let contract_ext_to_string (contract_ext : Stmt.contract_ext) : string =
     match contract_ext with
     | Crashes spec -> "crashes " ^ Expr.to_string spec.Stmt.spec_form
+    | CrashPart { part; token } ->
+        "crashes " ^ Expr.to_string part.Stmt.spec_form ^ " with " ^ Expr.to_string token
     | _ -> Cont.contract_ext_to_string contract_ext
 
   let contract_ext_is_recognized = function
-    | Crashes _ -> true
+    | Crashes _ | CrashPart _ -> true
     | contract_ext -> Cont.contract_ext_is_recognized contract_ext
 
   let contract_ext_rewrite_exprs ~(f : expr -> expr Rewriter.t)
@@ -134,7 +167,50 @@ module CrashExt (Cont : Ext) = struct
     | Crashes spec ->
         let+ spec_form = f spec.Stmt.spec_form in
         Crashes { spec with spec_form }
+    | CrashPart { part; token } ->
+        let+ spec_form = f part.Stmt.spec_form and+ token = f token in
+        CrashPart { part = { part with spec_form }; token }
     | _ -> Cont.contract_ext_rewrite_exprs ~f contract_ext
+
+  (* A token is a ghost field location whose full ownership is exclusive. Type-checked by
+     hand: a contract cannot read a field. *)
+  let check_token (token : expr) (disam_tbl : ProgUtils.DisambiguationTbl.t)
+      (type_check_stmt_functs : type_check_stmt_functs) : expr Rewriter.t =
+    let open Rewriter.Syntax in
+    let loc = Expr.to_loc token in
+    let error () =
+      Error.type_error loc
+        "A crash part's token must be a location of a ghost field that is not a resource \
+         algebra"
+    in
+    match token with
+    | App (Read, [ target; App (Var field, [], field_attr) ], attr) -> (
+        let* target =
+          type_check_stmt_functs.disambiguate_and_check_expr target
+            (Type.set_ghost true Type.ref)
+            disam_tbl
+        in
+        let* resolved = Rewriter.resolve_and_find_opt ~read_only:true field in
+        match resolved with
+        | None -> error ()
+        | Some (field, symbol) -> (
+            let* symbol = Rewriter.Symbol.reify symbol in
+            match symbol with
+            | Module.FieldDef field_def when field_def.field_is_ghost ->
+                let* field_type =
+                  Rewriter.in_scope_of field
+                    (type_check_stmt_functs.expand_type_expr field_def.field_type)
+                in
+                let* is_ra = ProgUtils.is_ra_type field_type in
+                if is_ra then error ()
+                else
+                  let field_expr = Expr.App (Var field, [], field_attr) in
+                  Rewriter.return
+                    (Expr.set_type
+                       (Expr.App (Read, [ target; field_expr ], attr))
+                       (Type.field_val field_type |> Type.set_ghost true))
+            | _ -> error ()))
+    | _ -> error ()
 
   let type_check_contract_ext (call_decl : Callable.call_decl)
       (contract_ext : Stmt.contract_ext) (loc : location)
@@ -154,6 +230,16 @@ module CrashExt (Cont : Ext) = struct
             disam_tbl
         in
         Crashes { spec with spec_form }
+    | CrashPart { part; token } ->
+        if not (Poly.equal call_decl.call_decl_kind Invariant) then
+          Error.type_error loc "Only an invariant can have a crash part";
+        let* spec_form =
+          type_check_stmt_functs.disambiguate_and_check_expr part.spec_form
+            (Type.set_ghost true Type.perm)
+            disam_tbl
+        in
+        let+ token = check_token token disam_tbl type_check_stmt_functs in
+        CrashPart { part = { part with spec_form }; token }
     | _ ->
         Cont.type_check_contract_ext call_decl contract_ext loc disam_tbl
           type_check_stmt_functs
@@ -175,5 +261,6 @@ module CrashExt (Cont : Ext) = struct
     let open Rewriter.Syntax in
     let* m = Cont.rewrite_module ~same_scc m in
     let* m = Rewriter.Module.rewrite_callables m ~f:Durability.check_callable in
+    let* m = Rewriter.Module.rewrite_callables m ~f:CrashInvariants.check_callable in
     Rewriter.Module.rewrite_callables m ~f:Recovery.check_callable
 end

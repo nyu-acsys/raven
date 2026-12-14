@@ -6,9 +6,10 @@
 //
 // The disk and its ghost state live in the invariant `circ_inv`. Its durable part,
 // `circ_crash()`, is the crash invariant: every atomic step restores the invariant, so
-// the crash points need no checks of their own. The rest is volatile ghost state on the
-// in-memory handle: the logger's and installer's tokens and their monotone counters,
-// which recovery allocates afresh.
+// the crash points need no checks of their own, and at a crash the holder of the handle's
+// crash token has `circ_crash()`. The rest is volatile ghost state on the in-memory
+// handle: the logger's and installer's tokens and their monotone counters, which recovery
+// allocates afresh.
 
 include "disk.rav"
 
@@ -87,8 +88,12 @@ module Circ {
   ghost field stok: Int
   ghost field emon: AM
   ghost field smon: AM
+  // The crash token.
+  ghost field ctok: Bool
 
-  inv circ_inv(c: Ref) {
+  inv circ_inv(c: Ref)
+    crashes circ_crash() with c.ctok
+  {
     exists s: Int, e: Int, as: Map[Int, Int], vs: Map[Int, Int],
            ra: Map[Int, Int], rv: Map[Int, Int],
            pae: Int, pve: Int, xa: Map[Int, Int], xv: Map[Int, Int] ::
@@ -100,15 +105,6 @@ module Circ {
       own(c.etok, e, 0.5) && own(c.patok, pae, 0.5) && own(c.pvtok, pve, 0.5) &&
       own(c.pa, xa, 0.5) && own(c.pv, xv, 0.5) && own(c.stok, s, 0.5) &&
       own(c.emon, auth_frag(e, e)) && own(c.smon, auth_frag(s, s))
-  }
-
-  // The invariant's durable part is the crash invariant.
-  lemma rep_crash(c: Ref)
-    requires circ_inv(c)
-  {
-    unfold circ_inv(c);
-    assert circ_crash();
-    fold circ_inv(c);
   }
 
   inline pred end_is(c: Ref, e: Int) {
@@ -243,16 +239,18 @@ module Circ {
   }
 
   // Reads the log back after a crash and allocates a fresh handle. It only reads, so
-  // its crash condition, the crash invariant, is its precondition.
-  // crashes circ_crash()
-  proc recover(implicit ghost s: Int, implicit ghost e: Int,
+  // its crash condition is its precondition; after the handle's invariant is allocated,
+  // the crash invariant is the invariant's crash part.
+  recovery proc recover(implicit ghost s: Int, implicit ghost e: Int,
                implicit ghost as: Map[Int, Int], implicit ghost vs: Map[Int, Int])
     returns (c: Ref, s1: Int, e1: Int, xa: Map[Int, Int], xv: Map[Int, Int])
     requires circ_crash() && circ_state(s, e, as, vs)
-    ensures circ_inv(c) && start_is(c, s) && end_is(c, e) && start_lb(c, s)
+    ensures circ_inv(c) && own(c.ctok, true) && start_is(c, s) && end_is(c, e) &&
+      start_lb(c, s)
     ensures circ_state(s, e, as, vs)
     ensures s1 == s && e1 == e && s <= e && e <= s + logsz
     ensures forall p: Int :: s <= p && p < e ==> xa[p] == as[p] && xv[p] == vs[p]
+    crashes circ_crash() && circ_state(s, e, as, vs)
   {
     s1 := Disk.read(hdr2);
     e1 := Disk.read(hdr1);
@@ -270,8 +268,11 @@ module Circ {
       invariant forall i: Int :: 0 <= i && i < logsz ==> own(loc(la + i).blk, r0[i])
       invariant forall i: Int :: 0 <= i && i < logsz ==> own(loc(lv + i).blk, r1[i])
       invariant forall q: Int :: s1 <= q && q < p ==> xa[q] == r0[slot(q)] && xv[q] == r1[slot(q)]
+      crashes addr_slots(r0) && val_slots(r1)
     {
+      crash with { fold addr_slots(r0); fold val_slots(r1); }
       val ya: Int := Disk.read(la + slot(p));
+      crash with { fold addr_slots(r0); fold val_slots(r1); }
       val yv: Int := Disk.read(lv + slot(p));
       xa := xa[p := ya];
       xv := xv[p := yv];
@@ -280,7 +281,8 @@ module Circ {
     fold addr_slots(r0);
     fold val_slots(r1);
     c := new(etok: e1, patok: e1, pvtok: e1, pa: { q: Int :: 0 }, pv: { q: Int :: 0 }, stok: s1,
-             emon: auth_frag(e1, e1), smon: auth_frag(s1, s1));
+             emon: auth_frag(e1, e1), smon: auth_frag(s1, s1), ctok: true);
     fold circ_inv(c)[ra := r0, rv := r1];
+    crash with { crash from circ_inv(c); }
   }
 }

@@ -17,6 +17,21 @@ type Callable.call_modifier += Recovery
     check. *)
 type Stmt.stmt_ext += CrashWith of Stmt.t
 
+(** An invariant's crash part, [crashes part with token]: the durable part of its body,
+    which the holder of the exclusive [token], a ghost field location, has at a crash. *)
+type Stmt.contract_ext += CrashPart of { part : Stmt.spec; token : expr }
+
+(** [crash from inv(args)]: in a crash proof, trades the token of the invariant's crash
+    part for the part. *)
+type Stmt.stmt_ext += CrashFrom of expr
+
+let crash_part (decl : Callable.call_decl) : (Stmt.spec * expr) option =
+  List.find_map decl.call_decl_contract_ext ~f:(function
+    | CrashPart { part; token } -> Some (part, token)
+    | _ -> None)
+
+let crash_from_msg = "crash from is allowed only in a crash proof"
+
 (** A field whose state survives a crash. *)
 type Module.field_ext += Durable
 
@@ -138,7 +153,7 @@ let exit_msg = "A crash on return may violate the crash condition"
     [formals], for a check that runs it in a discarded branch. *)
 let check_lemma ~loc ~(callee : Callable.call_decl) ~formals ~requires ~ensures :
     qual_ident Rewriter.t =
-  let name = Ident.fresh loc (callee.call_decl_name.ident_name ^ "$crash") in
+  let name = Ident.fresh_member loc (callee.call_decl_name.ident_name ^ "$crash") in
   let decl =
     Callable.mk_call_decl ~kind:Lemma ~name ~loc ~formals
       ~precond:(List.map requires ~f:(fun spec -> { spec with Stmt.spec_atomic = false }))
@@ -148,9 +163,80 @@ let check_lemma ~loc ~(callee : Callable.call_decl) ~formals ~requires ~ensures 
   Rewriter.introduce_typecheck_symbol' ~loc
     (Module.CallDef { call_decl = decl; call_def = ProcDef { proc_body = None } })
 
+(** The full ownership of [token], a field location. *)
+let token_assertion ~loc (token : expr) : expr =
+  let value =
+    Type.mk_var_decl ~ghost:true ~loc (Ident.fresh loc "$token") (Expr.to_type token)
+  in
+  Expr.mk_binder ~loc ~typ:Type.perm Exists [ value ]
+    (Expr.mk_app ~loc ~typ:Type.perm Own [ token; Expr.from_var_decl value ])
+
+(** A lemma that opens the invariant [inv], gives up the token of its crash part and
+    grants the part. As an opening, its calls are checked against the mask: the code, or a
+    caller, cannot have the invariant open. *)
+let crash_from_lemma ~loc (inv : qual_ident) (decl : Callable.call_decl) :
+    qual_ident Rewriter.t =
+  let part, token = Option.value_exn (crash_part decl) in
+  let formals =
+    List.map decl.call_decl_formals ~f:(fun formal ->
+        { formal with Type.var_implicit = false })
+  in
+  let args = List.map formals ~f:Expr.from_var_decl in
+  let error msg = [ Stmt.mk_const_spec_error (error_kind, loc, msg) ] in
+  let requires =
+    [
+      Stmt.mk_spec
+        ~spec_error:(error "The token of this invariant's crash part may not be held")
+        (token_assertion ~loc token);
+      Stmt.mk_spec
+        ~spec_error:(error "This invariant may not hold")
+        (Expr.mk_app ~loc ~typ:Type.perm (Var inv) args);
+    ]
+  in
+  let bound =
+    Callable.
+      {
+        bound_kind = Opens;
+        bound_entries = [ (MaskHead.Invariant inv, args) ];
+        bound_loc = loc;
+      }
+  in
+  let name = Ident.fresh_member loc (decl.call_decl_name.ident_name ^ "$crash_from") in
+  let lemma =
+    Callable.mk_call_decl ~kind:Lemma ~name ~loc ~formals ~precond:requires
+      ~postcond:[ { part with spec_atomic = false } ]
+      ~status:UserFree ~bound ()
+  in
+  Rewriter.introduce_typecheck_symbol' ~loc
+    (Module.CallDef { call_decl = lemma; call_def = ProcDef { proc_body = None } })
+
+(** Replaces each [crash from] in a crash proof by a call of its lemma. *)
+let rec lower_crash_from (stmt : Stmt.t) : Stmt.t Rewriter.t =
+  let open Rewriter.Syntax in
+  let loc = stmt.stmt_loc in
+  match stmt.stmt_desc with
+  | StmtExt (CrashFrom (App (Var qi, args, _))) -> (
+      let* callee = find_callable qi in
+      match callee with
+      | Some { call_decl = decl; _ } when Option.is_some (crash_part decl) ->
+          let+ lemma = crash_from_lemma ~loc qi decl in
+          Stmt.mk_call ~loc lemma args ~is_spawn:false
+      | _ -> Error.internal_error loc "crash from names no invariant with a crash part")
+  | StmtExt (CrashFrom _) ->
+      Error.internal_error loc "crash from names no invariant with a crash part"
+  | Block block ->
+      let+ block_body = Rewriter.List.map block.block_body ~f:lower_crash_from in
+      { stmt with stmt_desc = Block { block with block_body } }
+  | Cond cond ->
+      let+ cond_then = lower_crash_from cond.cond_then
+      and+ cond_else = lower_crash_from cond.cond_else in
+      { stmt with stmt_desc = Cond { cond with cond_then; cond_else } }
+  | _ -> Rewriter.return stmt
+
 (** Checks the caller's crash condition in a branch that runs [stmts] and then ends. *)
 let discarded ctx ~loc (stmts : Stmt.t list) msg : Stmt.t Rewriter.t =
   let open Rewriter.Syntax in
+  let* stmts = Rewriter.List.map stmts ~f:lower_crash_from in
   let nondet = Type.mk_var_decl ~ghost:true ~loc (Ident.fresh loc "$crash") Type.bool in
   let+ () =
     Rewriter.introduce_symbol
@@ -250,11 +336,13 @@ let step ctx state ~loc ~touched : (Stmt.t list * state) Rewriter.t =
 let rewrite_call ctx state ~loc (call : Stmt.call_desc) (callee : Callable.call_decl) :
     (Stmt.t list * Stmt.t list * state) Rewriter.t =
   let open Rewriter.Syntax in
-  let* callee_condition =
-    if call.call_is_spawn then Rewriter.return []
+  (* As written: its inline predicates are expanded with the lemma it goes into, where its
+     formals are in scope. *)
+  let callee_condition =
+    if call.call_is_spawn then []
     else
-      let+ condition = condition callee in
-      Option.to_list (Option.map condition ~f:Stmt.mk_spec)
+      List.map (crash_specs callee) ~f:(fun spec ->
+          { spec with Stmt.spec_atomic = false; spec_error = [] })
   in
   let* spec_fams =
     specs_families
@@ -418,6 +506,17 @@ let rec find_crash_with (stmt : Stmt.t) : Stmt.t option =
       Option.first_some (find_crash_with loop_prebody) (find_crash_with loop_postbody)
   | _ -> None
 
+(** The first [crash from] in [stmt] outside crash proofs. *)
+let rec find_crash_from (stmt : Stmt.t) : location option =
+  match stmt.stmt_desc with
+  | StmtExt (CrashFrom _) -> Some stmt.stmt_loc
+  | Block { block_body; _ } -> List.find_map block_body ~f:find_crash_from
+  | Cond { cond_then; cond_else; _ } ->
+      Option.first_some (find_crash_from cond_then) (find_crash_from cond_else)
+  | Loop { loop_prebody; loop_postbody; _ } ->
+      Option.first_some (find_crash_from loop_prebody) (find_crash_from loop_postbody)
+  | _ -> None
+
 let modified_vars (stmt : Stmt.t) : IdentSet.t Rewriter.t =
   let open Rewriter.Syntax in
   let+ ext_hooks = Rewriter.current_ext_hooks in
@@ -539,6 +638,7 @@ let rec rewrite_stmt ctx state (stmt : Stmt.t) : (Stmt.t * state) Rewriter.t =
       | None ->
           Rewriter.return
             (Stmt.mk_block_stmt ~loc [], { state with dirty = true; proof = Some proof }))
+  | StmtExt (CrashFrom _) -> Error.type_error loc crash_from_msg
   | StmtExt _ ->
       Error.unsupported_error loc
         "This statement is not supported yet in a procedure with a crash condition"
@@ -615,9 +715,10 @@ let rewrite_callable (callable : Callable.t) : Callable.t Rewriter.t =
   let open Rewriter.Syntax in
   let decl = callable.call_decl in
   let no_crash_with body msg =
-    match find_crash_with body with
-    | Some proof -> Error.type_error proof.stmt_loc msg
-    | None -> Rewriter.return callable
+    match (find_crash_with body, find_crash_from body) with
+    | Some proof, _ -> Error.type_error proof.stmt_loc msg
+    | None, Some loc -> Error.type_error loc crash_from_msg
+    | None, None -> Rewriter.return callable
   in
   match (decl.call_decl_kind, crash_specs decl, callable.call_def) with
   | Proc, _ :: _, ProcDef { proc_body = Some body } when Callable.is_physical_atomic decl

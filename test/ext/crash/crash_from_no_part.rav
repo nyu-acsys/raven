@@ -1,0 +1,17 @@
+// crash from needs an invariant with a crash part.
+include "disk.rav"
+
+module NoPart {
+  import Disk._
+
+  inv log_inv(c: Ref) {
+    exists v: Int :: own(loc(0).blk, v)
+  }
+
+  proc p(c: Ref)
+    requires log_inv(c)
+    crashes exists v: Int :: own(loc(0).blk, v)
+  {
+    crash with { crash from log_inv(c); }
+  }
+}
