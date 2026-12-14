@@ -326,7 +326,8 @@ an error.
 For a universally quantified *pure* assertion `a`, the statement `assert a with { s }` lets you
 pick an arbitrary value of the bound variable, run `s` on it, and construct a specific proof,
 rather than leaving the whole `forall` to the solver's automation. Inside the `with` block, Raven
-havocs the bound variable, runs `s`, and checks that the body holds. The `forall` itself is then
+havocs the bound variable, runs `s`, and checks that the body holds. For a body `g ==> P(x)`, the
+block may assume the guard `g`, and only `P(x)` is checked. The `forall` itself is then
 assumed for everything that follows, as with any ordinary `assert`. This construct is useful
 specifically when proving the body `P(x)` of `forall x: T :: P(x)` requires an explicit lemma
 call for each individual `x`, which Z3 can't do unaided:

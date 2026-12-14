@@ -1,0 +1,26 @@
+// The guards of a quantified goal proved with `assert ... with` are assumed in the proof.
+func f(x: Int) returns (r: Int) { x + 1 }
+
+lemma f_pos(x: Int)
+  requires x >= 0
+  ensures f(x) > 0
+{}
+
+proc guarded() {
+  assert forall x: Int :: {f(x)} x >= 0 ==> f(x) > 0 with {
+    f_pos(x);
+  }
+}
+
+proc chained() {
+  assert forall x: Int, y: Int :: {f(x), f(y)} x >= 0 ==> y >= 0 ==> f(x) + f(y) > 1 with {
+    f_pos(x);
+    f_pos(y);
+  }
+}
+
+proc still_checked() {
+  assert forall x: Int :: {f(x)} x >= 0 ==> f(x) > 1 with {
+    f_pos(x);
+  }
+}

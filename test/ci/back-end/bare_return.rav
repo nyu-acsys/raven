@@ -1,0 +1,32 @@
+// A bare return in a procedure or lemma with results returns their current values.
+proc early(x: Int) returns (r: Int, s: Int)
+  ensures r == x && s == 0
+{
+  r := x;
+  s := 0;
+  if (x > 0) {
+    return;
+  }
+  r := x;
+}
+
+proc implicit_result(x: Int) returns (r: Int, implicit ghost g: Int)
+  ensures r == x && g == x
+{
+  r := x;
+  g := x;
+  return;
+}
+
+lemma successor(x: Int) returns (r: Int)
+  ensures r == x + 1
+{
+  r := x + 1;
+  return;
+}
+
+proc caller() {
+  var a: Int;
+  a := implicit_result(3);
+  assert a == 3;
+}

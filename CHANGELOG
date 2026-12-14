@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- A bare `return` in a procedure or lemma with results returns their current values.
+- The proof of `assert forall x :: g ==> e with { ... }` may assume the guard `g`.
+
 ### Changed
 
 - Injectivity proofs of iterated separating conjunctions use pure facts established before them, like separate preconditions.

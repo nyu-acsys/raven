@@ -9,12 +9,13 @@ open ExtApi
     A pure [e] is proved on a branch that is then discarded, and assumed on the other, so
     the proof's scratch work never reaches the surrounding state. When [e] is headed by
     [forall], the bound variables are forced [const] in the proof's scope, so the proof
-    can't pin them to a specific witness and then illegitimately generalize; for an
-    [exists], the proof assigns the witnesses. Assuming a resource assertion would create
-    its resources, so a resource [e] is proved in place instead: the proof runs as ghost
-    code whose effects stay, and [e] is asserted with the witnesses it assigned. A
-    universally quantified resource assertion would need the proof's effects for every
-    instance at once, and is not supported. *)
+    can't pin them to a specific witness and then illegitimately generalize, and the
+    guards of a pure body [g ==> e] are assumed in the proof; for an [exists], the proof
+    assigns the witnesses. Assuming a resource assertion would create its resources, so a
+    resource [e] is proved in place instead: the proof runs as ghost code whose effects
+    stay, and [e] is asserted with the witnesses it assigned. A universally quantified
+    resource assertion would need the proof's effects for every instance at once, and is
+    not supported. *)
 module AssertWithExt (Cont : Ext) = struct
   (* Every hook defaults to Cont's; only the ones actually overridden below need a
      definition. *)
@@ -98,11 +99,11 @@ module AssertWithExt (Cont : Ext) = struct
 
   (** [assert e with { proof }] for a pure [e]: the proof, run with the bound variables
       [vardefs] on a branch that ends in [assume false], and [e] assumed on the other. *)
-  let discarded_proof ~loc (spec : Stmt.spec) ~vardefs ~proof ~assert_stmt =
+  let discarded_proof ~loc (spec : Stmt.spec) ~vardefs ~guards ~proof ~assert_stmt =
     let assume_false = Stmt.mk_assume_expr ~loc (Expr.mk_bool ~loc false) in
     let checks_block =
       Stmt.mk_block_stmt ~loc ~kind:Stmt.Ghost
-        (vardefs @ [ proof; assert_stmt; assume_false ])
+        (vardefs @ guards @ [ proof; assert_stmt; assume_false ])
     in
     let nondet_var =
       Type.
@@ -176,9 +177,14 @@ module AssertWithExt (Cont : Ext) = struct
                   stmt_loc = decl.var_loc;
                 })
         in
-        let assert_stmt =
-          Stmt.mk_assert_expr ~loc:(Expr.to_loc e1) ?name:spec.spec_name
-            ~spec_error:spec.spec_error e1
+        let assert_stmt e =
+          Stmt.mk_assert_expr ~loc:(Expr.to_loc e) ?name:spec.spec_name
+            ~spec_error:spec.spec_error e
+        in
+        (* The guards of a pure goal `g1 ==> ... ==> e` are assumed in its proof. *)
+        let rec split_guards guards = function
+          | Expr.App (Impl, [ guard; e ], _) -> split_guards (guard :: guards) e
+          | e -> (List.rev guards, e)
         in
         (* A pure goal is proved on a discarded branch and then assumed; a resource goal
            is proved in place, since assuming it would create the resource. *)
@@ -189,7 +195,14 @@ module AssertWithExt (Cont : Ext) = struct
         let pure = Type.equal (Expr.to_type typed |> Type.set_ghost false) Type.bool in
         let* whole_block =
           if pure then
-            Rewriter.return (discarded_proof ~loc spec ~vardefs ~proof ~assert_stmt)
+            let guards, goal = split_guards [] e1 in
+            let guards =
+              List.map guards ~f:(fun guard ->
+                  Stmt.mk_assume_expr ~loc:(Expr.to_loc guard) guard)
+            in
+            Rewriter.return
+              (discarded_proof ~loc spec ~vardefs ~guards ~proof
+                 ~assert_stmt:(assert_stmt goal))
           else
             match spec.spec_form with
             | Expr.Binder (Expr.Forall, _, _, _, _) ->
@@ -199,7 +212,7 @@ module AssertWithExt (Cont : Ext) = struct
             | _ ->
                 Rewriter.return
                   (Stmt.mk_block_stmt ~loc ~kind:Stmt.Ghost
-                     (vardefs @ [ proof; assert_stmt ]))
+                     (vardefs @ [ proof; assert_stmt e1 ]))
         in
         let+ whole_block, disam_tbl =
           type_check_stmt_functs.check_stmt call_decl whole_block disam_tbl

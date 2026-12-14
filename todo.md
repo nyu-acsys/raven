@@ -41,12 +41,12 @@
     (1 candidates)".
 - [x] Unfolding an inline predicate gives a diagnostic labeled `[Warning]` whose text
     starts with "Error:"; make the two agree.
-- [ ] Consider allowing a bare `return` in a procedure with results, returning their
+- [x] Consider allowing a bare `return` in a procedure with results, returning their
     current values; it is rejected ("found 0 return variable(s)").
 - [ ] Consider carrying a procedure's pure preconditions on parameters into loop
     invariants, or hinting at them when a loop invariant fails: loops become
     procedures, so such facts are lost unless restated.
-- [ ] Decide whether `assert forall ... with { ... }` should assume the quantifier's
+- [x] Decide whether `assert forall ... with { ... }` should assume the quantifier's
     guard inside the `with` block; hints currently need an explicit `if`.
 
 3 dec, 2026:

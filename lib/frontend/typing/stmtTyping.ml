@@ -513,7 +513,14 @@ let rec check_basic call_decl (basic_stmt : Stmt.basic_stmt_desc) (stmt_loc : Lo
         ghost_return_error stmt_loc;
 
       let* expr = disambiguate_expr expr disam_tbl in
-      let return_list = Expr.unfold_tuple expr in
+      (* A bare return returns the results' current values. *)
+      let return_list =
+        match Expr.unfold_tuple expr with
+        | [] ->
+            List.map call_decl.call_decl_returns ~f:(fun result ->
+                Expr.set_loc (Expr.from_var_decl result) stmt_loc)
+        | return_list -> return_list
+      in
 
       let+ return_list =
         ExprTyping.check_returns stmt_loc ~is_ghost_scope ~is_call:false call_decl
