@@ -429,6 +429,38 @@ let rec conjuncts acc = function
   | Expr.App (And, args, _) -> List.fold args ~init:acc ~f:conjuncts
   | e -> e :: acc
 
+(* A pure assertion with several conjuncts as one assertion of each, with its location as
+   a related one, so a failure points at the failing conjunct. *)
+let rec split_assert_conjuncts (stmt : Stmt.t) : Stmt.t Rewriter.t =
+  match stmt.stmt_desc with
+  | Basic (Spec (Assert, spec))
+    when Type.equal (Expr.to_type spec.spec_form |> Type.set_ghost false) Type.bool ->
+      begin match List.rev (conjuncts [] spec.spec_form) with
+      | [] | [ _ ] -> Rewriter.return stmt
+      | parts ->
+          let assert_part part =
+            let related =
+              Stmt.mk_const_spec_error
+                (Error.RelatedLoc, Expr.to_loc part, "This assertion may not hold")
+            in
+            {
+              stmt with
+              stmt_desc =
+                Basic
+                  (Spec
+                     ( Assert,
+                       {
+                         spec with
+                         spec_form = part;
+                         spec_error = spec.spec_error @ [ related ];
+                       } ));
+            }
+          in
+          Rewriter.return
+            (Stmt.mk_block_stmt ~loc:stmt.stmt_loc (List.map parts ~f:assert_part))
+      end
+  | _ -> Rewriter.Stmt.descend stmt ~f:split_assert_conjuncts
+
 (* The pure conjuncts of [callable]'s preconditions on parameters its body never assigns:
    they hold throughout the body, so its loops keep them. *)
 let stable_preconditions (callable : Callable.t) : Stmt.spec list Rewriter.t =
@@ -1360,6 +1392,7 @@ let rec elaborate_phase_1 (m : Module.t) : (Module.t * scc_map) Rewriter.t =
       ~f:(rewrite_inline_preds_expr (Set.empty (module QualIdent)))
       m
   in
+  let* m = Rewriter.Module.rewrite_stmts ~f:split_assert_conjuncts m in
 
   Logs.debug (fun m1 ->
       m1 "Elaboration.elaborate_phase_1: Computing call-graph SCCs on module %a" Ident.pr

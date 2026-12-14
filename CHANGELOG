@@ -25,6 +25,7 @@ All notable changes to this project will be documented in this file.
 - Several results passed to `commitAU` without a tuple are reported with a hint to use one.
 - An unknown operator is reported as such, also as the argument of an overloaded operator.
 - Triggers the solver cannot use, also once inline functions are expanded, are rejected instead of silently dropped.
+- A failed pure `assert` points at the conjunct that may not hold, as other checks do.
 - The warning for folding or unfolding an inline predicate no longer reads as an error, and editors receive it.
 
 ## [1.8.0] - 2026-12-12

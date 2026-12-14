@@ -1,0 +1,17 @@
+// A failed assertion points at the conjunct that may not hold, also inside an inline
+// predicate it applies.
+inline pred bounded(x: Int) {
+  x > 0 && x < 5
+}
+
+proc conjunction(x: Int)
+  requires x > 0
+{
+  assert x > 0 && x < 5;
+}
+
+proc inlinePredicate(x: Int)
+  requires x > 0
+{
+  assert bounded(x);
+}

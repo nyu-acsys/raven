@@ -51,7 +51,7 @@
     guard inside the `with` block; hints currently need an explicit `if`.
 
 3 dec, 2026:
-- [ ] Show the failing part of a failed `assert`: other checks report the failing conjunct
+- [x] Show the failing part of a failed `assert`: other checks report the failing conjunct
     of the asserted expression, or of an inline predicate it applies, as a related
     location, but `assert` reports only the statement.
 
