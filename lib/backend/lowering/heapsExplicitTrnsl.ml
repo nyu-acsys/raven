@@ -87,8 +87,8 @@ let compute_env_local_var_decls ~loc (expr : expr) (conds : conditions)
    inverse of the key [(true, r, c)]. *)
 let generate_inv_function ~loc (universal_quants : universal_quants) (conds : conditions)
     (inv_expr : expr) ~(arg_expr : expr) : expr Rewriter.t =
-  (* Injectivity may rely on the context, which holds wherever the guard is used. *)
-  let conds = conds @ injectivity_context universal_quants inv_expr in
+  (* Injectivity may rely on facts that hold wherever the guard is used. *)
+  let conds = conds @ injectivity_facts universal_quants ~conditions:conds inv_expr in
   (* Logs.debug (fun m -> m "heapsExplicitTrnsl.generate_inv_function: Generating inv function for %a" Expr.pr inv_expr);
      Logs.debug (fun m -> m "arg_expr: %a" Expr.pr arg_expr);
      Logs.debug (fun m -> m "inv_expr_type: %a; arg_expr_type: %a" Type.pr (Expr.to_type inv_expr) Type.pr (Expr.to_type arg_expr)); *)
@@ -1010,8 +1010,10 @@ let get_or_generate_inv_function ~loc (universal_quants : universal_quants)
   let open Rewriter.Syntax in
   if List.is_empty universal_quants.univ_vars then Rewriter.return (inv_expr, [])
   else
-    (* The template includes the context, as the inverse function's conditions do. *)
-    let template_conds = conds @ injectivity_context universal_quants inv_expr in
+    (* The template includes these facts, as the inverse function's conditions do. *)
+    let template_conds =
+      conds @ injectivity_facts universal_quants ~conditions:conds inv_expr
+    in
     let* printers = Rewriter.current_printers in
     let* isc_cache = Rewriter.current_isc_cache in
     let* isc_shapes = Rewriter.current_isc_shapes in
@@ -1404,11 +1406,12 @@ module TrnslInhale = struct
     conjunct_counter := idx + 1;
     idx
 
-  let rec trnsl_inhale_expr ?cmnt ?spec_error ?spec_source ~loc (expr : expr) :
-      Stmt.t Rewriter.t =
+  let rec trnsl_inhale_expr ?cmnt ?spec_error ?spec_source ?(ambient = []) ~loc
+      (expr : expr) : Stmt.t Rewriter.t =
     conjunct_counter := 0;
-    ParseAssertionLang.parse_a ?cmnt ?spec_error ?spec_source ~loc [] expr
-      ~parse_a0:trnsl_inhale_a0
+    let universal_quants = { univ_vars = []; triggers = []; context = []; ambient } in
+    ParseAssertionLang.parse_a ?cmnt ?spec_error ?spec_source ~loc ~universal_quants []
+      expr ~parse_a0:trnsl_inhale_a0
 
   and trnsl_inhale_a0 ?cmnt ?spec_error ?spec_source ~loc
       (universal_quants : universal_quants) (conds : conditions) (expr : expr) :
@@ -2417,11 +2420,12 @@ module TrnslExhale = struct
     conjunct_counter := idx + 1;
     idx
 
-  let rec trnsl_exhale_expr ?cmnt ?spec_error ?spec_source ~loc (expr : expr) :
-      Stmt.t Rewriter.t =
+  let rec trnsl_exhale_expr ?cmnt ?spec_error ?spec_source ?(ambient = []) ~loc
+      (expr : expr) : Stmt.t Rewriter.t =
     conjunct_counter := 0;
-    ParseAssertionLang.parse_a ?cmnt ?spec_error ?spec_source ~loc [] expr
-      ~parse_a0:trnsl_exhale_a0
+    let universal_quants = { univ_vars = []; triggers = []; context = []; ambient } in
+    ParseAssertionLang.parse_a ?cmnt ?spec_error ?spec_source ~loc ~universal_quants []
+      expr ~parse_a0:trnsl_exhale_a0
 
   and trnsl_exhale_a0 ?cmnt ?(spec_error = []) ?spec_source ~loc
       (universal_quants : universal_quants) (conds : conditions) (expr : expr) :
@@ -3472,19 +3476,84 @@ let separate_exclusive_keys_in_callable (callable : Callable.t) =
       let+ body, _ = separate_exclusive_keys ExclusiveKeys.empty body in
       { callable with call_def = ProcDef { proc_body = Some body } }
 
-let rec rewrite_make_heaps_explicit (s : Stmt.t) : Stmt.t Rewriter.t =
+(** The pure facts that hold along a sequence of statements before heaps are explicit. *)
+module AmbientFacts = struct
+  (* The variables [stmt] may change, or [None] if unknown. *)
+  let rec modified (stmt : Stmt.t) : qual_ident list option =
+    match stmt.stmt_desc with
+    | Block { block_body; _ } -> modified_all block_body
+    | Cond { cond_then; cond_else; _ } -> modified_all [ cond_then; cond_else ]
+    | Basic (VarDef _ | Spec _ | FieldWrite _ | Return _) -> Some []
+    | Basic (Assign { assign_lhs; _ }) -> Some assign_lhs
+    | Basic (Bind { bind_lhs; _ }) -> Some bind_lhs
+    | Basic (Havoc { havoc_var; _ }) -> Some [ havoc_var ]
+    | Basic (Call { call_lhs; _ }) -> Some call_lhs
+    | Basic (New { new_lhs; _ }) -> Some [ new_lhs ]
+    | Basic (FieldRead { field_read_lhs; _ }) -> Some [ field_read_lhs ]
+    | Basic (Snapshot x) -> Some [ x ]
+    | Basic (Use _ | AUAction _ | Fpu _ | BasicStmtExt _) | Loop _ | StmtExt _ -> None
+
+  and modified_all stmts =
+    List.fold stmts ~init:(Some []) ~f:(fun acc stmt ->
+        Option.both acc (modified stmt) |> Option.map ~f:(fun (a, b) -> b @ a))
+
+  let rec conjuncts = function
+    | Expr.App (And, es, _) -> List.concat_map es ~f:conjuncts
+    | e -> [ e ]
+
+  (* The pure conjuncts that [stmt] establishes. *)
+  let established (stmt : Stmt.t) : expr list Rewriter.t =
+    match stmt.stmt_desc with
+    | Basic (Spec ((Inhale | Exhale | Assume | Assert), spec)) ->
+        let open Rewriter.Syntax in
+        let+ facts =
+          Rewriter.List.map (conjuncts spec.spec_form) ~f:(fun fact ->
+              let+ pure = ProgUtils.is_expr_pure fact in
+              Option.some_if pure fact)
+        in
+        List.filter_opt facts
+    | _ -> Rewriter.return []
+
+  (** The facts of [ambient] that still hold after [stmts], and those they establish. *)
+  let after (ambient : expr list) (stmts : Stmt.t list) : expr list Rewriter.t =
+    let open Rewriter.Syntax in
+    Rewriter.List.fold_left stmts ~init:ambient ~f:(fun ambient stmt ->
+        match modified stmt with
+        | None -> Rewriter.return []
+        | Some vars ->
+            let vars = Set.of_list (module QualIdent) vars in
+            let kept =
+              List.filter ambient ~f:(fun fact ->
+                  Set.is_empty (Set.inter (Expr.symbols fact) vars))
+            in
+            let+ facts = established stmt in
+            facts @ kept)
+end
+
+(* [ambient] holds pure facts established on every path to [s], which the injectivity
+   of the iterated separating conjunctions that [s] inhales or exhales may rely on. *)
+let rec rewrite_heaps_explicit ~(ambient : expr list) (s : Stmt.t) : Stmt.t Rewriter.t =
   let open Rewriter.Syntax in
   match s.stmt_desc with
   | Stmt.Block block ->
       let* _ = Rewriter.enter_block block in
       let* block_body =
-        translate_resource_sequence []
+        translate_resource_sequence ~ambient []
           (List.concat_map
              (flatten_resource_blocks block.block_body)
              ~f:split_conjunctive_spec)
       in
       let+ () = Rewriter.exit_block in
       { s with stmt_desc = Block { block with block_body } }
+  | Cond cond ->
+      let test = Option.to_list cond.cond_test in
+      let* cond_then = rewrite_heaps_explicit ~ambient:(test @ ambient) cond.cond_then in
+      let+ cond_else =
+        rewrite_heaps_explicit
+          ~ambient:(List.map test ~f:(Expr.mk_not ~loc:s.stmt_loc) @ ambient)
+          cond.cond_else
+      in
+      { s with stmt_desc = Cond { cond with cond_then; cond_else } }
   | Stmt.Basic basic_stmt ->
       begin match basic_stmt with
       | VarDef _ | Use _ | New _ | Assign _ | Bind _ | Havoc _ | Return _ | AUAction _
@@ -3501,7 +3570,7 @@ let rec rewrite_make_heaps_explicit (s : Stmt.t) : Stmt.t Rewriter.t =
 
                 let* stmt =
                   TrnslInhale.trnsl_inhale_expr ?cmnt:spec.spec_comment
-                    ~spec_error:spec.spec_error ?spec_source:spec.spec_source
+                    ~spec_error:spec.spec_error ?spec_source:spec.spec_source ~ambient
                     ~loc:s.stmt_loc expr
                 in
                 Rewriter.return stmt
@@ -3510,7 +3579,7 @@ let rec rewrite_make_heaps_explicit (s : Stmt.t) : Stmt.t Rewriter.t =
 
                 let* stmt =
                   TrnslExhale.trnsl_exhale_expr ?cmnt:spec.spec_comment
-                    ~spec_error:spec.spec_error ?spec_source:spec.spec_source
+                    ~spec_error:spec.spec_error ?spec_source:spec.spec_source ~ambient
                     ~loc:s.stmt_loc expr
                 in
                 Rewriter.return stmt
@@ -3554,7 +3623,7 @@ let rec rewrite_make_heaps_explicit (s : Stmt.t) : Stmt.t Rewriter.t =
                     TrnslExhale.trnsl_exhale_expr
                       ?cmnt:
                         (Some (Option.value ~default:(Stmt.to_string s) spec.spec_comment))
-                      ~spec_error:spec.spec_error ~loc spec.spec_form
+                      ~spec_error:spec.spec_error ~ambient ~loc spec.spec_form
                   in
                   let assume_false_stmt = Stmt.mk_assume_expr ~loc (Expr.mk_bool false) in
 
@@ -3614,15 +3683,16 @@ let rec rewrite_make_heaps_explicit (s : Stmt.t) : Stmt.t Rewriter.t =
           Stmt.mk_block_stmt ~loc (checks @ [ assign ])
       end
   | _ ->
-      let* s = Rewriter.Stmt.descend s ~f:rewrite_make_heaps_explicit in
+      let* s = Rewriter.Stmt.descend s ~f:(rewrite_heaps_explicit ~ambient:[]) in
 
       Rewriter.return s
 
-and translate_resource_sequence acc stmts =
+and translate_resource_sequence ~ambient acc stmts =
   let open Rewriter.Syntax in
   let translate_first first rest =
-    let* first = rewrite_make_heaps_explicit first in
-    translate_resource_sequence (first :: acc) rest
+    let* translated = rewrite_heaps_explicit ~ambient first in
+    let* ambient = AmbientFacts.after ambient [ first ] in
+    translate_resource_sequence ~ambient (translated :: acc) rest
   in
   match stmts with
   | ({ stmt_desc = Basic (Spec (((Exhale | Inhale) as kind), pre)); _ } as first) :: rest
@@ -3647,9 +3717,15 @@ and translate_resource_sequence acc stmts =
           in
           match forward with
           | Some (stmt, tail) ->
-              let* first = rewrite_make_heaps_explicit first in
-              let* stmt = rewrite_make_heaps_explicit stmt in
-              translate_resource_sequence (stmt :: first :: acc) tail
+              let* translated_first = rewrite_heaps_explicit ~ambient first in
+              let* ambient_after_first = AmbientFacts.after ambient [ first ] in
+              let* translated =
+                rewrite_heaps_explicit ~ambient:ambient_after_first stmt
+              in
+              let* ambient = AmbientFacts.after ambient_after_first [ stmt ] in
+              translate_resource_sequence ~ambient
+                (translated :: translated_first :: acc)
+                tail
           | None -> (
               let* fused =
                 ScalarResource.fuse
@@ -3658,9 +3734,14 @@ and translate_resource_sequence acc stmts =
               in
               match fused with
               | Some fuse ->
-                  let* stmt = rewrite_make_heaps_explicit (fuse between) in
-                  translate_resource_sequence (stmt :: acc) tail
+                  let stmt = fuse between in
+                  let* translated = rewrite_heaps_explicit ~ambient stmt in
+                  let* ambient = AmbientFacts.after ambient [ stmt ] in
+                  translate_resource_sequence ~ambient (translated :: acc) tail
               | None -> translate_first first rest))
       | _ -> translate_first first rest)
   | stmt :: rest -> translate_first stmt rest
   | [] -> Rewriter.return (List.rev acc)
+
+let rewrite_make_heaps_explicit (s : Stmt.t) : Stmt.t Rewriter.t =
+  rewrite_heaps_explicit ~ambient:[] s

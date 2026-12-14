@@ -1,0 +1,38 @@
+// Iterated separating conjunctions whose index is injective given facts established
+// before them: a separate precondition, a branch condition, an earlier assertion.
+
+field f: Int
+
+func distinct(s: Seq[Ref]) returns (ret: Bool) {
+  forall i: Int, j: Int :: {s[i], s[j]}
+    0 <= i < Seq.length(s) && 0 <= j < Seq.length(s) && s[i] == s[j] ==> i == j
+}
+
+// Distinctness and the bound on the suffix are separate preconditions.
+proc set(s: Seq[Ref], i: Int, v: Int)
+  requires distinct(s)
+  requires 0 <= i <= Seq.length(s)
+  requires forall k: Int :: i <= k < Seq.length(s) ==> own(s[k].f, k)
+  ensures forall k: Int :: i <= k < Seq.length(s) ==> own(s[k].f, v)
+{
+  if (i < Seq.length(s)) {
+    s[i].f := v;
+    set(s, i + 1, v);
+  }
+}
+
+proc branch(s: Seq[Ref])
+{
+  if (distinct(s)) {
+    inhale forall k: Int :: 0 <= k < Seq.length(s) ==> own(s[k].f, k);
+    exhale forall k: Int :: 0 <= k < Seq.length(s) ==> own(s[k].f, k);
+  }
+}
+
+proc asserted(s: Seq[Ref])
+  requires distinct(s)
+{
+  val u: Seq[Ref] := s;
+  assert distinct(u);
+  inhale forall k: Int :: 0 <= k < Seq.length(u) ==> own(u[k].f, k);
+}

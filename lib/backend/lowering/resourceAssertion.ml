@@ -7,8 +7,8 @@ open QuantifiedIndex
 
 let rec fold ?cmnt ?spec_error ?spec_source ~loc ~combine
     ?(universal_quants : universal_quants =
-      { univ_vars = []; triggers = []; context = [] }) (conds : expr list) (expr : expr)
-    ~parse_a0 =
+      { univ_vars = []; triggers = []; context = []; ambient = [] }) (conds : expr list)
+    (expr : expr) ~parse_a0 =
   let open Rewriter.Syntax in
   let parse_a = fold ?cmnt ~loc ?spec_error ?spec_source ~parse_a0 ~combine in
   match expr with

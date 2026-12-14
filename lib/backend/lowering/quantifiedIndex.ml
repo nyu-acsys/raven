@@ -12,6 +12,10 @@ type universal_quants = {
       (** Pure facts conjoined with the quantified formula that do not mention its
           variables, as [distinct(s)] next to [forall i :: ... own(s[i].f, ...)]: they
           hold wherever it does, so the injectivity of its index may rely on them. *)
+  ambient : expr list;
+      (** Pure facts established before the inhale or exhale of the formula, as a separate
+          precondition [0 <= i]: they hold where it is inhaled or exhaled. Only those
+          about the guard's and index's variables join the context. *)
 }
 
 type projection = Key | Component of int
@@ -34,6 +38,29 @@ let trivially_injective (universal_quants : universal_quants) key =
     rely on: none where it is injective regardless. *)
 let injectivity_context (universal_quants : universal_quants) (expr : expr) =
   if trivially_injective universal_quants expr then [] else universal_quants.context
+
+(** The facts that the injectivity of [expr] under [conditions] may rely on: the context,
+    and the ambient facts about the variables of [expr] and [conditions]. *)
+let injectivity_facts (universal_quants : universal_quants) ~conditions (expr : expr) =
+  if trivially_injective universal_quants expr then []
+  else
+    let bound = Set.of_list (module Ident) (List.map universal_quants.univ_vars ~f:fst) in
+    let mentioned =
+      List.fold (expr :: conditions)
+        ~init:(Set.empty (module Ident))
+        ~f:(fun acc e -> Set.union acc (Expr.local_vars e))
+    in
+    let relevant fact =
+      let vars = Expr.local_vars fact in
+      Set.is_empty (Set.inter vars bound) && Set.is_subset vars ~of_:mentioned
+    in
+    let add facts fact =
+      if List.mem facts fact ~equal:Expr.alpha_equal then facts else fact :: facts
+    in
+    List.rev
+      (List.fold
+         (universal_quants.context @ List.filter universal_quants.ambient ~f:relevant)
+         ~init:[] ~f:add)
 
 (** A chosen preimage witnesses membership only when it is in the guard and maps to the
     requested key. *)

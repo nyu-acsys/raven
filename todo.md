@@ -4,7 +4,7 @@
     with an inverse, the VCG backend proves `assert false`; the symbolic backend does
     not, and a guard (`0 <= a ==> ...`) avoids it. Also when the quantifier is a
     predicate's body and the predicate is unfolded.
-- [ ] Prove the injectivity of an iterated separating conjunction indexed through a
+- [x] Prove the injectivity of an iterated separating conjunction indexed through a
     sequence, `forall k: Int :: 0 <= k && k < Seq.length(ds) ==> own(loc(ds[k]).f, ...)`,
     given `ds`'s distinctness: it fails even with the distinctness in the same clause.
 - [ ] Derive the agreement of two quantified fractional permissions on the same

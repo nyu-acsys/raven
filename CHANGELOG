@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Changed
+
+- Injectivity proofs of iterated separating conjunctions use pure facts established before them, like separate preconditions.
+
 ### Fixed
 
 - Symbolic execution's counterexamples show predicates as their instances, without names of the encoding.

@@ -250,7 +250,7 @@ let rec rewriter_skolemize_inhale_stmts (stmt : Stmt.t) : Stmt.t Rewriter.t =
       | Inhale ->
           let* e =
             skolemize_inhale_expr
-              { univ_vars = []; triggers = []; context = [] }
+              { univ_vars = []; triggers = []; context = []; ambient = [] }
               (Map.empty (module QualIdent))
               spec.spec_form
           in
@@ -269,7 +269,7 @@ let rec rewriter_skolemize_assume_stmts (stmt : Stmt.t) : Stmt.t Rewriter.t =
       | Assume ->
           let* e =
             skolemize_inhale_expr
-              { univ_vars = []; triggers = []; context = [] }
+              { univ_vars = []; triggers = []; context = []; ambient = [] }
               (Map.empty (module QualIdent))
               spec.spec_form
           in
