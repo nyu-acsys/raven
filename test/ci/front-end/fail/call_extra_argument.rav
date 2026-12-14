@@ -1,0 +1,9 @@
+// A call with more arguments than the callee has parameters is rejected, not
+// truncated.
+proc p(x: Int)
+  requires x == 10
+{}
+
+proc main() {
+  p(10, 2);
+}

@@ -15,6 +15,7 @@ All notable changes to this project will be documented in this file.
 - Symbolic execution's counterexamples show predicates as their instances, without names of the encoding.
 - Iterated separating conjunctions over every value of their variable no longer make proofs vacuous.
 - A procedure or lemma imported from two modules by wildcard imports is reported as ambiguous where its bare name is used.
+- Calls with more arguments than the callee has parameters are rejected instead of dropping the extra ones.
 
 ## [1.8.0] - 2026-12-12
 

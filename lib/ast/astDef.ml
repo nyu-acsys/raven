@@ -3783,7 +3783,7 @@ module Callable = struct
     let call = normalized decl call in
     let implicit = implicit_arguments decl call in
     let rec go acc explicit implicit = function
-      | [] -> (List.rev acc, implicit)
+      | [] -> (List.rev acc @ explicit, implicit)
       | (f : Type.var_decl) :: formals when not f.var_implicit -> (
           match explicit with
           | a :: explicit -> go (a :: acc) explicit implicit formals

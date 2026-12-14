@@ -27,7 +27,7 @@
 - [x] Report ambiguous bare names from wildcard imports: with `import Disk._` and
     `import Wal._` both declaring `write`, a call `write(v0, v1)` silently resolves to
     `Disk.write`.
-- [ ] Reject calls with more arguments than the callee has parameters: `p(10, 2)` of
+- [x] Reject calls with more arguments than the callee has parameters: `p(10, 2)` of
     `proc p(x: Int)` is accepted, the extra argument dropped.
 - [ ] Consider reporting ambiguous bare names of other symbols than procedures and
     lemmas from wildcard imports: the first import of a type, module or variable hides
