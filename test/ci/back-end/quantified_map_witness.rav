@@ -1,0 +1,31 @@
+// A map existential read only entry by entry under a quantifier is an existential per
+// entry: `exists r :: forall i :: P(r[i])` holds as `forall i :: exists v :: P(v)`, whose
+// witnesses are the values held.
+
+field f: Int
+
+free func loc(a: Int) returns (r: Ref)
+free func addr(r: Ref) returns (a: Int)
+
+free auto axiom inj()
+  ensures forall a: Int :: {loc(a)} addr(loc(a)) == a
+
+pred cells(n: Int) {
+  exists r: Map[Int, Int] :: (forall i: Int :: 0 <= i < n ==> own(loc(i).f, r[i]))
+}
+
+proc fold_cells(n: Int, m: Map[Int, Int])
+  requires forall i: Int :: 0 <= i < n ==> own(loc(i).f, m[i])
+  ensures cells(n)
+{
+  fold cells(n);
+}
+
+proc written(n: Int, m: Map[Int, Int])
+  requires 0 < n
+  requires forall i: Int :: 0 <= i < n ==> own(loc(i).f, m[i])
+  ensures exists r: Map[Int, Int] ::
+    (forall i: Int :: 0 <= i < n ==> own(loc(i).f, r[i]) && (i == 0 ==> r[i] == 7))
+{
+  loc(0).f := 7;
+}

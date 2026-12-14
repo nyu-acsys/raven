@@ -7,10 +7,11 @@
 - [x] Prove the injectivity of an iterated separating conjunction indexed through a
     sequence, `forall k: Int :: 0 <= k && k < Seq.length(ds) ==> own(loc(ds[k]).f, ...)`,
     given `ds`'s distinctness: it fails even with the distinctness in the same clause.
-- [ ] Derive the agreement of two quantified fractional permissions on the same
+- [x] Derive the agreement of two quantified fractional permissions on the same
     locations: `forall a :: a in s ==> own(c(a).f, m1[a], 0.5)` and
     `... own(c(a).f, m2[a], 0.5)` give `m1[a] == m2[a]` only with a per-element hint.
-- [ ] Compute witnesses for a map-valued existential over quantified field ownership,
+    Won't fix: explicit triggers such as `{m1[a]}` give it; no default triggers.
+- [x] Compute witnesses for a map-valued existential over quantified field ownership,
     e.g. `exists r: Map[Int, Int] :: (forall i: Int :: 0 <= i && i < n ==>
     own(loc(i).f, r[i])) && ...`: no witness is found. Wrapping the quantified `own` in
     a predicate taking `r` works around it.

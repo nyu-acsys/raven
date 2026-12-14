@@ -585,6 +585,51 @@ let resolve_dependencies (vars : var_decl list) (outer_conds : conditions)
    witnesses, and, for each existential without a witness, a note for the error that is
    reported if the enclosing statement fails. *)
 
+(** [e] with the existential map [map_var] moved into the one quantifier [forall k] that
+    reads it, if it reads it only as [map_var[k]]: [exists m :: A && forall k :: P(m[k])]
+    is [A && forall k :: exists v :: P(v)], whose witnesses are those of the entries. *)
+let push_map_existential (map_var : var_decl) (e : expr) : expr option =
+  let occurs e = Set.mem (Expr.local_vars e) map_var.var_name in
+  match map_var.var_type with
+  | App (Map, [ _; value_type ], _) ->
+      let entry =
+        {
+          map_var with
+          var_name = Ident.fresh map_var.var_loc map_var.var_name.ident_name;
+          var_type = value_type;
+        }
+      in
+      let rec read_at key e =
+        match e with
+        | Expr.App (MapLookUp, [ App (Var m, [], _); App (Var k, [], _) ], _)
+          when QualIdent.(
+                 equal m (from_ident map_var.var_name) && equal k (from_ident key)) ->
+            Expr.from_var_decl entry
+        | App (c, args, attr) -> App (c, List.map args ~f:(read_at key), attr)
+        | Binder _ -> e
+      in
+      let rec under_guards key body =
+        match body with
+        | Expr.App (Impl, [ c; b ], attr) when not (occurs c) ->
+            Expr.App (Impl, [ c; under_guards key b ], attr)
+        | _ -> Expr.mk_binder ~loc:(Expr.to_loc body) Exists [ entry ] (read_at key body)
+      in
+      (* Moves the existential into the first quantifier that mentions it. *)
+      let rec push moved e =
+        match e with
+        | _ when moved || not (occurs e) -> (moved, e)
+        | Expr.Binder (Forall, [ key ], trgs, body, attr)
+          when not (List.exists (List.concat trgs) ~f:occurs) ->
+            (true, Binder (Forall, [ key ], trgs, under_guards key.var_name body, attr))
+        | App (((And | Impl | Ite) as c), args, attr) ->
+            let moved, args = List.fold_map args ~init:moved ~f:push in
+            (moved, App (c, args, attr))
+        | _ -> (moved, e)
+      in
+      let moved, e = push false e in
+      Option.some_if (moved && not (occurs e)) e
+  | _ -> None
+
 (** [expr] with its existentials eliminated by witnesses, the witnesses' definitions, and
     notes on existentials whose witnesses are unknown or fall back to [fallbacks]. *)
 let rec find_witnesses_elim_exists ?(fallbacks = []) (expr : expr) :
@@ -687,8 +732,28 @@ and elim_a1 ?(fallbacks = []) (univ_vars : universal_quants) (univ_conds : condi
   in
 
   let expr = normalize_expr expr in
+  (* Existential maps without fallbacks move into the quantifiers that read them. *)
+  let expr =
+    match expr with
+    | Binder (Exists, var_decls, trgs, e, attr) ->
+        let var_decls, e =
+          List.fold var_decls ~init:([], e) ~f:(fun (kept, e) vd ->
+              let has_fallback =
+                List.exists fallbacks ~f:(fun f -> Ident.(f.existential = vd.var_name))
+              in
+              match if has_fallback then None else push_map_existential vd e with
+              | Some e -> (kept, e)
+              | None -> (vd :: kept, e))
+        in
+        if List.is_empty var_decls then e
+        else Binder (Exists, List.rev var_decls, trgs, e, attr)
+    | _ -> expr
+  in
 
   match expr with
+  | Binder (Forall, _, _, _, _) | App ((And | Impl | Ite), _, _) ->
+      (* All existentials moved into quantifiers *)
+      elim_a ~fallbacks univ_vars univ_conds expr
   | Binder (Exists, var_decls, trgs, e, expr_attr) ->
       let* () =
         Rewriter.Logs.debug (fun printers m ->
