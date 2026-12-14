@@ -496,14 +496,14 @@ and rewrite_use (unfolded : unfolded list) (stmt : Stmt.t) (use_desc : Stmt.use_
 
     begin match (pred_decl.call_decl_kind, pred_decl.call_decl_is_inline) with
     | Pred, true ->
-        let error =
-          ( Error.Generic,
-            loc,
-            "Cannot (un)fold inline predicate: "
-            ^ Ident.to_string pred_decl.call_decl_name )
+        let+ () =
+          Rewriter.warning loc
+            (Printf.sprintf
+               "Folding or unfolding the inline predicate %s has no effect: its body \
+                stands for it"
+               (Ident.to_string pred_decl.call_decl_name))
         in
-        Logs.warn (fun m -> m "%s" (Error.to_string error));
-        Rewriter.return (Stmt.mk_skip ~loc, unfolded)
+        (Stmt.mk_skip ~loc, unfolded)
     | _ ->
         let truncated_formal_args, dropped_formal_args =
           List.split_n

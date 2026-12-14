@@ -1,0 +1,14 @@
+// Folding or unfolding an inline predicate has no effect and is reported as a warning.
+field f: Int
+
+inline pred p(x: Ref) {
+  own(x.f, 1)
+}
+
+proc q(x: Ref)
+  requires p(x)
+  ensures p(x)
+{
+  unfold p(x);
+  fold p(x);
+}

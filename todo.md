@@ -39,7 +39,7 @@
     test; it type-checks now, but `traverse` and its callers fail verification.
 - [x] Report an unknown operator as such: `<==>` gives "Ambiguous function name in
     (1 candidates)".
-- [ ] Unfolding an inline predicate gives a diagnostic labeled `[Warning]` whose text
+- [x] Unfolding an inline predicate gives a diagnostic labeled `[Warning]` whose text
     starts with "Error:"; make the two agree.
 - [ ] Consider allowing a bare `return` in a procedure with results, returning their
     current values; it is rejected ("found 0 return variable(s)").
