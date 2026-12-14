@@ -16,8 +16,8 @@ module Wal {
   val data1: Int = 4
 
   // The logical contents, as durable ghost state: half for the client, half for the log.
-  ghost field c0: Int
-  ghost field c1: Int
+  durable ghost field c0: Int
+  durable ghost field c1: Int
 
   pred contents(s0: Int, s1: Int) {
     own(loc(hdr).c0, s0, 0.5) && own(loc(hdr).c1, s1, 0.5)
@@ -90,10 +90,10 @@ module Wal {
     requires wal_crash()
     ensures wal()
   {
-    var h: Int := loc(hdr).blk;
+    var h: Int := Disk.read(hdr);
     if (h != 0) {
-      var l0: Int := loc(log0).blk;
-      var l1: Int := loc(log1).blk;
+      var l0: Int := Disk.read(log0);
+      var l1: Int := Disk.read(log1);
       Disk.write(data0, l0);
       assert wal_crash();
       Disk.write(data1, l1);

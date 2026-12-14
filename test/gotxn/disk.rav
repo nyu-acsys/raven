@@ -1,4 +1,4 @@
-// The disk model: synchronous, with physically atomic block writes.
+// The disk model: synchronous, with physically atomic block reads and writes.
 
 module Disk {
   // One durable location per address; injective through its inverse.
@@ -7,7 +7,15 @@ module Disk {
   free func loc(a: Int) returns (r: Ref)
     ensures addr(r) == a
 
-  field blk: Int
+  durable field blk: Int
+
+  // Physically atomic block reads.
+  atomic proc read(a: Int, implicit ghost v: Int, implicit ghost p: Real) returns (r: Int)
+    requires own(loc(a).blk, v, p)
+    ensures own(loc(a).blk, v, p) && r == v
+  {
+    r := loc(a).blk;
+  }
 
   // Physically atomic block writes: the disk model's assumption.
   atomic proc write(a: Int, v: Int)

@@ -38,10 +38,10 @@ module Circ {
   {}
 
   // The updates at positions [s, e), as durable ghost state on the end header.
-  ghost field gs: Int
-  ghost field ge: Int
-  ghost field ga: Map[Int, Int]
-  ghost field gv: Map[Int, Int]
+  durable ghost field gs: Int
+  durable ghost field ge: Int
+  durable ghost field ga: Map[Int, Int]
+  durable ghost field gv: Map[Int, Int]
 
   pred circ_state(s: Int, e: Int, as: Map[Int, Int], vs: Map[Int, Int]) {
     own(loc(hdr1).gs, s, 0.5) && own(loc(hdr1).ge, e, 0.5) &&
@@ -230,7 +230,7 @@ module Circ {
     ensures start_lb(c, s0)
   {
     unfold circ_inv(c);
-    s0 := loc(hdr2).blk;
+    s0 := Disk.read(hdr2);
     fold circ_inv(c);
   }
 
@@ -254,8 +254,8 @@ module Circ {
     ensures s1 == s && e1 == e && s <= e && e <= s + logsz
     ensures forall p: Int :: s <= p && p < e ==> xa[p] == as[p] && xv[p] == vs[p]
   {
-    s1 := loc(hdr2).blk;
-    e1 := loc(hdr1).blk;
+    s1 := Disk.read(hdr2);
+    e1 := Disk.read(hdr1);
     unfold circ_state(s, e, as, vs);
     fold circ_state(s, e, as, vs);
     ghost var r0: Map[Int, Int];
@@ -271,8 +271,8 @@ module Circ {
       invariant forall i: Int :: 0 <= i && i < logsz ==> own(loc(lv + i).blk, r1[i])
       invariant forall q: Int :: s1 <= q && q < p ==> xa[q] == r0[slot(q)] && xv[q] == r1[slot(q)]
     {
-      val ya: Int := loc(la + slot(p)).blk;
-      val yv: Int := loc(lv + slot(p)).blk;
+      val ya: Int := Disk.read(la + slot(p));
+      val yv: Int := Disk.read(lv + slot(p));
       xa := xa[p := ya];
       xv := xv[p := yv];
       p := p + 1;

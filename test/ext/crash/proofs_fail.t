@@ -35,4 +35,16 @@
   48 |     crashes zero()
                    ^^^^^^
   Related Location: This predicate may not hold.
+  [Error] File "./proofs_fail.rav", line 77, columns 4-11:
+  77 |     set(7);
+           ^^^^^^^
+  Verification Error: A crash after this call commits may violate the crash condition.
+  [Error] File "./proofs_fail.rav", line 73, columns 12-20:
+  73 |     crashes blocks()
+                   ^^^^^^^^
+  Related Location: This crash condition may not hold.
+  [Error] File "./proofs_fail.rav", line 73, columns 12-20:
+  73 |     crashes blocks()
+                   ^^^^^^^^
+  Related Location: This predicate may not hold.
   [1]

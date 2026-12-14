@@ -21,7 +21,7 @@ module Mirror : AddrResource {
 
   // The logical contents of address `a`, as durable ghost state: half for the client,
   // half for the lock.
-  ghost field g: Int
+  durable ghost field g: Int
 
   pred cell(a: Int; v: Int) {
     own(loc(a).g, v, 0.5)
@@ -100,7 +100,7 @@ module Mirrored {
     ghost var s1: Int;
     s1 := openAU(phi);
     unfold cell(a, s1);
-    v := loc(a).blk;
+    v := Disk.read(a);
     fold cell(a, s1);
     commitAU(phi, v);
     fold res(a);
@@ -121,7 +121,7 @@ module Mirrored {
       invariant forall a: Int :: i <= a && a < size ==> crash(a)
     {
       unfold crash(i);
-      val v: Int := loc(i).blk;
+      val v: Int := Disk.read(i);
       Disk.write(backup(i), v);
       assert lagging(i);
       fold res(i);

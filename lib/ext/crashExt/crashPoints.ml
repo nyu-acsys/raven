@@ -113,9 +113,12 @@ type state = {
       (** Whether a family of the condition may have changed since the check. *)
   region : int;  (** Open invariants and atomic updates: no crash is observed inside. *)
   proof : Stmt.t option;  (** The proof of [crash with] for the next crash point. *)
+  committed_proof : Stmt.t option;
+      (** The proof of a [crash with] right after a call, for the check after a logically
+          atomic callee commits. *)
 }
 
-let initial = { dirty = true; region = 0; proof = None }
+let initial = { dirty = true; region = 0; proof = None; committed_proof = None }
 let touches ctx fams = not (Set.is_empty (Set.inter fams ctx.condition_families))
 
 let check_errors ctx ~loc msg =
@@ -305,9 +308,10 @@ let rewrite_call ctx state ~loc (call : Stmt.call_desc) (callee : Callable.call_
       in
       let* after =
         frame_check ctx ~loc post_lemma call ~args:(call.call_args @ lhs)
-          ~implicit:call.call_implicit_args ~proof:None call_committed_msg
+          ~implicit:call.call_implicit_args ~proof:state.committed_proof
+          call_committed_msg
       in
-      Rewriter.return ([ before ], [ after ], state)
+      Rewriter.return ([ before ], [ after ], { state with committed_proof = None })
 
 (** Whether [stmt] contains a physical step: a crash point inside an open region is its
     opening. *)
@@ -509,6 +513,7 @@ let rec rewrite_stmt ctx state (stmt : Stmt.t) : (Stmt.t * state) Rewriter.t =
           dirty = state_then.dirty || state_else.dirty;
           region = Int.max state_then.region state_else.region;
           proof = Option.first_some proof_then proof_else;
+          committed_proof = None;
         } )
   | Loop loop ->
       (* An iteration may start in any state its invariant allows. *)
@@ -582,9 +587,26 @@ and rewrite_stmts ctx state (stmts : Stmt.t list) : (Stmt.t list * state) Rewrit
           else Rewriter.return ([], state)
         in
         let opening_check, state = opening_check in
-        let* stmt, state = rewrite_stmt ctx state stmt in
+        (* A proof right after a call is offered to the check after its commit first. *)
+        let committed_proof, rest' =
+          match (stmt.stmt_desc, rest) with
+          | Basic (Call _), { stmt_desc = StmtExt (CrashWith proof); _ } :: rest' ->
+              (Some proof, rest')
+          | _ -> (None, rest)
+        in
+        let* stmt, state = rewrite_stmt ctx { state with committed_proof } stmt in
         let state = { state with region = Int.max 0 (state.region + change) } in
-        go ((stmt :: List.rev opening_check) @ acc) state rest
+        let rest =
+          match state.committed_proof with
+          | Some proof ->
+              Stmt.{ stmt_desc = StmtExt (CrashWith proof); stmt_loc = proof.stmt_loc }
+              :: rest'
+          | None -> rest'
+        in
+        go
+          ((stmt :: List.rev opening_check) @ acc)
+          { state with committed_proof = None }
+          rest
   in
   go [] state stmts
 

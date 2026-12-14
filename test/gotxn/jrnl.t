@@ -1,2 +1,2 @@
-  $ dune exec -- raven --shh ./jrnl.rav
+  $ dune exec -- raven --shh --extension crash ./jrnl.rav
   Verification successful.

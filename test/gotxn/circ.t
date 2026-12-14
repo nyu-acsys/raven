@@ -1,2 +1,2 @@
-  $ dune exec -- raven --shh ./circ.rav
+  $ dune exec -- raven --shh --extension crash ./circ.rav
   Verification successful.

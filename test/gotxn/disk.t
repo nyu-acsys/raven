@@ -1,2 +1,2 @@
-  $ dune exec -- raven --shh ./disk.rav
+  $ dune exec -- raven --shh --extension crash ./disk.rav
   Verification successful.

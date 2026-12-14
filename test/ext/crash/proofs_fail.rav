@@ -53,4 +53,28 @@ module ProofsFail {
     Disk.write(1, 0);
     fold zero();
   }
+
+  // Logically atomic: commits at the write.
+  proc set(v: Int, implicit ghost w: Int)
+    atomic requires own(loc(1).blk, w)
+    atomic ensures own(loc(1).blk, v)
+  {
+    ghost val phi := bindAU();
+    ghost var w1: Int;
+    w1 := openAU(phi);
+    Disk.write(1, v);
+    commitAU(phi, ());
+  }
+
+  // The check after the commit has no proof.
+  proc commit_point()
+    requires blocks()
+    ensures blocks()
+    crashes blocks()
+  {
+    unfold blocks();
+    crash with { fold blocks(); }
+    set(7);
+    fold blocks();
+  }
 }

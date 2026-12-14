@@ -10,7 +10,8 @@ let is_recovery (decl : Callable.call_decl) =
     | _ -> false)
 
 (** A lemma whose proof obligation is that the crash condition of [decl] entails its
-    precondition, for some values of its implicit parameters. *)
+    precondition, for some values of its implicit parameters: a restarted recovery may
+    choose them anew, while the crash condition may mention the current ones. *)
 let idempotence_lemma (decl : Callable.call_decl) : unit Rewriter.t =
   let open Rewriter.Syntax in
   let loc = Expr.to_loc (List.hd_exn (CrashPoints.crash_specs decl)).spec_form in
@@ -19,11 +20,32 @@ let idempotence_lemma (decl : Callable.call_decl) : unit Rewriter.t =
     List.partition_tf decl.call_decl_formals ~f:(fun formal ->
         not formal.Type.var_implicit)
   in
+  let fresh =
+    List.map implicit ~f:(fun (formal : Type.var_decl) ->
+        {
+          formal with
+          var_name = Ident.fresh loc formal.var_name.ident_name;
+          var_implicit = false;
+        })
+  in
+  let renaming =
+    List.fold2_exn implicit fresh
+      ~init:(Map.empty (module QualIdent))
+      ~f:(fun map (formal : Type.var_decl) fresh ->
+        Map.set map
+          ~key:(QualIdent.from_ident formal.var_name)
+          ~data:(Expr.from_var_decl fresh))
+  in
   let precondition =
     Expr.mk_and (List.map decl.call_decl_precond ~f:(fun s -> s.spec_form))
   in
   let goal =
-    Expr.mk_binder ~loc ~typ:(Expr.to_type precondition) Exists implicit precondition
+    Expr.mk_binder ~loc ~typ:(Expr.to_type precondition) Exists fresh
+      (Expr.alpha_renaming precondition renaming)
+  in
+  let formals =
+    explicit
+    @ List.map implicit ~f:(fun formal -> { formal with Type.var_implicit = false })
   in
   let error =
     [
@@ -36,7 +58,7 @@ let idempotence_lemma (decl : Callable.call_decl) : unit Rewriter.t =
   in
   let name = Ident.fresh loc (decl.call_decl_name.ident_name ^ "$idempotence") in
   let lemma =
-    Callable.mk_call_decl ~kind:Lemma ~name ~loc ~formals:explicit
+    Callable.mk_call_decl ~kind:Lemma ~name ~loc ~formals
       ~precond:[ Stmt.mk_spec (Option.value_exn condition) ]
       ~postcond:[ Stmt.mk_spec ~spec_error:error goal ]
       ()

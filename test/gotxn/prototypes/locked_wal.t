@@ -1,2 +1,2 @@
-  $ dune exec -- raven --shh ./locked_wal.rav
+  $ dune exec -- raven --shh --extension crash ./locked_wal.rav
   Verification successful.

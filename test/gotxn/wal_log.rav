@@ -7,8 +7,6 @@
 // bound: nondeterministic, so the crash condition is existential over the surviving
 // prefix `dtx`. Clients learn durability through lower bounds on the durable prefix,
 // which survive a crash; lower bounds on the committed transactions are volatile.
-// The checks the crash extension would generate are written out as non-consuming
-// asserts of the crash condition.
 
 include "circ.rav"
 
@@ -26,12 +24,12 @@ module WalLog {
 
   // n transactions; transaction i > 0 covers the positions [ends[i - 1], ends[i]) of
   // the updates' addresses and values.
-  ghost field ln: Int
-  ghost field lends: Map[Int, Int]
-  ghost field las: Map[Int, Int]
-  ghost field lvs: Map[Int, Int]
+  durable ghost field ln: Int
+  durable ghost field lends: Map[Int, Int]
+  durable ghost field las: Map[Int, Int]
+  durable ghost field lvs: Map[Int, Int]
   // The durable lower bound.
-  ghost field ldlb: AM
+  durable ghost field ldlb: AM
 
   pred log_state(n: Int, ends: Map[Int, Int], as: Map[Int, Int], vs: Map[Int, Int]) {
     own(loc(whdr).ln, n, 0.5) && own(loc(whdr).lends, ends, 0.5) &&
@@ -118,6 +116,7 @@ module WalLog {
     returns (ok: Bool, implicit ghost txn: Int)
     requires wal_rep(w) && 0 <= n
     ensures wal_rep(w) && (ok ==> committed_lb(w, txn))
+    crashes wal_crash()
     atomic requires log_state(k, ends, as, vs)
     atomic ensures ok ==> txn == k + 1 &&
       log_state(k + 1, ends[k + 1 := ends[k] + n],
@@ -138,10 +137,12 @@ module WalLog {
       k1, ends1, as1, vs1 := openAU(phi);
       commitAU(phi, (ok, txn));
       fold wal_rep(w)[dtx := d];
+      crash with { rep_crash(w); }
       return (ok, txn);
     }
     val ma: Map[Int, Int] := w.ma;
     val mv: Map[Int, Int] := w.mv;
+    crash with { fold wal_crash()[dtx := d]; }
     w.ma := ext(ma, me, n, xa);
     w.mv := ext(mv, me, n, xv);
 
@@ -159,15 +160,16 @@ module WalLog {
     fold log_state(k1 + 1, ends1[k1 + 1 := ends1[k1] + n],
                    ext(as1, ends1[k1], n, xa), ext(vs1, ends1[k1], n, xv));
     commitAU(phi, (ok, txn));
-    // Crash point: the transaction is not on disk.
-    assert durable(d);
+    // The transaction is not on disk.
     fold wal_rep(w)[dtx := d];
+    crash with { rep_crash(w); }
   }
 
   // Makes the transactions committed so far durable.
   proc flush(w: Ref, txn: Int)
     requires wal_rep(w) && committed_lb(w, txn)
     ensures wal_rep(w) && durable_lb(txn)
+    crashes wal_crash()
   {
     ghost var d: Int;
     ghost var n: Int;
@@ -184,21 +186,23 @@ module WalLog {
     val mv: Map[Int, Int] := w.mv;
     val xa: Map[Int, Int] := { j: Int :: ma[de + j] };
     val xv: Map[Int, Int] := { j: Int :: mv[de + j] };
-    // Crash points before the circular log's commit: the old prefix survives.
-    assert durable(d);
+    // Before the circular log's commit, the old prefix survives; after it, all n
+    // transactions.
+    crash with { fold wal_crash()[dtx := d]; }
     Circ.append(c, de, s0, me - de, xa, xv);
-    // Crash points after it: all n transactions survive.
-    assert durable(n);
+    crash with { fold wal_crash()[dtx := n]; }
     w.disk_end := me;
     fpu(loc(whdr).ldlb, auth_frag(dlb, dlb), auth_frag(n, n));
     fold wal_rep(w)[dtx := n, cs := cs, cas := ext(cas, de, me - de, xa),
                     cvs := ext(cvs, de, me - de, xv)];
+    crash with { rep_crash(w); }
   }
 
   // After a crash: the circular log's recovery, then the crash transition of the
   // logical state, which keeps the dtx transactions on disk. Those include the durable
-  // ones the client knows of.
-  // crashes wal_crash() && Circ.circ_crash()
+  // ones the client knows of. Its crash condition, wal_crash() && Circ.circ_crash(), is
+  // not stated: once Circ.recover returns, the circular log's crash invariant is held by
+  // circ_inv, which a crash condition cannot name.
   proc recover(implicit ghost n: Int, implicit ghost ends: Map[Int, Int],
                implicit ghost as: Map[Int, Int], implicit ghost vs: Map[Int, Int],
                implicit ghost k: Int)

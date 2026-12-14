@@ -54,4 +54,29 @@ module Copy {
       i := i + 1;
     }
   }
+
+  // Logically atomic: commits at the write.
+  proc set(v: Int, implicit ghost w: Int)
+    atomic requires own(loc(1).blk, w)
+    atomic ensures own(loc(1).blk, v)
+  {
+    ghost val phi := bindAU();
+    ghost var w1: Int;
+    w1 := openAU(phi);
+    Disk.write(1, v);
+    commitAU(phi, ());
+  }
+
+  // A proof right after a call is for the check after the callee commits.
+  proc commit_point()
+    requires blocks()
+    ensures blocks()
+    crashes blocks()
+  {
+    unfold blocks();
+    crash with { fold blocks(); }
+    set(7);
+    crash with { fold blocks(); }
+    fold blocks();
+  }
 }

@@ -1,2 +1,2 @@
-  $ dune exec -- raven --shh ./wal_log.rav
+  $ dune exec -- raven --shh --extension crash ./wal_log.rav
   Verification successful.

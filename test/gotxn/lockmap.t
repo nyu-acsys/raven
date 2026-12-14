@@ -1,2 +1,2 @@
-  $ dune exec -- raven --shh ./lockmap.rav
+  $ dune exec -- raven --shh --extension crash ./lockmap.rav
   Verification successful.

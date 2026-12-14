@@ -56,6 +56,16 @@ module Wal {
     write(3, 4);
   }
 
+  // Recovery whose crash condition mentions its implicit parameters, which a restart may
+  // choose anew.
+  recovery proc recover_contents(implicit ghost a0: Int, implicit ghost a1: Int)
+    requires wal_crash() && contents(a0, a1)
+    ensures wal() && contents(a0, a1)
+    crashes wal_crash() && contents(a0, a1)
+  {
+    recover();
+  }
+
   proc restart(a0: Int, a1: Int)
     requires wal_crash() && contents(a0, a1)
     ensures clean(a0, a1) && half(a0, a1) && contents(a0, a1)

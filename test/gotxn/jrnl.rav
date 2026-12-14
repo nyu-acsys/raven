@@ -126,7 +126,7 @@ module Jrnl {
       val b: Map[Int, Int] := op.buf;
       r := b[a];
     } else {
-      r := loc(a).blk;
+      r := Disk.read(a);
     }
     fold op_rep(op, vs, ds, m0);
   }

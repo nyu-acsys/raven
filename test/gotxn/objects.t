@@ -1,2 +1,2 @@
-  $ dune exec -- raven --shh ./objects.rav
+  $ dune exec -- raven --shh --extension crash ./objects.rav
   Verification successful.
