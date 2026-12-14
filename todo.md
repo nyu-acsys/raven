@@ -59,7 +59,7 @@
 - [x] Add checked invariant-dependency bounds for opaque predicates, including an
     empty bound for sealed execution contexts, so fresh-region grants need no
     broad caller mask and private context representations can remain hidden.
-- [ ] Recognize specialized functor conformance when passing an opaque `F[X]`
+- [x] Recognize specialized functor conformance when passing an opaque `F[X]`
     instance to a parameter constrained by a named interface alias `I[X]`, where
     `F[A] :> I[A]`. Passing the functor itself to an `I` parameter works.
     A transparent `module FI = F[Int]` passed to `module User[M: IntEcho]`, with

@@ -1,0 +1,17 @@
+// A module implementing a generic interface with other arguments than those of an
+// alias is rejected for a parameter constrained by the alias.
+interface Echo[E: Library.Type] {
+  proc echo(x: E) returns (r: E) ensures r == x
+}
+interface IntEcho = Echo[Int]
+
+module F[A: Library.Type] : Echo[A] {
+  proc echo(x: A) returns (r: A) ensures r == x { r := x; }
+}
+
+module User[M: IntEcho] {
+  proc go() { val x := M.echo(1); assert x == 1; }
+}
+
+module FB = F[Bool]
+module U = User[FB]

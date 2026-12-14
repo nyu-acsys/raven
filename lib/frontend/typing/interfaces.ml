@@ -211,8 +211,25 @@ and check_module_type ?(as_result = false) mod_ident int_ident =
       | Module.ModDef module_ -> module_.mod_decl.mod_decl_parameters
       | _ -> Module.Structure
   in
+  (* An instance I = J[A] of a generic interface J is implemented by a module that
+     implements J with the arguments A. *)
+  let* implements_instance =
+    let generic = Rewriter.Symbol.orig_qid int_symbol in
+    if Rewriter.Symbol.is_module_instance int_symbol && Set.mem interfaces generic then
+      let+ projected =
+        functor_interface_arguments ~loc:(QualIdent.to_loc mod_ident) ~interface:generic
+          mod_symbol
+      in
+      List.equal QualIdent.equal projected
+        (arguments int_symbol (declared_parameters int_symbol))
+    else Rewriter.return false
+  in
   (* Check if I is one of M's interfaces *)
-  if not (QualIdent.(qual_mod_ident = qual_int_ident) || Set.mem interfaces qual_int_ident)
+  if
+    not
+      (QualIdent.(qual_mod_ident = qual_int_ident)
+      || Set.mem interfaces qual_int_ident
+      || implements_instance)
   then
     does_not_implement_error (QualIdent.to_loc mod_ident)
       (Symbol.kind (Rewriter.Symbol.orig_symbol mod_symbol))

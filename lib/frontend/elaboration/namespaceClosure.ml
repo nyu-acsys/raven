@@ -436,9 +436,13 @@ let freeze ?(refresh = false) ?(requirements = Map.empty (module QualIdent)) dra
         (Option.value (Map.find requirements owner) ~default:[])
     in
     let modules = List.rev modules in
+    (* An interface's parameters are its arguments, not members its implementations
+       provide. *)
     let parameter_members =
-      List.filter parameters ~f:(fun (name, _) ->
-          not (List.Assoc.mem modules name ~equal:Ident.equal))
+      if m.mod_decl.mod_decl_is_interface then []
+      else
+        List.filter parameters ~f:(fun (name, _) ->
+            not (List.Assoc.mem modules name ~equal:Ident.equal))
     in
     let result =
       NamespaceContract.Module

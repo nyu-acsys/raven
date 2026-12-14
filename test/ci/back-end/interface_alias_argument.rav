@@ -1,0 +1,58 @@
+// A module implementing a generic interface J with arguments A can be passed for a
+// parameter constrained by an alias of J[A]: functor instances, opaque ones, and
+// modules declared against J[A], the alias, or an extension of J[A].
+interface Box[E: Library.Type] {
+  rep type T
+  func make(x: E) returns (r: T)
+  func get(t: T) returns (x: E)
+  auto lemma inverse(x: E) ensures get(make(x)) == x
+}
+interface IntBox = Box[Int]
+interface LabeledBox[E: Library.Type] : Box[E] {
+  func label() returns (r: Int)
+}
+
+module Impl[A: Library.Type] : Box[A] {
+  rep type T = A
+  func make(x: A) returns (r: T) { x }
+  func get(t: T) returns (x: A) { t }
+  lemma inverse(x: A) {}
+}
+
+module Direct : Box[Int] {
+  rep type T = Int
+  func make(x: Int) returns (r: T) { x }
+  func get(t: T) returns (x: Int) { t }
+  lemma inverse(x: Int) {}
+}
+
+module ThroughAlias : IntBox {
+  rep type T = Int
+  func make(x: Int) returns (r: T) { x }
+  func get(t: T) returns (x: Int) { t }
+  lemma inverse(x: Int) {}
+}
+
+module Labeled : LabeledBox[Int] {
+  rep type T = Int
+  func make(x: Int) returns (r: T) { x }
+  func get(t: T) returns (x: Int) { t }
+  lemma inverse(x: Int) {}
+  func label() returns (r: Int) { 1 }
+}
+
+module Client[M: IntBox] {
+  lemma roundTrip() ensures M.get(M.make(3)) == 3 {}
+}
+
+module Sealed :> Box = Impl
+module SealedInt = Sealed[Int]
+module ImplInt = Impl[Int]
+module ImplIntSealed : IntBox = Impl[Int]
+
+module C1 = Client[SealedInt]
+module C2 = Client[ImplInt]
+module C3 = Client[Direct]
+module C4 = Client[ThroughAlias]
+module C5 = Client[Labeled]
+module C6 = Client[ImplIntSealed]
