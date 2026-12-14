@@ -17,6 +17,7 @@ All notable changes to this project will be documented in this file.
 - A procedure or lemma imported from two modules by wildcard imports is reported as ambiguous where its bare name is used.
 - Calls with more arguments than the callee has parameters are rejected instead of dropping the extra ones.
 - Several results passed to `commitAU` without a tuple are reported with a hint to use one.
+- An unknown operator is reported as such, also as the argument of an overloaded operator.
 
 ## [1.8.0] - 2026-12-12
 

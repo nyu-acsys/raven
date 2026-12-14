@@ -1,0 +1,5 @@
+// An unknown operator is reported as such, also as the argument of an overloaded
+// operator.
+proc p(a: Bool, i: Int, s: Set[Int]) {
+  assert (a <==> i in s);
+}

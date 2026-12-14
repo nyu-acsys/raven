@@ -949,6 +949,16 @@ let resolve_overloaded ~check_expr ~claimed_location ~loc ~name ~args ~expected
       if speculative && not (List.is_empty deferred) then Rewriter.return None
       else if List.length targets = 1 then resolve_single_generic ()
       else
+        (* An argument of unknown type may have an error of its own, which comes first. *)
+        let* () =
+          Rewriter.List.iter (List.zip_exn args arguments)
+            ~f:(fun (arg, (evidence : OverloadResolution.evidence)) ->
+              match evidence.type_ with
+              | Unknown ->
+                  let+ _ = check_expr arg (Type.any |> Type.set_ghost true) in
+                  ()
+              | Known _ | Literal _ -> Rewriter.return ())
+        in
         ambiguous_overload_error loc (QualIdent.unqualify name)
           (List.length deferred + List.length winners)
 

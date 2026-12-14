@@ -37,7 +37,7 @@
     type mismatch; suggest `commitAU(phi, (ok, txn))`.
 - [ ] Repair or retire `test/concurrent/templates/give-up-simplified.rav`: it has no
     test; it type-checks now, but `traverse` and its callers fail verification.
-- [ ] Report an unknown operator as such: `<==>` gives "Ambiguous function name in
+- [x] Report an unknown operator as such: `<==>` gives "Ambiguous function name in
     (1 candidates)".
 - [ ] Unfolding an inline predicate gives a diagnostic labeled `[Warning]` whose text
     starts with "Error:"; make the two agree.

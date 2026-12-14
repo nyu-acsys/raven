@@ -5,7 +5,14 @@ open AstDef
 open Util
 
 let unknown_ident_error loc id =
-  Error.error (QualIdent.to_loc id) ("Unknown identifier " ^ QualIdent.to_string_user id)
+  let name = Ident.name (QualIdent.unqualify id) in
+  let kind =
+    if String.exists name ~f:(fun c -> Char.is_alphanum c || Char.equal c '_') then
+      "identifier"
+    else "operator"
+  in
+  Error.error (QualIdent.to_loc id)
+    (Printf.sprintf "Unknown %s %s" kind (QualIdent.to_string_user id))
 
 (* Substitutions for reifying aliased symbols.
    The first Boolean indicates whether the derived symbol is the result of a functor instantiation.
