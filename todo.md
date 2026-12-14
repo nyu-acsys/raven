@@ -19,9 +19,11 @@
     elaboration: witness computation could then drop `lifted_comprehension`, which
     recovers lifted comprehensions, and `entry_map` would build `{ k :: witness }`.
     Check what between elaboration and lowering relies on early lifting.
-- [ ] Compute witnesses when a body holds two instances of the same predicate that
+- [x] Compute witnesses when a body holds two instances of the same predicate that
     differ only in a constant argument (`slots(la, ra) && slots(lv, rv)`): neither
-    `ra` nor `rv` is found, while two distinct predicates work.
+    `ra` nor `rv` is found, while two distinct predicates work. With constants it no
+    longer fails; with reference arguments a held instance matching only under an
+    aliasing condition took precedence over one matching exactly.
 - [ ] Report ambiguous bare names from wildcard imports: with `import Disk._` and
     `import Wal._` both declaring `write`, a call `write(v0, v1)` silently resolves to
     `Disk.write`.

@@ -2109,17 +2109,18 @@ let held_fallbacks ~printers (held : held list) (expr : expr) : fallback list =
               Option.map (held_witnesses ~printers atom vds h.atom)
                 ~f:(fun (binds, conds) -> (binds, h.guards @ conds, h.held_loc))))
   in
-  (* Per existential, its candidate values, the latest first, up to an unconditional one. *)
+  (* Per existential, the latest unconditional candidate, which is held, or else its
+     candidate values, the latest first. *)
   let by_existential =
     List.fold candidates
       ~init:(Map.empty (module Ident))
       ~f:(fun map (binds, conds, held_loc) ->
         List.fold binds ~init:map ~f:(fun map (x, value) ->
             Map.update map x ~f:(fun choices ->
-                let choices = Option.value choices ~default:[] in
-                if List.exists choices ~f:(fun (conds, _, _) -> List.is_empty conds) then
-                  choices
-                else choices @ [ (conds, value, held_loc) ])))
+                match Option.value choices ~default:[] with
+                | [ ([], _, _) ] as choices -> choices
+                | _ when List.is_empty conds -> [ (conds, value, held_loc) ]
+                | choices -> choices @ [ (conds, value, held_loc) ])))
   in
   Map.fold by_existential ~init:[] ~f:(fun ~key ~data:choices fallbacks ->
       match List.rev choices with

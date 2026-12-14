@@ -54,3 +54,31 @@ module M[C: Cb] {
     }
   }
 }
+
+// An instance whose other arguments are those of the resource is held, so its value is
+// the witness, also when another instance would match only if references were equal.
+module Pairs {
+  field f: Int
+
+  pred slot(l: Ref, v: Int) {
+    own(l.f, v)
+  }
+
+  pred pair(a: Ref, b: Ref) {
+    exists va: Int, vb: Int :: slot(a, va) && slot(b, vb) && va <= vb
+  }
+
+  proc fold_pair(a: Ref, b: Ref, x: Int, y: Int)
+    requires slot(a, x) && slot(b, y) && x <= y
+    ensures pair(a, b)
+  {
+    fold pair(a, b);
+  }
+
+  proc fold_swapped(a: Ref, b: Ref, x: Int, y: Int)
+    requires slot(b, y) && slot(a, x) && x <= y
+    ensures pair(a, b)
+  {
+    fold pair(a, b);
+  }
+}

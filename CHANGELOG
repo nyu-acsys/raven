@@ -8,6 +8,7 @@ All notable changes to this project will be documented in this file.
 
 - Injectivity proofs of iterated separating conjunctions use pure facts established before them, like separate preconditions.
 - Witnesses are computed for map existentials read only entry by entry under one quantifier, like quantified field ownership.
+- Witnesses from held predicate instances prefer an instance whose other arguments match exactly.
 
 ### Fixed
 
