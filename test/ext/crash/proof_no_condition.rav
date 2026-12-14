@@ -1,0 +1,13 @@
+// A crash proof belongs to a procedure with a crash condition.
+include "disk.rav"
+
+module NoCondition {
+  import Disk._
+
+  proc p()
+    requires own(loc(0).blk, 0)
+  {
+    crash with { }
+    Disk.write(0, 1);
+  }
+}

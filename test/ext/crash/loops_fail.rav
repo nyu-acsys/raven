@@ -1,0 +1,35 @@
+include "disk.rav"
+
+module LoopsFail {
+  import Disk._
+
+  // A step in the loop breaks the inherited crash condition.
+  proc overshoot(k: Int, m: Int)
+    requires own(loc(0).blk, 0) && 0 <= k && k <= m
+    crashes exists v: Int :: own(loc(0).blk, v) && 0 <= v && v <= m
+  {
+    var i: Int := 0;
+    while (i < k)
+      invariant 0 <= i && i <= k && own(loc(0).blk, i)
+    {
+      Disk.write(0, m + 1);
+      Disk.write(0, i + 1);
+      i := i + 1;
+    }
+  }
+
+  // The loop's crash condition does not entail the procedure's.
+  proc weaker(k: Int, m: Int)
+    requires own(loc(0).blk, 0) && 0 <= k && k <= m
+    crashes exists v: Int :: own(loc(0).blk, v) && 0 <= v && v <= m
+  {
+    var i: Int := 0;
+    while (i < k)
+      invariant 0 <= i && i <= k && own(loc(0).blk, i)
+      crashes exists v: Int :: own(loc(0).blk, v) && 0 <= v && v <= m + 1
+    {
+      Disk.write(0, i + 1);
+      i := i + 1;
+    }
+  }
+}

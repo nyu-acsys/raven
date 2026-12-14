@@ -1,0 +1,58 @@
+// Loops check crash points under their procedure's crash condition or their own.
+include "disk.rav"
+
+module Loops {
+  import Disk._
+
+  // The loop inherits the crash condition, which mentions m, unused by the loop.
+  proc bump(k: Int, m: Int)
+    requires own(loc(0).blk, 0) && 0 <= k && k <= m
+    ensures own(loc(0).blk, k)
+    crashes exists v: Int :: own(loc(0).blk, v) && 0 <= v && v <= m
+  {
+    var i: Int := 0;
+    while (i < k)
+      invariant 0 <= i && i <= k && own(loc(0).blk, i)
+    {
+      Disk.write(0, i + 1);
+      i := i + 1;
+    }
+  }
+
+  // A loop with a crash condition of its own, which entails the procedure's.
+  proc bump2(k: Int, m: Int)
+    requires own(loc(0).blk, 0) && own(loc(1).blk, 7) && 0 <= k && k <= m
+    ensures own(loc(0).blk, k) && own(loc(1).blk, 7)
+    crashes own(loc(1).blk, 7) && (exists v: Int :: own(loc(0).blk, v) && 0 <= v && v <= m)
+  {
+    var i: Int := 0;
+    while (i < k)
+      invariant 0 <= i && i <= k && own(loc(0).blk, i)
+      crashes exists v: Int :: own(loc(0).blk, v) && 0 <= v && v <= k
+    {
+      Disk.write(0, i + 1);
+      i := i + 1;
+    }
+  }
+
+  // The inner loop inherits the condition through the outer one.
+  proc fill(k: Int, m: Int)
+    requires own(loc(0).blk, 0) && 0 <= k && k <= m
+    crashes exists v: Int :: own(loc(0).blk, v) && 0 <= v && v <= m
+  {
+    var i: Int := 0;
+    while (i < k)
+      invariant 0 <= i && i <= k && (exists v: Int :: own(loc(0).blk, v) && 0 <= v && v <= k)
+    {
+      var j: Int := 0;
+      while (j < i)
+        invariant 0 <= j && j <= i && i < k
+        invariant exists v: Int :: own(loc(0).blk, v) && 0 <= v && v <= k
+      {
+        Disk.write(0, j);
+        j := j + 1;
+      }
+      i := i + 1;
+    }
+  }
+}

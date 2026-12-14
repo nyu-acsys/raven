@@ -75,6 +75,10 @@ type t =
   | Resolve
   | Proph
   | Decreases
+  | Crashes
+  | Recovery
+  | Crash
+  | Durable
   | EC
   | Contra
   | Error
@@ -157,6 +161,10 @@ let entries =
     ("resolve", Resolve);
     ("proph", Proph);
     ("decreases", Decreases);
+    ("crashes", Crashes);
+    ("recovery", Recovery);
+    ("crash", Crash);
+    ("durable", Durable);
     ("EC", EC);
     ("contra", Contra);
     ("error", Error);

@@ -1,0 +1,57 @@
+// `crash with` proofs fold the crash condition at the next crash point.
+include "disk.rav"
+
+module Copy {
+  import Disk._
+
+  // Two blocks, whatever their contents.
+  pred blocks() {
+    exists v: Int, w: Int :: own(loc(0).blk, v) && own(loc(1).blk, w)
+  }
+
+  proc copy()
+    requires blocks()
+    ensures blocks()
+    crashes blocks()
+  {
+    unfold blocks();
+    crash with { fold blocks(); }
+    val v: Int := Disk.read(0);
+    crash with { fold blocks(); }
+    Disk.write(1, v);
+    fold blocks();
+  }
+
+  proc copy_branch(b: Bool)
+    requires blocks()
+    ensures blocks()
+    crashes blocks()
+  {
+    unfold blocks();
+    if (b) {
+      crash with { fold blocks(); }
+      Disk.write(1, 7);
+    } else {
+      crash with { fold blocks(); }
+      Disk.write(0, 7);
+    }
+    fold blocks();
+  }
+
+  proc copy_loop(n: Int)
+    requires blocks()
+    ensures blocks()
+    crashes blocks()
+  {
+    var i: Int := 0;
+    while (i < n)
+      invariant blocks()
+    {
+      unfold blocks();
+      crash with { fold blocks(); }
+      Disk.write(1, i);
+      fold blocks();
+      i := i + 1;
+    }
+  }
+}

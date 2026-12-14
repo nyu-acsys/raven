@@ -463,87 +463,104 @@ let check_implements_callable (call_def : Callable.t) (orig_call_def : Callable.
     redeclared_as_other_kind_error loc (Symbol.kind orig_symbol) ident interface_ident
       (Symbol.kind symbol)
   else if
-    orig_call_def.call_decl.call_decl_physical_atomic
-    && not call_def.call_decl.call_decl_physical_atomic
+    Callable.is_physical_atomic orig_call_def.call_decl
+    && not (Callable.is_physical_atomic call_def.call_decl)
   then
     Error.type_error loc
       (Printf.sprintf
          "Procedure %s implements an atomic proc declaration but is not atomic"
          (Ident.name ident))
   else
-    let* sm =
-      make_subst call_def.call_decl.call_decl_formals
-        orig_call_def.call_decl.call_decl_formals manifest_subst
+    let* ext_hooks = Rewriter.current_ext_hooks in
+    let ext_modifiers (decl : Callable.call_decl) =
+      List.filter_map decl.call_decl_modifiers ~f:(function
+        | Callable.Atomic -> None
+        | modifier -> Some (ext_hooks.call_modifier_to_string modifier))
+      |> List.sort ~compare:String.compare
     in
-    let* pre_ok =
-      contracts_equal ~sm call_def.call_decl.call_decl_precond
-        orig_call_def.call_decl.call_decl_precond
-    in
-    let _ =
-      if not pre_ok then
-        contract_mismatch_error loc ~clause:"precondition" (Symbol.kind symbol) ident
-          interface_ident
-    in
-    let* sm =
-      make_subst call_def.call_decl.call_decl_returns
-        orig_call_def.call_decl.call_decl_returns sm
-    in
-    let* post_ok =
-      contracts_equal ~sm call_def.call_decl.call_decl_postcond
-        orig_call_def.call_decl.call_decl_postcond
-    in
-    let _ =
-      if not post_ok then
-        contract_mismatch_error loc ~clause:"postcondition" (Symbol.kind symbol) ident
-          interface_ident
-    in
-    let* opens_ok =
-      let entry_expr (head, args) =
-        let name = Callable.mask_head_name head in
-        Expr.mk_app ~typ:Type.bool (Var name) args
+    if
+      not
+        (List.equal String.equal
+           (ext_modifiers call_def.call_decl)
+           (ext_modifiers orig_call_def.call_decl))
+    then interface_callable_modifiers_error loc (Symbol.kind symbol) ident interface_ident
+    else
+      let* sm =
+        make_subst call_def.call_decl.call_decl_formals
+          orig_call_def.call_decl.call_decl_formals manifest_subst
       in
-      match
-        ( Callable.opens_clause call_def.call_decl,
-          Callable.opens_clause orig_call_def.call_decl )
-      with
-      | None, None -> Rewriter.return true
-      | Some mask, Some orig_mask -> (
-          match List.zip (Callable.bound_mask mask) (Callable.bound_mask orig_mask) with
-          | Ok pairs ->
-              Rewriter.List.fold_left pairs ~init:true ~f:(fun equal (entry, original) ->
-                  if not equal then Rewriter.return false
-                  else
-                    let head, _ = entry in
-                    let original_head, _ = original in
-                    let same_kind =
-                      match (head, original_head) with
-                      | Callable.MaskHead.Invariant _, Callable.MaskHead.Invariant _
-                      | Callable.MaskHead.Dependencies _, Callable.MaskHead.Dependencies _
-                        ->
-                          true
-                      | Callable.MaskHead.Invariant _, Callable.MaskHead.Dependencies _
-                      | Callable.MaskHead.Dependencies _, Callable.MaskHead.Invariant _ ->
-                          false
-                    in
-                    if not same_kind then Rewriter.return false
-                    else contract_exprs_equal ~sm (entry_expr entry) (entry_expr original))
-          | Unequal_lengths -> Rewriter.return false)
-      | _ -> Rewriter.return false
-    in
-    let _ =
-      if not opens_ok then
-        contract_mismatch_error loc ~clause:"opens clause" (Symbol.kind symbol) ident
-          interface_ident
-    in
-    (* A sealed callable, whose body freeing dropped, counts as defined. *)
-    let is_defined (c : Callable.t) =
-      (not (Callable.is_abstract c)) || c.call_decl.call_decl_is_sealed
-    in
-    match (is_defined call_def, is_defined orig_call_def) with
-    | true, true -> redefined_error loc (Symbol.kind symbol) ident interface_ident
-    | false, true ->
-        redeclared_abstract_error loc (Symbol.kind symbol) ident interface_ident
-    | _ -> Rewriter.return ()
+      let* pre_ok =
+        contracts_equal ~sm call_def.call_decl.call_decl_precond
+          orig_call_def.call_decl.call_decl_precond
+      in
+      let _ =
+        if not pre_ok then
+          contract_mismatch_error loc ~clause:"precondition" (Symbol.kind symbol) ident
+            interface_ident
+      in
+      let* sm =
+        make_subst call_def.call_decl.call_decl_returns
+          orig_call_def.call_decl.call_decl_returns sm
+      in
+      let* post_ok =
+        contracts_equal ~sm call_def.call_decl.call_decl_postcond
+          orig_call_def.call_decl.call_decl_postcond
+      in
+      let _ =
+        if not post_ok then
+          contract_mismatch_error loc ~clause:"postcondition" (Symbol.kind symbol) ident
+            interface_ident
+      in
+      let* opens_ok =
+        let entry_expr (head, args) =
+          let name = Callable.mask_head_name head in
+          Expr.mk_app ~typ:Type.bool (Var name) args
+        in
+        match
+          ( Callable.opens_clause call_def.call_decl,
+            Callable.opens_clause orig_call_def.call_decl )
+        with
+        | None, None -> Rewriter.return true
+        | Some mask, Some orig_mask -> (
+            match List.zip (Callable.bound_mask mask) (Callable.bound_mask orig_mask) with
+            | Ok pairs ->
+                Rewriter.List.fold_left pairs ~init:true
+                  ~f:(fun equal (entry, original) ->
+                    if not equal then Rewriter.return false
+                    else
+                      let head, _ = entry in
+                      let original_head, _ = original in
+                      let same_kind =
+                        match (head, original_head) with
+                        | Callable.MaskHead.Invariant _, Callable.MaskHead.Invariant _
+                        | ( Callable.MaskHead.Dependencies _,
+                            Callable.MaskHead.Dependencies _ ) ->
+                            true
+                        | Callable.MaskHead.Invariant _, Callable.MaskHead.Dependencies _
+                        | Callable.MaskHead.Dependencies _, Callable.MaskHead.Invariant _
+                          ->
+                            false
+                      in
+                      if not same_kind then Rewriter.return false
+                      else
+                        contract_exprs_equal ~sm (entry_expr entry) (entry_expr original))
+            | Unequal_lengths -> Rewriter.return false)
+        | _ -> Rewriter.return false
+      in
+      let _ =
+        if not opens_ok then
+          contract_mismatch_error loc ~clause:"opens clause" (Symbol.kind symbol) ident
+            interface_ident
+      in
+      (* A sealed callable, whose body freeing dropped, counts as defined. *)
+      let is_defined (c : Callable.t) =
+        (not (Callable.is_abstract c)) || c.call_decl.call_decl_is_sealed
+      in
+      match (is_defined call_def, is_defined orig_call_def) with
+      | true, true -> redefined_error loc (Symbol.kind symbol) ident interface_ident
+      | false, true ->
+          redeclared_abstract_error loc (Symbol.kind symbol) ident interface_ident
+      | _ -> Rewriter.return ()
 
 (** The parents of the module [mod_def] that implements the abstract functor member
     [orig_mod_inst] of [interface_ident], if it is one: its signature applied to the
@@ -722,19 +739,28 @@ let check_implements_symbol ?(manifest_subst = Map.empty (module QualIdent))
         interface_field_ghost_error loc ident ~ghost:field_def.field_is_ghost
           interface_ident ~orig_ghost:orig_field_def.field_is_ghost
       else
-        let* actual = Rewriter.find_and_reify target in
-        let actual =
-          match actual with
-          | Module.FieldDef field -> field
-          | _ -> Error.type_error loc "Expected a manifest field target"
+        let* ext_hooks = Rewriter.current_ext_hooks in
+        let modifiers (field : Module.field_def) =
+          List.map field.field_ext ~f:ext_hooks.field_ext_to_string
+          |> List.sort ~compare:String.compare
         in
-        let+ equal =
-          field_constraints_equal actual.field_constraint orig_field_def.field_constraint
-        in
-        if not equal then
-          Error.type_error loc
-            (Printf.sprintf "Field %s has a different constraint from its interface"
-               (Ident.to_string_user ident))
+        if not (List.equal String.equal (modifiers field_def) (modifiers orig_field_def))
+        then interface_field_modifiers_error loc ident interface_ident
+        else
+          let* actual = Rewriter.find_and_reify target in
+          let actual =
+            match actual with
+            | Module.FieldDef field -> field
+            | _ -> Error.type_error loc "Expected a manifest field target"
+          in
+          let+ equal =
+            field_constraints_equal actual.field_constraint
+              orig_field_def.field_constraint
+          in
+          if not equal then
+            Error.type_error loc
+              (Printf.sprintf "Field %s has a different constraint from its interface"
+                 (Ident.to_string_user ident))
   | TypeDef typ_def, TypeDef orig_typ_def -> (
       if Bool.(typ_def.type_def_rep <> orig_typ_def.type_def_rep) then
         rep_type_change_error loc ident interface_ident

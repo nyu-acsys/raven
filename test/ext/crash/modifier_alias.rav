@@ -1,0 +1,5 @@
+// A manifest field has only modifiers its target has.
+module Alias {
+  field volatile: Int
+  durable field alias = volatile
+}

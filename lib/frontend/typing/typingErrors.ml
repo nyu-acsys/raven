@@ -517,6 +517,12 @@ let manifest_field_ghost_error loc field_name ~ghost target ~target_ghost =
        target
        (if target_ghost then "ghost" else "non-ghost"))
 
+let manifest_field_modifier_error loc field_name modifier target =
+  Error.type_error loc
+    (Printf.sprintf
+       !"Field %{Ident#user} is declared %s, but %{QualIdent#user} is not"
+       field_name modifier target)
+
 let field_constraint_ra_error loc field_name =
   Error.type_error loc
     (Printf.sprintf
@@ -730,6 +736,20 @@ let interface_field_ghost_error loc ident ~ghost interface_ident ~orig_ghost =
        (if ghost then "ghost" else "non-ghost")
        interface_ident
        (if orig_ghost then "ghost" else "non-ghost"))
+
+let interface_callable_modifiers_error loc kind ident interface_ident =
+  Error.type_error loc
+    (Printf.sprintf
+       !"%s %{Ident#user} has other modifiers than interface %{QualIdent#user} declares \
+         for it"
+       (String.capitalize kind) ident interface_ident)
+
+let interface_field_modifiers_error loc ident interface_ident =
+  Error.type_error loc
+    (Printf.sprintf
+       !"Field %{Ident#user} has other modifiers than interface %{QualIdent#user} \
+         declares for it"
+       ident interface_ident)
 
 let rep_type_change_error loc ident interface_ident =
   Error.type_error loc

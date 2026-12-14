@@ -74,6 +74,10 @@ let keyword_token (keyword : Ast.SourceKeywords.t) : Parser.token =
   | Resolve -> RESOLVE
   | Proph -> PROPHPRED
   | Decreases -> DECREASES
+  | Crashes -> CRASHES
+  | Recovery -> RECOVERY
+  | Crash -> CRASH
+  | Durable -> DURABLE
   | EC -> EC
   | Contra -> ECCONTRA
   | Error -> ECERROR

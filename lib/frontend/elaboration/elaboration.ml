@@ -363,6 +363,20 @@ let stable_preconditions (callable : Callable.t) : Stmt.spec list Rewriter.t =
           |> List.rev_map ~f:(fun e -> { spec with spec_form = e }))
   | ProcDef { proc_body = None } | FuncDef _ -> []
 
+(* The local variables that contract clauses of extensions mention. *)
+let contract_ext_local_vars (ext_hooks : Rewriter.ext_hooks)
+    (contract_ext : Stmt.contract_ext list) : IdentSet.t Rewriter.t =
+  let open Rewriter.Syntax in
+  let vars = ref (Set.empty (module Ident)) in
+  let collect e =
+    vars := Set.union !vars (Expr.local_vars e);
+    Rewriter.return e
+  in
+  let+ (_ : Stmt.contract_ext list) =
+    Rewriter.List.map contract_ext ~f:(ext_hooks.contract_ext_rewrite_exprs ~f:collect)
+  in
+  !vars
+
 let rec rewrite_loops ?(stable = []) (enclosing : Callable.call_decl) (stmt : Stmt.t) :
     Stmt.t Rewriter.t =
   let open Rewriter.Syntax in
@@ -370,7 +384,9 @@ let rec rewrite_loops ?(stable = []) (enclosing : Callable.call_decl) (stmt : St
   | Loop loop ->
       let* loop_prebody = rewrite_loops ~stable enclosing loop.loop_prebody in
       let* loop_postbody = rewrite_loops ~stable enclosing loop.loop_postbody in
+      let* ext_hooks = Rewriter.current_ext_hooks in
       let loop = { loop with loop_prebody; loop_postbody } in
+      let* contract_ext_vars = contract_ext_local_vars ext_hooks loop.loop_contract_ext in
       let loc = Stmt.to_loc stmt in
       let* () =
         Rewriter.Logs.debug (fun printers m ->
@@ -387,6 +403,7 @@ let rec rewrite_loops ?(stable = []) (enclosing : Callable.call_decl) (stmt : St
             ~init:(Set.empty (module Ident))
             ~f:Set.union
             (Stmt.local_vars_accessed loop.loop_postbody
+            :: contract_ext_vars
             :: Expr.local_vars loop.loop_test
             :: List.map ~f:(fun s -> Expr.local_vars s.spec_form) loop.loop_contract)
           |> Set.to_list
@@ -1239,6 +1256,8 @@ let rec elaborate_phase_1 (m : Module.t) : (Module.t * scc_map) Rewriter.t =
   let* m = Rewriter.Module.rewrite_callables ~f:rewrite_callable_error_msg m in
 
   let* m = Rewriter.Module.rewrite_expressions ~f:normalize_expr_binders m in
+  let* ext_hooks = Rewriter.current_ext_hooks in
+  let* m = ext_hooks.rewrite_structured_module m in
 
   Logs.debug (fun m1 ->
       m1 "Elaboration.elaborate_phase_1: Starting rewrite_loops on module %a" Ident.pr

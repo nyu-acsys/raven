@@ -413,8 +413,8 @@ let module_ ~loc ~name ~interface ~actual =
                        (Callable.is_atomic actual_call.call_decl))
                 then unsupported loc "ordinary and logically atomic contract kinds differ";
                 if
-                  wanted.call_decl.call_decl_physical_atomic
-                  && not actual_call.call_decl.call_decl_physical_atomic
+                  Callable.is_physical_atomic wanted.call_decl
+                  && not (Callable.is_physical_atomic actual_call.call_decl)
                 then
                   unsupported loc
                     "an atomic proc requires a physically atomic actual procedure"

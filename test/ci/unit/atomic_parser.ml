@@ -14,7 +14,7 @@ let two_calls members =
   match members with
   | [ Ast.Module.SymbolDef (CallDef first); Ast.Module.SymbolDef (CallDef second) ] ->
       assert (String.equal (Ast.Ident.name second.call_decl.call_decl_name) "g");
-      assert second.call_decl.call_decl_physical_atomic;
+      assert (Ast.Callable.is_physical_atomic second.call_decl);
       assert (
         List.for_all second.call_decl.call_decl_precond ~f:(fun spec ->
             not spec.Ast.Stmt.spec_atomic));
@@ -46,7 +46,7 @@ let () =
             prefix ^ "\natomic" ^ separator ^ "proc g() requires true ensures true"
           in
           let first, _ = two_calls (parse source).mod_def in
-          assert (not first.call_decl.call_decl_physical_atomic)));
+          assert (not (Ast.Callable.is_physical_atomic first.call_decl))));
   let first, _ =
     two_calls
       (parse
@@ -54,7 +54,7 @@ let () =
           atomic proc g() requires true ensures true")
         .mod_def
   in
-  assert (not first.call_decl.call_decl_physical_atomic);
+  assert (not (Ast.Callable.is_physical_atomic first.call_decl));
   assert (
     List.for_all first.call_decl.call_decl_precond ~f:(fun spec ->
         spec.Ast.Stmt.spec_atomic));
@@ -68,7 +68,7 @@ let () =
           atomic proc g() requires true ensures true")
         .mod_def
   in
-  assert first.call_decl.call_decl_physical_atomic
+  assert (Ast.Callable.is_physical_atomic first.call_decl)
 
 let () =
   let program =

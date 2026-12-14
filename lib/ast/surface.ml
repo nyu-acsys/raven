@@ -514,7 +514,8 @@ module Callable = struct
           call_decl_kind;
           call_decl_is_auto;
           call_decl_returns;
-          call_decl_physical_atomic = atomic;
+          call_decl_modifiers =
+            (decl.call_decl_modifiers @ if atomic then [ AstDef.Callable.Atomic ] else []);
         };
       call_def = ProcDef { proc_body = body };
     }
@@ -546,25 +547,27 @@ module Module = struct
   type member = Module.module_instr
 
   (** The field [name] of type [typ], whose values satisfy the func [where] if given. *)
-  let field ~loc ?(ghost = false) ?where ~(type_loc : Loc.t) (name : Ident.t)
+  let field ~loc ?(ghost = false) ?(ext = []) ?where ~(type_loc : Loc.t) (name : Ident.t)
       (typ : Type.t) : Module.field_def =
     {
       field_name = name;
       field_type = AstDef.Type.mk_fld type_loc typ |> AstDef.Type.set_ghost ghost;
       field_is_ghost = ghost;
+      field_ext = ext;
       field_alias = None;
       field_constraint = where;
       field_loc = loc;
     }
 
   (** The manifest field [name] denoting the field [target], as in [field f = M.g]. *)
-  let field_alias ~loc ?(ghost = false) ~(type_loc : Loc.t) (name : Ident.t)
+  let field_alias ~loc ?(ghost = false) ?(ext = []) ~(type_loc : Loc.t) (name : Ident.t)
       (target : QualIdent.t) : Module.field_def =
     {
       field_name = name;
       field_type =
         AstDef.Type.mk_fld type_loc AstDef.Type.any |> AstDef.Type.set_ghost ghost;
       field_is_ghost = ghost;
+      field_ext = ext;
       field_alias = Some target;
       field_constraint = None;
       field_loc = loc;

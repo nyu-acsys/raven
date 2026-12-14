@@ -5,9 +5,9 @@ This file contains a thorough documentation of Raven's Extension API. It is inte
 
 ## Overview
 
-Raven's Extension API is designed to allow a programmer to rapidly adapt Raven's front-end language for specific use-cases, without much familiarity with Raven's entire existing pipeline. The programmer can define custom types, expressions, statements, and contract clauses that they want to add to Raven.
+Raven's Extension API is designed to allow a programmer to rapidly adapt Raven's front-end language for specific use-cases, without much familiarity with Raven's entire existing pipeline. The programmer can define custom types, expressions, statements, contract clauses, and field and callable modifiers that they want to add to Raven.
 
-We make use of OCaml's extensible variant types to expose types to the programmer which tie into the core AST representations for Raven's types, expressions, statements, and contracts. These types are `AstDef.Type.type_ext`, `AstDef.Expr.expr_ext`, `AstDef.Stmt.stmt_ext`, and `AstDef.Stmt.contract_ext` defined in `lib/ast/astDef.ml`, which allow the programmer to extend types, expressions, statements, and callable/loop contracts respectively.
+We make use of OCaml's extensible variant types to expose types to the programmer which tie into the core AST representations for Raven's types, expressions, statements, and contracts. These types are `AstDef.Type.type_ext`, `AstDef.Expr.expr_ext`, `AstDef.Stmt.stmt_ext`, and `AstDef.Stmt.contract_ext` defined in `lib/ast/astDef.ml`, which allow the programmer to extend types, expressions, statements, and callable/loop contracts respectively. Two more, `AstDef.Module.field_ext` and `AstDef.Callable.call_modifier`, add modifiers to field and callable declarations (see [Field and callable modifiers](#field-and-callable-modifiers)).
 
 `type_ext`/`expr_ext` share one shape: a new constructor is embedded in an existing AST node (`Type.App (TypeExt ..., args, attr)`, `Expr.App (ExprExt ..., args, attr)`) alongside a generic `expr list` of arguments, and the extension's job is to type-check and then *rewrite that one node* into simpler, "native" Raven constructs. `Stmt.stmt_ext` (the single OCaml extensible type) backs *two* different extension points, because a `basic_stmt_desc` (the kind of statement that can never contain nested statements of its own -- an assignment, a `fold`/`unfold`, a `havoc`, etc.) has no case for embedding a nested `Stmt.t`:
 
@@ -49,14 +49,14 @@ This is the pattern every extension in `lib/ext/` uses; when a new hook is added
 
 ## Using Current Extensions
 
-We have added two new extensions, Prophecy extension and ErrorCredits extension. These are mutually exclusive -- combining Iris-style prophecy variables with Eris-style error credits is not sound, so the two are never stacked together. Prophecy is what `default` (no `--extension` flag at all) means; ErrorCredits is selected instead via `--extension eris`. The `--extension` command-line flag takes one of two values: `default | eris`. For example:
+We have added three extensions: Prophecy, ErrorCredits and Crash. These are mutually exclusive -- combining Iris-style prophecy variables with Eris-style error credits is not sound, and prophecies across crashes need a soundness argument of their own, so none of them are stacked together. Prophecy is what `default` (no `--extension` flag at all) means; ErrorCredits is selected instead via `--extension eris`, Crash via `--extension crash`. The `--extension` command-line flag takes one of `default | eris | crash`, or `auto`, which picks the extension from the syntax the program uses. For example:
 
 ```
 $ raven test/ext/prophecy/clairvoyant_coin.rav
 $ raven --extension eris test/ext/error-credits/ec_examples.rav
 ```
 
-There are also a Decreases extension, an AssertWith extension, a Match extension, an Array extension, a Set extension and a Sequence extension, all described below; unlike Prophecy and ErrorCredits, each is stacked into *both* `--extension` choices unconditionally (see [`ext.ml`](../../lib/ext/ext.ml)) rather than being one more mutually-exclusive value the flag can take.
+There are also a Decreases extension, an AssertWith extension, a Match extension, an Array extension, a Set extension and a Sequence extension, all described below; unlike Prophecy, ErrorCredits and Crash, each is stacked into *every* `--extension` choice unconditionally (see [`ext.ml`](../../lib/ext/ext.ml)) rather than being one more mutually-exclusive value the flag can take.
 
 ### Decreases Extension
 
@@ -175,6 +175,32 @@ This extension is available to prove error bounds for probablistic programs. Ins
 $ raven --extension eris test/ext/error-credits/ec_dynamic_vec.rav
 Raven version 1.x.y
 Verification successful.
+```
+
+### Crash Extension (`crash`)
+This extension adds reasoning about crashes and recovery for programs on durable storage, after [Perennial](https://github.com/mit-pdos/perennial). It is enabled with `--extension crash`.
+
+It introduces:
+  - `durable field f: T` and `durable ghost field f: T`: state that survives a crash. Everything else is lost.
+  - a contract clause `crashes C` on procedures and loops: the crash condition, which must hold of the resources the procedure owns wherever a crash can be observed. A procedure without one has the crash condition `true`; a loop without one has its procedure's. `C` must be durable: it may only mention durable fields, and predicates whose bodies do.
+  - `recovery proc`: a procedure that runs after a crash. Its precondition must be durable, and its crash condition must entail its precondition, so that it may restart after a crash during recovery.
+  - a statement `crash with { proof }`: ghost code for the next crash point, run only to check the crash condition there, e.g. to fold a predicate of the condition that the code holds unfolded.
+
+A durable physical field may only be accessed in a physically atomic step, such as a disk model's block read and write.
+
+Crash points are checked before every physical step that may change the resources of the crash condition, and before returning; inside an open invariant or atomic update, a crash is observed only where it is opened. A call to a procedure with crash condition `C'` checks that the caller's frame together with `C'` entails the caller's condition; for a logically atomic callee also after it commits. For example:
+```
+proc write(v0: Int, v1: Int)
+  requires wal()
+  ensures wal()
+  crashes wal_crash()
+{ ... }
+
+recovery proc recover()
+  requires wal_crash()
+  ensures wal()
+  crashes wal_crash()
+{ ... }
 ```
 
 ### Prophecy Extension
@@ -559,6 +585,8 @@ These functions are more straight-forward to follow. Essentially for each new co
 
 `rewrite_module : same_scc:(qual_ident -> qual_ident -> bool) -> Module.t -> Module.t Rewriter.t` runs once on the typed module after loop desugaring and call-graph SCC checks, before callable entry setup and decreases call instrumentation. The callback reports whether two callables belong to the same recursive group. It can coordinate changes to declarations and their uses, but must preserve the call graph and recursive groups; the default is the identity. Extensions should compose their transformation with `Cont.rewrite_module`.
 
+`rewrite_structured_module : Module.t -> Module.t Rewriter.t` runs once on the typed module before elaboration turns loops into procedures, and before `rewrite_module`. Use it for rewrites of structured control flow: statements added to a loop's body move with it into the loop's procedure, and the variables they use become its parameters. The crash extension inserts its crash-point checks here. Compose your transformation with `Cont.rewrite_structured_module`; the default is the identity.
+
 Before `rewrite_module` and call instrumentation, omitted implicit arguments on recursive calls with extension contracts are bound against the callee's preconditions. The completed argument list is shared by the extension checks and subsequent call lowering.
 
 In [sampleExt.ml](../../lib/ext/sampleExt/sampleExt.ml), we introduce one `havoc` statement, to havoc the value of the lhs expression, and then inhale a statement expressing constraints about the newly-assigned value.
@@ -572,6 +600,36 @@ There is no `rewrite_contract_ext` counterpart to the three functions above: a c
 
 `rewrite_callable_entry` is called once for every `Proc`/`Lemma` callable, before any of its statements are visited by anything else, and returns statements to prepend at the very top of the callable's body -- unconditionally, for every such callable in the program, regardless of whether your extension has anything to do with it; the default (no extension using this hook) is to prepend nothing, so implementing it is opt-in per extension the same way every other hook here is. This is the general-purpose tool for a need that doesn't have a dedicated config value: introducing (via `Rewriter.introduce_symbol`) and initializing your own local variables, sized/typed/named however a *specific* callable requires, rather than a fixed set added uniformly (and mostly unused) to every callable. [decreasesExt.ml](../../lib/ext/decreasesExt/decreasesExt.ml) uses this to snapshot a `decreases` measure's entry-time value into a ghost local variable -- necessary because the callable's own formals may be reassigned later in the body (e.g. a loop counter), so "the measure at entry" can't just mean "the clause's expressions evaluated at the formals" read back at the call site. It declares that variable here with a *tuple* type built from each component's own type (a measure component can be any type with a `WellFoundedOrder` instance, not just `Int`) and sized to exactly as many components as this specific callable's `decreases` clause has (via `Type.mk_prod`; `Type.mk_prod`/`Expr.mk_tuple`/`Expr.mk_tuple_lookup` all collapse the single-component case to a bare value of that one component's type, so `decreases n` doesn't pay for tuple-ness it doesn't need), checking first (via a small helper that looks for a `decreases` clause on the given `call_decl`) whether there's anything to do at all -- most callables have no `decreases` clause, so this is a no-op for those.
 
+
+### Field and callable modifiers
+
+An extension can define modifiers written before `field` (or `ghost field`), like the crash extension's `durable`, and before a callable's kind, like its `recovery proc`:
+
+```ocaml
+type Module.field_ext += Durable
+type Callable.call_modifier += Recovery
+
+  val field_ext_to_string : Module.field_ext -> string
+  val field_ext_is_recognized : Module.field_ext -> bool
+  val type_check_field_ext : Module.field_def -> Module.field_ext -> Module.field_ext Rewriter.t
+
+  val call_modifier_to_string : Callable.call_modifier -> string
+  val call_modifier_is_recognized : Callable.call_modifier -> bool
+  val type_check_call_modifier :
+    Callable.call_decl -> Callable.call_modifier -> Callable.call_modifier Rewriter.t
+```
+
+A field declaration carries its modifiers in `field_ext`, a callable declaration in `call_decl_modifiers`, in source order. `atomic` is the core's own callable modifier, `Callable.Atomic`; test for it with `Callable.is_physical_atomic`. To parse a modifier, extend the public nonterminal `field_modifiers`, which returns whether the field is ghost and its modifiers, or `proc_kind`, which returns the kind and its modifiers:
+
+```
+%public field_modifiers:
+| DURABLE; m = field_modifiers { let g, ext = m in (g, Durable :: ext) }
+
+%public proc_kind:
+| RECOVERY; k = proc_kind { let kind, modifiers = k in (kind, Recovery :: modifiers) }
+```
+
+The `to_string` hooks give a modifier as written; the printer writes modifiers before `field` or the kind, and error messages use them. The `type_check` hooks check a modifier when its declaration is type-checked; the base of the chain rejects every modifier but `atomic`, suggesting the extension that recognizes it. A manifest field (`field f = M.g`) takes the modifiers of its target, and an implementation's field or callable must have the extension modifiers its interface declares. Core passes do not interpret extension modifiers: the extension does, in its rewrites.
 
 ### Statement-bodied extensions (`StmtExt` at the `stmt_desc` level)
 

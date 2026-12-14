@@ -1,0 +1,56 @@
+include "disk.rav"
+
+module ProofsFail {
+  import Disk._
+
+  pred blocks() {
+    exists v: Int, w: Int :: own(loc(0).blk, v) && own(loc(1).blk, w)
+  }
+
+  // The second crash point has no proof, and the state holds blocks() unfolded.
+  proc missing()
+    requires blocks()
+    ensures blocks()
+    crashes blocks()
+  {
+    unfold blocks();
+    crash with { fold blocks(); }
+    val v: Int := Disk.read(0);
+    Disk.write(1, v);
+    fold blocks();
+  }
+
+  // An empty proof in a loop body.
+  proc empty(n: Int)
+    requires blocks()
+    ensures blocks()
+    crashes blocks()
+  {
+    var i: Int := 0;
+    while (i < n)
+      invariant blocks()
+    {
+      unfold blocks();
+      crash with { }
+      Disk.write(1, i);
+      fold blocks();
+      i := i + 1;
+    }
+  }
+
+  pred zero() {
+    own(loc(1).blk, 0)
+  }
+
+  // The proof folds zero() only for its check: the next write is still checked.
+  proc hidden()
+    requires zero()
+    crashes zero()
+  {
+    unfold zero();
+    crash with { fold zero(); }
+    Disk.write(1, 5);
+    Disk.write(1, 0);
+    fold zero();
+  }
+}

@@ -1,0 +1,13 @@
+// A durable field is accessed only in physically atomic steps, such as the disk model's.
+include "disk.rav"
+
+module Access {
+  import Disk._
+
+  proc peek(a: Int, implicit ghost v: Int) returns (r: Int)
+    requires own(loc(a).blk, v)
+    ensures own(loc(a).blk, v)
+  {
+    r := loc(a).blk;
+  }
+}

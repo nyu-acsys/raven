@@ -265,17 +265,19 @@ member_def:
 | { false }
 
 field_def:
-| g = ghost_modifier; FIELD x = plain_ident; COLON; t = type_expr;
+| m = field_modifiers; FIELD x = plain_ident; COLON; t = type_expr;
   where = option(preceded(WHERE, qual_ident)) {
-    Surface.Module.field ~loc:(Loc.make $symbolstartpos $endpos) ~ghost:g
+    let g, ext = m in
+    Surface.Module.field ~loc:(Loc.make $symbolstartpos $endpos) ~ghost:g ~ext
       ?where:(Option.map where ~f:Expr.to_qual_ident)
       ~type_loc:(Loc.make $startpos(t) $endpos(t)) x t
   }
 (* Manifest field: `field f = M.g` denotes an existing field rather than
    declaring a new one, the counterpart of `rep type T = Int` for types. The
    type and ghost-ness are taken from the target and checked in Typing. *)
-| g = ghost_modifier; FIELD x = plain_ident; EQ; target = qual_ident {
-    Surface.Module.field_alias ~loc:(Loc.make $symbolstartpos $endpos) ~ghost:g
+| m = field_modifiers; FIELD x = plain_ident; EQ; target = qual_ident {
+    let g, ext = m in
+    Surface.Module.field_alias ~loc:(Loc.make $symbolstartpos $endpos) ~ghost:g ~ext
       ~type_loc:(Loc.make $startpos(target) $endpos(target)) x (Expr.to_qual_ident target)
   }
 
@@ -312,7 +314,15 @@ variant_args:
     
 proc_def:
 | ka = proc_kind; def = proc_decl; body = option(block) {
-  let k, atomic = ka in
+  let k, modifiers = ka in
+  let atomic = Stdlib.List.exists (function Callable.Atomic -> true | _ -> false) modifiers in
+  let modifiers =
+    Stdlib.List.filter (function Callable.Atomic -> false | _ -> true) modifiers
+  in
+  let def =
+    { def with Callable.call_decl =
+        { def.Callable.call_decl with call_decl_modifiers = modifiers } }
+  in
   (match k, body with
    | Surface.Callable.Axiom _, Some _ ->
        let loc = Loc.make $startpos(body) $endpos(body) in
@@ -322,11 +332,13 @@ proc_def:
   Surface.Callable.proc ~atomic k def.Callable.call_decl proc_body
 }
 
-proc_kind:
-| PROC { (Surface.Callable.Proc, false) }
-| ATOMIC_PROC; PROC { (Surface.Callable.Proc, true) }
-| is_auto = ioption(AUTO); LEMMA { (Surface.Callable.Lemma { is_auto = is_auto <> None }, false) }
-| is_auto = ioption(AUTO); AXIOM { (Surface.Callable.Axiom { is_auto = is_auto <> None }, false) }
+(* The kind of a procedure and its modifiers, such as [atomic]; extensions add their own
+   modifiers before it. *)
+%public proc_kind:
+| PROC { (Surface.Callable.Proc, []) }
+| ATOMIC_PROC; PROC { (Surface.Callable.Proc, [ Callable.Atomic ]) }
+| is_auto = ioption(AUTO); LEMMA { (Surface.Callable.Lemma { is_auto = is_auto <> None }, []) }
+| is_auto = ioption(AUTO); AXIOM { (Surface.Callable.Axiom { is_auto = is_auto <> None }, []) }
     
 func_def:
 | def = func_decl; EQ; target = qual_ident {
@@ -683,6 +695,11 @@ var_def:
 %inline ghost_modifier:
 | GHOST { true }
 | (* empty *) { false }
+;
+
+(* Whether a field is ghost, and the modifiers extensions add before [ghost]. *)
+%public field_modifiers:
+| g = ghost_modifier { (g, []) }
 ;
 
 %inline var_modifier:

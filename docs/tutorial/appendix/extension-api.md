@@ -10,12 +10,13 @@ That's what the **Extension API** is for. It is documented in `docs/ext/README.m
 repository, a much longer and more implementation-focused document than this tutorial. In short,
 an extension is a higher-order OCaml module, parameterized over another extension, so extensions
 can be stacked. `DefaultExt -> DecreasesExt -> AssertWithExt -> MatchExt` composes into
-`RavenCore`, the language this entire tutorial has been using. `ProphecyExt` and
-`ErrorCreditsExt` are two separate stacks, each built on top of `RavenCore` independently.
-(Iris-style prophecy variables and Eris-style error credits for reasoning about probabilistic
-programs aren't sound together, so they're never combined.) `ProphecyExt(RavenCore)` is what you
-get by default, with no `--extension` flag, and `ErrorCreditsExt(RavenCore)` is selected with
-`--extension eris`.
+`RavenCore`, the language this entire tutorial has been using. `ProphecyExt`,
+`ErrorCreditsExt` and `CrashExt` are separate stacks, each built on top of `RavenCore`
+independently. (Iris-style prophecy variables and Eris-style error credits for reasoning about
+probabilistic programs aren't sound together, so they're never combined.) `ProphecyExt(RavenCore)`
+is what you get by default, with no `--extension` flag, `ErrorCreditsExt(RavenCore)` is selected
+with `--extension eris`, and `CrashExt(RavenCore)`, for crash safety and recovery, with
+`--extension crash`.
 
 Each extension typically lives in its own directory under `lib/ext/`, with three parts: an
 `.ml` module implementing the type-checking and rewrite-to-core logic for its new constructs, a

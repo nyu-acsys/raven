@@ -606,12 +606,14 @@ let check_program ?on_typed ?on_scheduled ?on_progress ?select_member ?library_s
           (* The modules elaboration and lowering instantiate are units of their own, which
          programs cannot name, after the library they build on. *)
           let units =
-            [
-              ( Predefs.lib_ident,
-                Library.library_sources @ unit_sources ExtApi.Library_unit );
-              (Predefs.elaboration_ident, unit_sources ExtApi.Elaboration_unit);
-              (Predefs.lowering_ident, [ Library.lowering_source ]);
-            ]
+            List.filter
+              ~f:(fun (_, sources) -> not (List.is_empty sources))
+              [
+                ( Predefs.lib_ident,
+                  Library.library_sources @ unit_sources ExtApi.Library_unit );
+                (Predefs.elaboration_ident, unit_sources ExtApi.Elaboration_unit);
+                (Predefs.lowering_ident, [ Library.lowering_source ]);
+              ]
           in
           let parsed =
             List.map units ~f:(fun (cu_ident, sources) -> parse_unit cu_ident sources)

@@ -1,0 +1,20 @@
+// A loop's crash condition may not mention a variable the loop assigns.
+include "disk.rav"
+
+module Assigns {
+  import Disk._
+
+  proc count(k: Int)
+    requires own(loc(0).blk, 0) && 0 <= k
+    crashes exists v: Int :: own(loc(0).blk, v)
+  {
+    var i: Int := 0;
+    while (i < k)
+      invariant 0 <= i && i <= k && own(loc(0).blk, i)
+      crashes exists v: Int :: own(loc(0).blk, v) && v <= i
+    {
+      Disk.write(0, i + 1);
+      i := i + 1;
+    }
+  }
+}

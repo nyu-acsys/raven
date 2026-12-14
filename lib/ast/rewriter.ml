@@ -286,6 +286,16 @@ and ext_hooks = {
   pr_basic_stmt_ext :
     Stmt.ext_printers -> Stdlib.Format.formatter -> Stmt.stmt_ext -> expr list -> unit;
   contract_ext_to_string : Stmt.contract_ext -> string;
+  field_ext_to_string : Module.field_ext -> string;
+  call_modifier_to_string : Callable.call_modifier -> string;
+  call_modifier_is_recognized : Callable.call_modifier -> bool;
+  type_check_call_modifier :
+    Callable.call_decl -> Callable.call_modifier -> Callable.call_modifier t;
+      (** Checks a modifier of a callable; the base of the chain accepts [atomic] and
+          rejects every other. *)
+  field_ext_is_recognized : Module.field_ext -> bool;
+  type_check_field_ext : Module.field_def -> Module.field_ext -> Module.field_ext t;
+      (** Checks a modifier of a field; the base of the chain rejects every one. *)
   basic_stmt_ext_symbols : Stmt.stmt_ext -> QualIdentSet.t;
   basic_stmt_ext_local_vars_modified : Stmt.stmt_ext -> expr list -> ident list;
   basic_stmt_ext_fields_accessed : Stmt.stmt_ext -> expr list -> qual_ident list;
@@ -314,6 +324,8 @@ and ext_hooks = {
   suggest_extension_for_expr_ext : Expr.expr_ext -> string option;
   suggest_extension_for_stmt_ext : Stmt.stmt_ext -> string option;
   suggest_extension_for_contract_ext : Stmt.contract_ext -> string option;
+  suggest_extension_for_field_ext : Module.field_ext -> string option;
+  suggest_extension_for_call_modifier : Callable.call_modifier -> string option;
   stmt_ext_contents : Stmt.stmt_ext -> Stmt.spec list * Stmt.t list;
       (** The specifications and statements an extension statement contains. *)
   expr_ext_rewrite_types :
@@ -480,6 +492,9 @@ and ext_hooks = {
           doesn't recognize) is the identity. *)
   rewrite_contract_ext_loop_transfer :
     subst:(expr -> expr) -> Stmt.contract_ext -> Stmt.contract_ext;
+  rewrite_structured_module : Module.t -> Module.t t;
+      (** Rewrites a typed module before loops become procedures. Default: the identity.
+      *)
 }
 (** The complete set of extension callbacks: printing/query hooks for the [*_ext] leaves
     of the AST (see AstDef's [make_printers]/[make_symbols]/etc.), the type-rewriting
@@ -504,6 +519,12 @@ let default_ext_hooks : ext_hooks =
     expr_ext_literal_accepts_type = (fun _ _ state -> (state, true));
     pr_basic_stmt_ext = Stmt.default_pr_basic_stmt_ext;
     contract_ext_to_string = Stmt.default_contract_ext_to_string;
+    field_ext_to_string = Module.default_field_ext_to_string;
+    call_modifier_to_string = Callable.default_call_modifier_to_string;
+    call_modifier_is_recognized = (fun _ -> false);
+    type_check_call_modifier = (fun _ modifier -> State.return modifier);
+    field_ext_is_recognized = (fun _ -> false);
+    type_check_field_ext = (fun _ ext -> State.return ext);
     basic_stmt_ext_symbols = Stmt.default_basic_stmt_ext_symbols;
     basic_stmt_ext_local_vars_modified = Stmt.default_basic_stmt_ext_local_vars_modified;
     basic_stmt_ext_fields_accessed = Stmt.default_basic_stmt_ext_fields_accessed;
@@ -516,6 +537,8 @@ let default_ext_hooks : ext_hooks =
     suggest_extension_for_expr_ext = (fun _ -> None);
     suggest_extension_for_stmt_ext = (fun _ -> None);
     suggest_extension_for_contract_ext = (fun _ -> None);
+    suggest_extension_for_field_ext = (fun _ -> None);
+    suggest_extension_for_call_modifier = (fun _ -> None);
     stmt_ext_contents = (fun _ -> ([], []));
     expr_ext_rewrite_types =
       (fun ~f:_ _ ->
@@ -593,6 +616,7 @@ let default_ext_hooks : ext_hooks =
           "Rewriter.default_ext_hooks.rewrite_callable_entry: no extension configured");
     rewrite_module = (fun ~same_scc:_ m -> State.return m);
     rewrite_contract_ext_loop_transfer = (fun ~subst:_ tag -> tag);
+    rewrite_structured_module = (fun m -> State.return m);
   }
 
 (* Using pointers to access certain functions from Typing in certain context while circumventing dependency cycles. *)
@@ -654,18 +678,23 @@ let printers_of_ext_hooks ?(names = SourceNames.default) (h : ext_hooks) : print
       ~type_ext_to_name:h.type_ext_to_name ~expr_ext_to_string:h.expr_ext_to_string
       ~pr_expr_ext:h.pr_expr_ext ~pr_basic_stmt_ext:h.pr_basic_stmt_ext
       ~pr_stmt_ext:h.pr_stmt_ext ~contract_ext_to_string:h.contract_ext_to_string
+      ~call_modifier_to_string:h.call_modifier_to_string
   in
   let pr_module, _, pr_module_instrs, _ =
     Module.make_printers_with_names ~names ~pr_type_ext:h.pr_type_ext
       ~type_ext_to_name:h.type_ext_to_name ~expr_ext_to_string:h.expr_ext_to_string
       ~pr_expr_ext:h.pr_expr_ext ~pr_basic_stmt_ext:h.pr_basic_stmt_ext
       ~pr_stmt_ext:h.pr_stmt_ext ~contract_ext_to_string:h.contract_ext_to_string
+      ~field_ext_to_string:h.field_ext_to_string
+      ~call_modifier_to_string:h.call_modifier_to_string
   in
   let pr_symbol, symbol_to_string =
     Symbol.make_printers_with_names ~names ~pr_type_ext:h.pr_type_ext
       ~type_ext_to_name:h.type_ext_to_name ~expr_ext_to_string:h.expr_ext_to_string
       ~pr_expr_ext:h.pr_expr_ext ~pr_basic_stmt_ext:h.pr_basic_stmt_ext
       ~pr_stmt_ext:h.pr_stmt_ext ~contract_ext_to_string:h.contract_ext_to_string
+      ~field_ext_to_string:h.field_ext_to_string
+      ~call_modifier_to_string:h.call_modifier_to_string
   in
   {
     pr_type;

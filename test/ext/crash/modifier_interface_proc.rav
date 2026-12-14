@@ -1,0 +1,21 @@
+// A procedure implementing an interface's procedure has the modifiers the interface
+// declares for it.
+include "disk.rav"
+
+interface Recoverable {
+  import Disk._
+
+  recovery proc recover()
+    requires exists v: Int :: own(loc(0).blk, v)
+    crashes exists v: Int :: own(loc(0).blk, v)
+}
+
+module Plain : Recoverable {
+  import Disk._
+
+  proc recover()
+    requires exists v: Int :: own(loc(0).blk, v)
+    crashes exists v: Int :: own(loc(0).blk, v)
+  {
+  }
+}

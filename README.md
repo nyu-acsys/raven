@@ -151,13 +151,14 @@ $ npm run dev
 
 ## Extension API
 Raven also comes with a modular extension API which is designed for front-end designers to be able to extend Raven's syntax directly, to get a custom IVL for their specific domain. They can implement Raven extensions to encode new front-end features, adding custom types, expressions, and commands to the IVL.
-We provide extensive documentation along with a tutorial for this API at [docs/ext/README.md](docs/ext/README.md). We implement multiple different extensions and extensively document their code to demonstrate possibilities, and add several useful features to the language. At present, Raven comes with one optional extension which can be selected via the command-line flag `--extension`:
+We provide extensive documentation along with a tutorial for this API at [docs/ext/README.md](docs/ext/README.md). We implement multiple different extensions and extensively document their code to demonstrate possibilities, and add several useful features to the language. At present, Raven comes with two optional extensions which can be selected via the command-line flag `--extension`:
 - ErrorCredits Extension (`eris`): This extension is available to prove error bounds for probablistic programs. Inspired from [Eris](https://dl.acm.org/doi/10.1145/3674635), we use this extension to verify a [collision-free hashmap](test/ext/error-credits/cf_hashmap.rav), and a [fault memory allocator](test/ext/error-credits/ec_dynamic_vec.rav). For example:
 ```bash
 $ raven --extension eris test/ext/error-credits/ec_dynamic_vec.rav
 Raven version 1.x.y
 Verification successful.
 ```
+- Crash Extension (`crash`): crash safety and recovery for programs on durable storage, after [Perennial](https://github.com/mit-pdos/perennial); see [docs/ext/README.md](docs/ext/README.md#crash-extension-crash).
 
 Raven also comes with the Prophecy Extension, which implements _prophecy variables_. This is what plain `raven` (no `--extension` flag, i.e. `--extension default`) activates -- it has no flag of its own, and is mutually exclusive with the ErrorCredits extension above (combining the two is not sound), so it is not active under `--extension eris`. For example:
 ```bash
@@ -186,7 +187,7 @@ Other flags useful during development: `--typeonly` (type-check only), `--verbos
 ### Command-line options
 
 Run `raven --help` for the full, authoritative option list. A few of the most commonly used flags:
-- `--extension=VAL` (`default`, `eris`, or `auto`) — select a front-end extension; `auto` picks it from the extension-specific syntax the program uses.
+- `--extension=VAL` (`default`, `eris`, `crash`, or `auto`) — select a front-end extension; `auto` picks it from the extension-specific syntax the program uses.
 - `--typeonly` — type-check the input without running verification.
 - `--backend=vcg|symbolic` — choose verification condition generation (`vcg`, the default) or symbolic execution (`symbolic`).
 - `--smt-timeout=VAL` (default `10000`) — timeout per SMT query, in ms. Use `0` for no timeout.

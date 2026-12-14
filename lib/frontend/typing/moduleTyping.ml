@@ -127,9 +127,22 @@ let check_alias_field (field : Module.field_def) (target : qual_ident) : Module.
       manifest_field_ghost_error field.field_loc field.field_name
         ~ghost:field.field_is_ghost target ~target_ghost:target_field.field_is_ghost
   in
+  let* ext_hooks = Rewriter.current_ext_hooks in
+  let modifiers exts = List.map exts ~f:ext_hooks.field_ext_to_string in
+  let _ =
+    List.iter (modifiers field.field_ext) ~f:(fun modifier ->
+        if not (List.mem (modifiers target_field.field_ext) modifier ~equal:String.equal)
+        then
+          manifest_field_modifier_error field.field_loc field.field_name modifier target)
+  in
   Rewriter.return
     (Module.FieldDef
-       { field with field_type = target_field.field_type; field_alias = Some target })
+       {
+         field with
+         field_type = target_field.field_type;
+         field_alias = Some target;
+         field_ext = target_field.field_ext;
+       })
 
 (* The constraint [p] of [field], as in `field f: T where p`: a func from `T` to `Bool`,
    for a field whose type is not a resource algebra. *)
@@ -169,6 +182,12 @@ let check_field_constraint (field : Module.field_def) (p : qual_ident) =
 
 let check_field (field : Module.field_def) : Module.symbol t =
   let open Rewriter.Syntax in
+  let* ext_hooks = Rewriter.current_ext_hooks in
+  let* field_ext =
+    Rewriter.List.map field.field_ext ~f:(fun ext ->
+        lift (ext_hooks.type_check_field_ext field ext))
+  in
+  let field = { field with field_ext } in
   match field.field_alias with
   | Some target -> check_alias_field field target
   | None ->

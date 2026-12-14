@@ -1,0 +1,11 @@
+// Durable locations are reached by address, not allocated.
+include "disk.rav"
+
+module Alloc {
+  import Disk._
+
+  proc fresh() returns (x: Ref)
+  {
+    x := new(blk: 0);
+  }
+}

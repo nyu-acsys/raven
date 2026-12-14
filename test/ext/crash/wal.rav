@@ -1,0 +1,67 @@
+include "wal_defs.rav"
+
+module Wal {
+  import Disk._
+  import WalDefs._
+
+  // Logically atomic; commits at the header write.
+  proc write(v0: Int, v1: Int, implicit ghost s0: Int, implicit ghost s1: Int)
+    requires wal()
+    ensures wal()
+    atomic requires contents(s0, s1)
+    atomic ensures contents(v0, v1)
+    crashes wal_crash()
+  {
+    Disk.write(log0, v0);
+    Disk.write(log1, v1);
+    ghost val phi := bindAU();
+    ghost var a0: Int;
+    ghost var a1: Int;
+    a0, a1 := openAU(phi);
+    unfold contents(a0, a1);
+    Disk.write(hdr, 1);
+    loc(hdr).c0 := v0;
+    loc(hdr).c1 := v1;
+    fold contents(v0, v1);
+    commitAU(phi, ());
+    Disk.write(data0, v0);
+    Disk.write(data1, v1);
+    Disk.write(hdr, 0);
+  }
+
+  // Installs a committed entry; may restart after a crash during recovery.
+  recovery proc recover()
+    requires wal_crash()
+    ensures wal()
+    crashes wal_crash()
+  {
+    var h: Int := Disk.read(hdr);
+    if (h != 0) {
+      var l0: Int := Disk.read(log0);
+      var l1: Int := Disk.read(log1);
+      Disk.write(data0, l0);
+      Disk.write(data1, l1);
+      Disk.write(hdr, 0);
+    }
+  }
+
+  // A crash during the call leaves the old or the new contents.
+  proc update(implicit ghost s0: Int, implicit ghost s1: Int)
+    requires wal() && contents(s0, s1)
+    ensures wal() && contents(3, 4)
+    crashes wal_crash() &&
+      (exists a0: Int, a1: Int ::
+        contents(a0, a1) && (a0 == s0 && a1 == s1 || a0 == 3 && a1 == 4))
+  {
+    write(3, 4);
+  }
+
+  proc restart(a0: Int, a1: Int)
+    requires wal_crash() && contents(a0, a1)
+    ensures clean(a0, a1) && half(a0, a1) && contents(a0, a1)
+  {
+    recover();
+    unfold contents(a0, a1);
+    fold contents(a0, a1);
+  }
+}

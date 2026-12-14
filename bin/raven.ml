@@ -174,10 +174,10 @@ let cache_dir =
 
 let extension_mode =
   let doc =
-    "Extension mode: default, eris, or auto. \"auto\" detects the right one from the \
-     input program's own extension-specific syntax before the library, whose sources the \
-     choice picks, is parsed; a program using no extension-specific syntax falls back to \
-     \"default\"."
+    "Extension mode: default, eris, crash, or auto. \"auto\" detects the right one from \
+     the input program's own extension-specific syntax before the library, whose sources \
+     the choice picks, is parsed; a program using no extension-specific syntax falls \
+     back to \"default\"."
   in
   let supported_exts =
     ("auto", "auto") :: List.map ~f:(fun (e, _) -> (e, e)) Ext.ext_map

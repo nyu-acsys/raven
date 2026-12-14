@@ -1,0 +1,17 @@
+// The disk model of the crash tests: synchronous, with physically atomic block reads and
+// writes, assumed rather than verified.
+module Disk {
+  free func addr(r: Ref) returns (a: Int)
+  free func loc(a: Int) returns (r: Ref)
+    ensures addr(r) == a
+
+  durable field blk: Int
+
+  free atomic proc read(a: Int, implicit ghost v: Int, implicit ghost p: Real) returns (r: Int)
+    requires own(loc(a).blk, v, p)
+    ensures own(loc(a).blk, v, p) && r == v
+
+  free atomic proc write(a: Int, v: Int)
+    requires exists w: Int :: own(loc(a).blk, w)
+    ensures own(loc(a).blk, v)
+}

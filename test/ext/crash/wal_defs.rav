@@ -1,0 +1,50 @@
+// A write-ahead log with a single entry, which updates two data blocks atomically with
+// respect to crashes.
+include "disk.rav"
+
+module WalDefs {
+  import Disk._
+
+  val hdr: Int = 0
+  val log0: Int = 1
+  val log1: Int = 2
+  val data0: Int = 3
+  val data1: Int = 4
+
+  // The logical contents, as durable ghost state: half for the client, half for the log.
+  durable ghost field c0: Int
+  durable ghost field c1: Int
+
+  pred contents(s0: Int, s1: Int) {
+    own(loc(hdr).c0, s0, 0.5) && own(loc(hdr).c1, s1, 0.5)
+  }
+
+  inline pred half(s0: Int, s1: Int) {
+    own(loc(hdr).c0, s0, 0.5) && own(loc(hdr).c1, s1, 0.5)
+  }
+
+  // The disk represents (s0, s1) in the data blocks while the header is clear, in the log
+  // blocks once it is set.
+  inline pred disk_rep(s0: Int, s1: Int) {
+    exists h: Int, l0: Int, l1: Int, d0: Int, d1: Int ::
+      own(loc(hdr).blk, h) && own(loc(log0).blk, l0) && own(loc(log1).blk, l1) &&
+      own(loc(data0).blk, d0) && own(loc(data1).blk, d1) &&
+      (h == 0 ? d0 == s0 && d1 == s1 : l0 == s0 && l1 == s1)
+  }
+
+  inline pred clean(s0: Int, s1: Int) {
+    exists l0: Int, l1: Int ::
+      own(loc(hdr).blk, 0) && own(loc(log0).blk, l0) && own(loc(log1).blk, l1) &&
+      own(loc(data0).blk, s0) && own(loc(data1).blk, s1)
+  }
+
+  inline pred wal() {
+    exists t0: Int, t1: Int :: half(t0, t1) && clean(t0, t1)
+  }
+
+  // The same before and after the commit: the ghost contents record which state the disk
+  // represents.
+  inline pred wal_crash() {
+    exists t0: Int, t1: Int :: half(t0, t1) && disk_rep(t0, t1)
+  }
+}

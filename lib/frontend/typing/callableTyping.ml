@@ -193,8 +193,8 @@ let check_alias (callable : Callable.t) target : Module.symbol t =
       || Option.is_some decl.call_decl_bound
       || (not (List.is_empty decl.call_decl_locals))
       || (not (List.is_empty decl.call_decl_loc_params))
-      || decl.call_decl_physical_atomic || decl.call_decl_is_inline
-      || decl.call_decl_is_auto
+      || Callable.is_physical_atomic decl
+      || decl.call_decl_is_inline || decl.call_decl_is_auto
     then fail "A resource alias cannot declare contracts, locals or callable modifiers";
     match callable.call_def with
     | FuncDef { func_body = None } -> ()
@@ -282,7 +282,7 @@ let check_definition (callable : Callable.t) : Module.symbol t =
   let disam_tbl = DisambiguationTbl.push [] in
   let call_decl = Callable.to_decl callable in
   let () =
-    if call_decl.call_decl_physical_atomic then begin
+    if Callable.is_physical_atomic call_decl then begin
       if Poly.(call_decl.call_decl_kind <> Proc) then
         Error.type_error call_decl.call_decl_loc
           "Only procedures may be physically atomic";
@@ -431,6 +431,15 @@ let check_definition (callable : Callable.t) : Module.symbol t =
              }))
   in
 
+  (* Modifiers, such as [atomic], and those extensions define. *)
+  let* call_decl_modifiers =
+    Rewriter.List.map call_decl.call_decl_modifiers ~f:(fun modifier ->
+        lift
+          (ext_hooks.type_check_call_modifier
+             { call_decl_for_ext with call_decl_contract_ext }
+             modifier))
+  in
+
   (* What a procedure or lemma may open, or an abstract resource may depend on. *)
   let* call_decl_bound =
     Rewriter.Option.map call_decl.call_decl_bound
@@ -462,6 +471,7 @@ let check_definition (callable : Callable.t) : Module.symbol t =
       call_decl_precond;
       call_decl_postcond;
       call_decl_contract_ext;
+      call_decl_modifiers;
       call_decl_bound;
       call_decl_ancestry;
       call_decl_loc_params;
@@ -510,7 +520,7 @@ let check_definition (callable : Callable.t) : Module.symbol t =
         func_def
     | ProcDef proc_def ->
         let proc_body =
-          if call_decl.call_decl_physical_atomic then
+          if Callable.is_physical_atomic call_decl then
             Option.map proc_def.proc_body ~f:(fun stmt ->
                 Stmt.mk_block_stmt ~loc:stmt.stmt_loc ~kind:Atomic [ stmt ])
           else proc_def.proc_body

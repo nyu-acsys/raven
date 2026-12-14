@@ -1,0 +1,92 @@
+include "wal_defs.rav"
+
+// Each procedure breaks the write-ahead log's crash safety in one way.
+module WalFail {
+  import Disk._
+  import WalDefs._
+
+  // Commits before the second log block is written.
+  proc commit_early(v0: Int, v1: Int, implicit ghost s0: Int, implicit ghost s1: Int)
+    requires wal()
+    ensures wal()
+    atomic requires contents(s0, s1)
+    atomic ensures contents(v0, v1)
+    crashes wal_crash()
+  {
+    Disk.write(log0, v0);
+    ghost val phi := bindAU();
+    ghost var a0: Int;
+    ghost var a1: Int;
+    a0, a1 := openAU(phi);
+    unfold contents(a0, a1);
+    Disk.write(hdr, 1);
+    loc(hdr).c0 := v0;
+    loc(hdr).c1 := v1;
+    fold contents(v0, v1);
+    commitAU(phi, ());
+    Disk.write(log1, v1);
+    Disk.write(data0, v0);
+    Disk.write(data1, v1);
+    Disk.write(hdr, 0);
+  }
+
+  // Clears the header before the second data block is installed.
+  proc clear_early(v0: Int, v1: Int, implicit ghost s0: Int, implicit ghost s1: Int)
+    requires wal()
+    ensures wal()
+    atomic requires contents(s0, s1)
+    atomic ensures contents(v0, v1)
+    crashes wal_crash()
+  {
+    Disk.write(log0, v0);
+    Disk.write(log1, v1);
+    ghost val phi := bindAU();
+    ghost var a0: Int;
+    ghost var a1: Int;
+    a0, a1 := openAU(phi);
+    unfold contents(a0, a1);
+    Disk.write(hdr, 1);
+    loc(hdr).c0 := v0;
+    loc(hdr).c1 := v1;
+    fold contents(v0, v1);
+    commitAU(phi, ());
+    Disk.write(data0, v0);
+    Disk.write(hdr, 0);
+    Disk.write(data1, v1);
+  }
+
+  // Updates the ghost contents before the entry is logged.
+  proc early_ghost_update(v0: Int, v1: Int)
+    requires wal() && contents(0, 0)
+    ensures wal() && contents(v0, v1)
+    crashes wal_crash()
+  {
+    unfold contents(0, 0);
+    loc(hdr).c0 := v0;
+    loc(hdr).c1 := v1;
+    fold contents(v0, v1);
+    Disk.write(log0, v0);
+    Disk.write(log1, v1);
+    Disk.write(hdr, 1);
+    Disk.write(data0, v0);
+    Disk.write(data1, v1);
+    Disk.write(hdr, 0);
+  }
+
+  // A crash during the call may also leave the old contents.
+  proc update(implicit ghost s0: Int, implicit ghost s1: Int)
+    requires wal() && contents(s0, s1)
+    ensures wal() && contents(3, 4)
+    crashes wal_crash() && contents(3, 4)
+  {
+    WalFail.commit_early(3, 4);
+  }
+
+  // Recovery whose precondition its crash condition does not entail.
+  recovery proc recover()
+    requires wal()
+    ensures wal()
+    crashes wal_crash()
+  {
+  }
+}

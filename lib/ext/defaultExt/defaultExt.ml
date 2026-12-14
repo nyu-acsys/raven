@@ -59,6 +59,18 @@ module DefaultExt = struct
   let expr_ext_literal_accepts_type _ _ = Rewriter.return true
   let stmt_ext_is_recognized (_ : Stmt.stmt_ext) = false
   let contract_ext_is_recognized (_ : Stmt.contract_ext) = false
+  let field_ext_is_recognized (_ : Module.field_ext) = false
+  let call_modifier_is_recognized (_ : Callable.call_modifier) = false
+
+  let call_modifier_to_string : Callable.call_modifier -> string = function
+    | Callable.Atomic -> "atomic"
+    | _ ->
+        Error.internal_error Loc.dummy
+          "unhandled callable modifier (no active extension recognizes this modifier)"
+
+  let field_ext_to_string (_ : Module.field_ext) : string =
+    Error.internal_error Loc.dummy
+      "unhandled field modifier (no active extension recognizes this modifier)"
 
   (* Rewriter *)
   let expr_ext_rewrite_types ~(f : type_expr -> type_expr Rewriter.t) expr_ext =
@@ -171,6 +183,30 @@ module DefaultExt = struct
           "unhandled contract extension reached type-checking (no active extension \
            recognizes this contract clause)"
 
+  let type_check_field_ext (field : Module.field_def) (field_ext : Module.field_ext) =
+    let open Rewriter.Syntax in
+    let* ext_hooks = Rewriter.current_ext_hooks in
+    match ext_hooks.suggest_extension_for_field_ext field_ext with
+    | Some ext_name -> extension_mismatch_error field.field_loc ext_name "field modifier"
+    | None ->
+        Error.internal_error field.field_loc
+          "unhandled field modifier reached type-checking (no active extension \
+           recognizes it)"
+
+  let type_check_call_modifier (decl : Callable.call_decl)
+      (modifier : Callable.call_modifier) =
+    let open Rewriter.Syntax in
+    match modifier with
+    | Callable.Atomic -> Rewriter.return modifier
+    | _ -> (
+        let* ext_hooks = Rewriter.current_ext_hooks in
+        match ext_hooks.suggest_extension_for_call_modifier modifier with
+        | Some ext_name -> extension_mismatch_error decl.call_decl_loc ext_name "modifier"
+        | None ->
+            Error.internal_error decl.call_decl_loc
+              "unhandled callable modifier reached type-checking (no active extension \
+               recognizes it)")
+
   let rewrite_module ~same_scc:_ (m : Module.t) : Module.t Rewriter.t = Rewriter.return m
 
   (* Base of the chain: no more extensions to check group compatibility for. *)
@@ -206,6 +242,8 @@ module DefaultExt = struct
   let rewrite_contract_ext_loop_transfer ~(subst : expr -> expr) (tag : Stmt.contract_ext)
       : Stmt.contract_ext =
     tag
+
+  let rewrite_structured_module (m : Module.t) : Module.t Rewriter.t = Rewriter.return m
 
   (* --------------------- *)
   (* --- DO NOT MODIFY --- *)

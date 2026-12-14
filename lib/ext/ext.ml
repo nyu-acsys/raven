@@ -2,9 +2,9 @@ open Base
 open Ast
 open Util
 
-type supported_extensions = DefaultExt | ErisExt | ProphecyExt
+type supported_extensions = DefaultExt | ErisExt | ProphecyExt | CrashExt
 
-let ext_map = [ ("default", ProphecyExt); ("eris", ErisExt) ]
+let ext_map = [ ("default", ProphecyExt); ("eris", ErisExt); ("crash", CrashExt) ]
 
 module DefaultExtInstance = DefaultExt.DefaultExt
 
@@ -38,10 +38,15 @@ module ProphecyExtInstance = ProphecyExt.ProphecyExt (ArrayExtInstance)
 module ErrorCreditsExtInstance = ErrorCreditsExt.ErrorCreditsExt (ArrayExtInstance)
 module SampleExtInstance = SampleExt.SampleExt (ErrorCreditsExtInstance)
 
+(* Crash reasoning: not combined with prophecies, whose interaction with crashes has no
+   soundness argument yet. *)
+module CrashExtInstance = CrashExt.CrashExt (ArrayExtInstance)
+
 let module_map ext =
   match ext with
   | DefaultExt -> (module RavenCore : ExtApi.Ext)
   | ErisExt -> (module ErrorCreditsExtInstance : ExtApi.Ext)
+  | CrashExt -> (module CrashExtInstance : ExtApi.Ext)
   | ProphecyExt -> (module ProphecyExtInstance : ExtApi.Ext)
 
 (** Every chain reachable through a `--extension` flag, paired with that flag's name --
@@ -75,6 +80,15 @@ let suggest_extension_for_contract_ext (contract_ext : Stmt.contract_ext) : stri
     (fun (module M : ExtApi.Ext) -> M.contract_ext_is_recognized)
     contract_ext
 
+let suggest_extension_for_field_ext (field_ext : Module.field_ext) : string option =
+  suggest_extension (fun (module M : ExtApi.Ext) -> M.field_ext_is_recognized) field_ext
+
+let suggest_extension_for_call_modifier (modifier : Callable.call_modifier) :
+    string option =
+  suggest_extension
+    (fun (module M : ExtApi.Ext) -> M.call_modifier_is_recognized)
+    modifier
+
 (** Extension-specific syntax tags found while walking a program's parsed (but not yet
     type-checked) AST -- see [collect_ext_tags]. Carries a location so [resolve_extension]
     can point at where a conflicting tag was found. *)
@@ -82,11 +96,15 @@ type ext_tag =
   | TypeTag of Type.type_ext * Loc.t
   | ExprTag of Expr.expr_ext * Loc.t
   | StmtTag of Stmt.stmt_ext * Loc.t
+  | ContractTag of Stmt.contract_ext * Loc.t
+  | FieldTag of Module.field_ext * Loc.t
+  | CallTag of Callable.call_modifier * Loc.t
 
 (** Walks every type/expression/statement in [m], recording each [TypeExt]/[ExprExt]/
     [BasicStmtExt]/[StmtExt] leaf it finds -- the wrapper constructors all
     extension-specific syntax funnels through (see [Type.type_ext]/[Expr.expr_ext]/
-    [Stmt.stmt_ext] in astDef.ml).
+    [Stmt.stmt_ext] in astDef.ml) -- and the contract clauses, field modifiers and
+    callable modifiers extensions define.
 
     [m] is freshly parsed, not yet type-checked, so its symbol table has none of the
     per-callable/per-module scopes [Typing.check_module] would normally have created. That
@@ -103,10 +121,7 @@ type ext_tag =
     a pre-existing scope (see [collect_stmt]'s own doc comment on the one caveat).
 
     Also walks every module-instantiation argument (a functor application's [TypeArg] can
-    itself be extension syntax, e.g. instantiating a generic RA with a `Proph[..]` type),
-    but not [Stmt.contract_ext]: today only [DecreasesExt] defines any constructor of it,
-    and that's folded into every chain alike (see [ext_map] above), so it never
-    discriminates between them.
+    itself be extension syntax, e.g. instantiating a generic RA with a `Proph[..]` type).
 
     Runs before any chain is chosen, so it can't call into any `--extension`-specific
     hook; it only pattern-matches the wrapper constructors themselves. Accumulates into a
@@ -139,14 +154,30 @@ let collect_ext_tags (m : Module.t) : ext_tag list =
      configured" error since no chain is chosen yet -- so [StmtExt] is intercepted here
      before ever reaching [rewrite_expressions_top], the same "not recursed into"
      treatment [Rewriter.Stmt.descend]'s own doc comment gives it. *)
+  let collect_contract_ext loc contract_ext =
+    tags := ContractTag (contract_ext, loc) :: !tags
+  in
+  (* A loop's contract clauses are intercepted like [StmtExt]: walking them needs a
+     chain's hook. *)
   let rec collect_stmt s =
     (match s.Stmt.stmt_desc with
     | StmtExt stmt_ext -> tags := StmtTag (stmt_ext, Stmt.to_loc s) :: !tags
     | Basic (BasicStmtExt (stmt_ext, _)) ->
         tags := StmtTag (stmt_ext, Stmt.to_loc s) :: !tags
+    | Loop loop ->
+        List.iter loop.loop_contract_ext ~f:(collect_contract_ext (Stmt.to_loc s))
     | _ -> ());
     match s.Stmt.stmt_desc with
     | StmtExt _ -> Rewriter.return s
+    | Loop loop ->
+        let* (_ : expr list) =
+          Rewriter.List.map loop.loop_contract ~f:(fun spec ->
+              collect_expr spec.spec_form)
+        in
+        let* (_ : expr) = collect_expr loop.loop_test in
+        let* (_ : Stmt.t) = collect_stmt loop.loop_prebody in
+        let+ (_ : Stmt.t) = collect_stmt loop.loop_postbody in
+        s
     | _ -> Rewriter.Stmt.rewrite_expressions_top ~f:collect_expr ~c:collect_stmt s
   in
   (* [Rewriter.List.fold_left], not [List.iter]: nothing here needs the accumulator, but
@@ -173,6 +204,10 @@ let collect_ext_tags (m : Module.t) : ext_tag list =
         each (Module.application_args application) ~f:collect_module_inst_arg
   in
   let collect_callable (c : Callable.t) =
+    List.iter c.call_decl.call_decl_contract_ext
+      ~f:(collect_contract_ext c.call_decl.call_decl_loc);
+    List.iter c.call_decl.call_decl_modifiers ~f:(fun modifier ->
+        tags := CallTag (modifier, c.call_decl.call_decl_loc) :: !tags);
     let* () = each c.call_decl.call_decl_formals ~f:collect_var_decl in
     let* () = each c.call_decl.call_decl_returns ~f:collect_var_decl in
     let* () = each c.call_decl.call_decl_locals ~f:collect_var_decl in
@@ -207,6 +242,8 @@ let collect_ext_tags (m : Module.t) : ext_tag list =
         let+ (_ : type_expr) = collect_type dd.destr_return_type in
         ()
     | FieldDef fd ->
+        List.iter fd.field_ext ~f:(fun field_ext ->
+            tags := FieldTag (field_ext, fd.field_loc) :: !tags);
         let+ (_ : type_expr) = collect_type fd.field_type in
         ()
     | MaskDef md -> each md.mask_formals ~f:collect_var_decl
@@ -249,6 +286,9 @@ let chains_recognizing (tag : ext_tag) : string list =
         | TypeTag (t, _) -> M.type_ext_is_recognized t
         | ExprTag (e, _) -> M.expr_ext_is_recognized e
         | StmtTag (s, _) -> M.stmt_ext_is_recognized s
+        | ContractTag (c, _) -> M.contract_ext_is_recognized c
+        | FieldTag (f, _) -> M.field_ext_is_recognized f
+        | CallTag (c, _) -> M.call_modifier_is_recognized c
       in
       Option.some_if recognized name)
 
@@ -264,6 +304,9 @@ let resolve_extension (tags : ext_tag list) : string option =
     | TypeTag (_, loc) -> (loc, "type")
     | ExprTag (_, loc) -> (loc, "expression")
     | StmtTag (_, loc) -> (loc, "statement")
+    | ContractTag (_, loc) -> (loc, "contract clause")
+    | FieldTag (_, loc) -> (loc, "field modifier")
+    | CallTag (_, loc) -> (loc, "modifier")
   in
   let all_chains = List.map known_extensions ~f:fst in
   let names chains = String.concat ~sep:" or " chains in
@@ -317,6 +360,12 @@ let to_ext_hooks (ext : (module ExtApi.Ext)) : Ast.Rewriter.ext_hooks =
     expr_ext_literal_accepts_type = Ext.expr_ext_literal_accepts_type;
     pr_basic_stmt_ext = Ext.pr_basic_stmt_ext;
     contract_ext_to_string = Ext.contract_ext_to_string;
+    field_ext_to_string = Ext.field_ext_to_string;
+    field_ext_is_recognized = Ext.field_ext_is_recognized;
+    type_check_field_ext = Ext.type_check_field_ext;
+    call_modifier_to_string = Ext.call_modifier_to_string;
+    call_modifier_is_recognized = Ext.call_modifier_is_recognized;
+    type_check_call_modifier = Ext.type_check_call_modifier;
     basic_stmt_ext_symbols = Ext.basic_stmt_ext_symbols;
     basic_stmt_ext_local_vars_modified = Ext.basic_stmt_ext_local_vars_modified;
     basic_stmt_ext_fields_accessed = Ext.basic_stmt_ext_fields_accessed;
@@ -329,6 +378,8 @@ let to_ext_hooks (ext : (module ExtApi.Ext)) : Ast.Rewriter.ext_hooks =
     suggest_extension_for_expr_ext;
     suggest_extension_for_stmt_ext;
     suggest_extension_for_contract_ext;
+    suggest_extension_for_field_ext;
+    suggest_extension_for_call_modifier;
     stmt_ext_contents = Ext.stmt_ext_contents;
     expr_ext_rewrite_types = Ext.expr_ext_rewrite_types;
     basic_stmt_ext_rewrite_types = Ext.basic_stmt_ext_rewrite_types;
@@ -353,4 +404,5 @@ let to_ext_hooks (ext : (module ExtApi.Ext)) : Ast.Rewriter.ext_hooks =
     rewrite_contract_ext_call = Ext.rewrite_contract_ext_call;
     rewrite_callable_entry = Ext.rewrite_callable_entry;
     rewrite_contract_ext_loop_transfer = Ext.rewrite_contract_ext_loop_transfer;
+    rewrite_structured_module = Ext.rewrite_structured_module;
   }

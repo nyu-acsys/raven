@@ -32,6 +32,12 @@
   (copy %{deps} %{target})))
 
 (rule
+ (target crashExt_parser.mly)
+ (deps ../../ext/crashExt/crashExt_parser.mly)
+ (action
+  (copy %{deps} %{target})))
+
+(rule
  (target matchExt_parser.mly)
  (deps ../../ext/matchExt/matchExt_parser.mly)
  (action
@@ -45,6 +51,7 @@
   sampleExt_parser
   decreasesExt_parser
   assertWithExt_parser
-  matchExt_parser)
+  matchExt_parser
+  crashExt_parser)
  (merge_into parser)
  (flags --strict --explain))

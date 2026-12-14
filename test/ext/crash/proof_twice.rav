@@ -1,0 +1,15 @@
+// A crash point has at most one proof.
+include "disk.rav"
+
+module Twice {
+  import Disk._
+
+  proc p()
+    requires own(loc(0).blk, 0)
+    crashes exists v: Int :: own(loc(0).blk, v)
+  {
+    crash with { }
+    crash with { }
+    Disk.write(0, 1);
+  }
+}

@@ -77,6 +77,13 @@ module type Ext = sig
     Stmt.ext_printers -> Stdlib.Format.formatter -> Stmt.stmt_ext -> expr list -> unit
 
   val contract_ext_to_string : Stmt.contract_ext -> string
+
+  val field_ext_to_string : Module.field_ext -> string
+  (** The modifier as written, e.g. [durable]. *)
+
+  val call_modifier_to_string : Callable.call_modifier -> string
+  (** The modifier as written before the callable's kind, e.g. [atomic]. *)
+
   val basic_stmt_ext_symbols : Stmt.stmt_ext -> QualIdentSet.t
   val basic_stmt_ext_local_vars_modified : Stmt.stmt_ext -> expr list -> ident list
   val basic_stmt_ext_fields_accessed : Stmt.stmt_ext -> expr list -> qual_ident list
@@ -126,6 +133,8 @@ module type Ext = sig
   val expr_ext_is_recognized : Expr.expr_ext -> bool
   val stmt_ext_is_recognized : Stmt.stmt_ext -> bool
   val contract_ext_is_recognized : Stmt.contract_ext -> bool
+  val field_ext_is_recognized : Module.field_ext -> bool
+  val call_modifier_is_recognized : Callable.call_modifier -> bool
 
   (* Rewriter *)
   val expr_ext_rewrite_types :
@@ -260,6 +269,16 @@ module type Ext = sig
       into, since loop contracts are type-checked before that rewrite runs but share the
       same formal-scope shape). Takes and returns a whole [contract_ext] value. *)
 
+  val type_check_field_ext :
+    Module.field_def -> Module.field_ext -> Module.field_ext Rewriter.t
+  (** Checks a modifier an extension defines for a field declaration. The base of the
+      chain rejects every modifier, suggesting the extension that defines it. *)
+
+  val type_check_call_modifier :
+    Callable.call_decl -> Callable.call_modifier -> Callable.call_modifier Rewriter.t
+  (** Checks a modifier of a callable declaration. The base of the chain accepts [atomic]
+      and rejects every other modifier, suggesting the extension that defines it. *)
+
   val check_contract_ext_group_compatible : Callable.call_decl list -> unit Rewriter.t
   (** Called once for every group of mutually-recursive callables (a strongly-connected
       component of the call graph with more than one member) found in a module, given
@@ -354,6 +373,12 @@ module type Ext = sig
       after, since substituting a bare-identifier expression replaces the whole node. Pure
       and total: default (no active contract extension, or a tag the extension doesn't
       recognize) is the identity. *)
+
+  val rewrite_structured_module : Module.t -> Module.t Rewriter.t
+  (** Rewrites a typed module before elaboration turns its loops into procedures, for
+      rewrites of structured control flow: statements added to a loop's body move with it
+      into the loop's procedure, and the variables they use become its parameters. Runs
+      before [rewrite_module]. The default is the identity. *)
 
   val lib_sources : (lib_unit * (string * string)) list
 end

@@ -1,0 +1,16 @@
+// A crash proof needs a crash point after it in its branch.
+include "disk.rav"
+
+module Dangling {
+  import Disk._
+
+  proc p(b: Bool)
+    requires own(loc(0).blk, 0)
+    crashes exists v: Int :: own(loc(0).blk, v)
+  {
+    if (b) {
+      crash with { }
+    }
+    Disk.write(0, 1);
+  }
+}

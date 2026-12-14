@@ -2048,7 +2048,7 @@ let rewrite_au_cmnds (stmt : Stmt.t) : (Stmt.t, atomicity_check) Rewriter.t_ext 
         let deferred =
           call_desc.call_is_spawn
           || Callable.is_atomic call_decl
-             && (not call_decl.call_decl_physical_atomic)
+             && (not (Callable.is_physical_atomic call_decl))
              && defers_ordinary_post call_decl atomicity_state
         in
         let retain mask = if deferred then [] else mask in
@@ -2093,7 +2093,7 @@ let rewrite_au_cmnds (stmt : Stmt.t) : (Stmt.t, atomicity_check) Rewriter.t_ext 
           }
         in
 
-        if call_decl.call_decl_physical_atomic && not call_desc.call_is_spawn then
+        if Callable.is_physical_atomic call_decl && not call_desc.call_is_spawn then
           let atomicity_state = take_atomic_step ~loc atomicity_state in
           let* _ = Rewriter.set_user_state atomicity_state in
           Rewriter.return
@@ -2124,7 +2124,8 @@ let rewrite_au_cmnds (stmt : Stmt.t) : (Stmt.t, atomicity_check) Rewriter.t_ext 
                (availability_asserts @ reentrancy_asserts @ abort_stmts @ call_stmts))
         else
           let atomicity_state, flag_stmts =
-            (if Callable.is_atomic call_decl && not call_decl.call_decl_physical_atomic
+            (if
+               Callable.is_atomic call_decl && not (Callable.is_physical_atomic call_decl)
              then take_atomic_step ~loc atomicity_state
              else take_non_atomic_step ~loc atomicity_state)
             |> mark_ghost_update ~loc

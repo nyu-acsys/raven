@@ -1,0 +1,13 @@
+// A manifest field implementing an interface's field has the modifiers the interface
+// declares for it.
+interface Store {
+  durable field content: Int
+}
+
+module Volatile {
+  field cell: Int
+}
+
+module Impl : Store {
+  field content = Volatile.cell
+}

@@ -3293,10 +3293,20 @@ module Callable = struct
     List.map clause.bound_entries ~f:(fun (head, args) ->
         (head, List.take_while args ~f:(fun e -> not (is_opens_wildcard e))))
 
+  type call_modifier = ..
+  (** Modifiers written before a callable's kind: [atomic], and those extensions define.
+  *)
+
+  (** A procedure whose call is one physical atomic step. *)
+  type call_modifier += Atomic
+
+  let default_call_modifier_to_string : call_modifier -> string = function
+    | Atomic -> "atomic"
+    | _ -> "[ext]"
+
   type call_decl = {
     call_decl_kind : call_kind;  (** kind of declaration *)
-    call_decl_physical_atomic : bool;
-        (** Whether a procedure call is one physical atomic step. *)
+    call_decl_modifiers : call_modifier list;  (** in source order *)
     call_decl_name : ident;  (** internal declaration identity *)
     call_decl_alias : QualIdent.t option;
         (** A resource alias denotes the target predicate or invariant. *)
@@ -3354,7 +3364,8 @@ module Callable = struct
       [StmtExt] leaves (see [Type.make_printers]/[Expr.make_printers]/
       [Stmt.make_printers], which this composes). *)
   let make_printers_with_names ~names ~pr_type_ext ~type_ext_to_name ~expr_ext_to_string
-      ~pr_expr_ext ~pr_basic_stmt_ext ~pr_stmt_ext ~contract_ext_to_string =
+      ~pr_expr_ext ~pr_basic_stmt_ext ~pr_stmt_ext ~contract_ext_to_string
+      ~call_modifier_to_string =
     let module Ident = struct
       include Ident
 
@@ -3425,7 +3436,12 @@ module Callable = struct
         | Lemma -> if has_body then "lemma" else "axiom"
         | Invariant -> "inv"
       in
-      let kind = if call_decl.call_decl_physical_atomic then "atomic " ^ kind else kind in
+      let kind =
+        String.concat
+          (List.map call_decl.call_decl_modifiers ~f:(fun modifier ->
+               call_modifier_to_string modifier ^ " "))
+        ^ kind
+      in
       let pr_returns ppf = function
         | [] -> ()
         | rs -> fprintf ppf "returns (@[<0>%a@])" Expr.pr_var_decl_list rs
@@ -3487,7 +3503,9 @@ module Callable = struct
             match pdef.proc_body with
             | Some
                 ({ stmt_desc = Block ({ block_kind = Atomic; _ } as block); _ } as stmt)
-              when call_decl.call_decl_physical_atomic ->
+              when List.exists call_decl.call_decl_modifiers ~f:(function
+                     | Atomic -> true
+                     | _ -> false) ->
                 Some { stmt with stmt_desc = Block { block with block_kind = Regular } }
             | body -> body
           in
@@ -3498,10 +3516,10 @@ module Callable = struct
     (pr_call_decl_specs, pr_call_decl, pr)
 
   let make_printers ~pr_type_ext ~type_ext_to_name ~expr_ext_to_string ~pr_expr_ext
-      ~pr_basic_stmt_ext ~pr_stmt_ext ~contract_ext_to_string =
+      ~pr_basic_stmt_ext ~pr_stmt_ext ~contract_ext_to_string ~call_modifier_to_string =
     make_printers_with_names ~names:SourceNames.default ~pr_type_ext ~type_ext_to_name
       ~expr_ext_to_string ~pr_expr_ext ~pr_basic_stmt_ext ~pr_stmt_ext
-      ~contract_ext_to_string
+      ~contract_ext_to_string ~call_modifier_to_string
 
   let pr_call_decl_specs, pr_call_decl, pr =
     make_printers ~pr_type_ext:Type.default_pr_type_ext
@@ -3511,6 +3529,7 @@ module Callable = struct
       ~pr_basic_stmt_ext:Stmt.default_pr_basic_stmt_ext
       ~pr_stmt_ext:Stmt.default_pr_stmt_ext
       ~contract_ext_to_string:Stmt.default_contract_ext_to_string
+      ~call_modifier_to_string:default_call_modifier_to_string
 
   (** Auxiliary functions *)
 
@@ -3533,7 +3552,7 @@ module Callable = struct
       ?(loc_params = []) () : call_decl =
     {
       call_decl_kind = kind;
-      call_decl_physical_atomic = physical_atomic;
+      call_decl_modifiers = (if physical_atomic then [ Atomic ] else []);
       call_decl_name = name;
       call_decl_source_name = None;
       call_decl_alias = alias;
@@ -3648,6 +3667,10 @@ module Callable = struct
   let is_atomic c =
     List.exists (c.call_decl_precond @ c.call_decl_postcond) ~f:(fun spec ->
         spec.spec_atomic)
+
+  (** Whether a call of [c] is one physical atomic step. *)
+  let is_physical_atomic c =
+    List.exists c.call_decl_modifiers ~f:(function Atomic -> true | _ -> false)
 
   (** The unqualified names in [c]: its parameters, locals, bound variables and the
       variables its statements use, those of extension statements as [stmt_ext_contents]
@@ -4243,6 +4266,11 @@ module Module = struct
     mod_inst_loc : location;
   }
 
+  type field_ext = ..
+  (** Field modifiers that extensions define, like [contract_ext] for callables. *)
+
+  let default_field_ext_to_string : field_ext -> string = fun _ -> "[ext]"
+
   type field_def = {
     field_name : ident;
     field_type : type_expr;
@@ -4254,6 +4282,8 @@ module Module = struct
             (heaps are keyed by field name, see [HeapNames.field_heap_name]). Passes that
             generate per-field artifacts must therefore skip it. *)
     field_alias : QualIdent.t option;
+    field_ext : field_ext list;
+        (** Extension-defined modifiers, written before [field]; see [field_ext]. *)
     field_constraint : QualIdent.t option;
         (** The func that every value of the field satisfies, as [p] in
             [field f: Int where p]: part of the validity of the field's fractional
@@ -4397,7 +4427,8 @@ module Module = struct
       [StmtExt] leaves (see [Type.make_printers]/[Expr.make_printers]/
       [Stmt.make_printers]/[Callable.make_printers], which this composes). *)
   let make_printers_with_names ~names ~pr_type_ext ~type_ext_to_name ~expr_ext_to_string
-      ~pr_expr_ext ~pr_basic_stmt_ext ~pr_stmt_ext ~contract_ext_to_string =
+      ~pr_expr_ext ~pr_basic_stmt_ext ~pr_stmt_ext ~contract_ext_to_string
+      ~field_ext_to_string ~call_modifier_to_string =
     let module Ident = struct
       include Ident
 
@@ -4431,7 +4462,7 @@ module Module = struct
     let _, _, callable_pr =
       Callable.make_printers_with_names ~names ~pr_type_ext ~type_ext_to_name
         ~expr_ext_to_string ~pr_expr_ext ~pr_basic_stmt_ext ~pr_stmt_ext
-        ~contract_ext_to_string
+        ~contract_ext_to_string ~call_modifier_to_string
     in
     let module Callable = struct
       include Callable
@@ -4591,7 +4622,10 @@ module Module = struct
       | FieldDef field_def ->
           begin match field_def.field_alias with
           | Some target ->
-              fprintf ppf "@[%sfield %a = %a@]"
+              fprintf ppf "@[%s%sfield %a = %a@]"
+                (String.concat
+                   (List.map field_def.field_ext ~f:(fun ext ->
+                        field_ext_to_string ext ^ " ")))
                 (if field_def.field_is_ghost then "ghost " else "")
                 Ident.pr field_def.field_name QualIdent.pr target
           | None ->
@@ -4600,7 +4634,10 @@ module Module = struct
                 | App (Fld, [ typ ], _) -> typ
                 | typ -> typ
               in
-              fprintf ppf "@[%sfield %a: %a%a@]"
+              fprintf ppf "@[%s%sfield %a: %a%a@]"
+                (String.concat
+                   (List.map field_def.field_ext ~f:(fun ext ->
+                        field_ext_to_string ext ^ " ")))
                 (if field_def.field_is_ghost then "ghost " else "")
                 Ident.pr field_def.field_name Type.pr field_type
                 (fun ppf -> Option.iter ~f:(fprintf ppf " where %a" QualIdent.pr))
@@ -4626,10 +4663,11 @@ module Module = struct
     (pr, pr_instr, pr_instr_list, pr_symbol)
 
   let make_printers ~pr_type_ext ~type_ext_to_name ~expr_ext_to_string ~pr_expr_ext
-      ~pr_basic_stmt_ext ~pr_stmt_ext ~contract_ext_to_string =
+      ~pr_basic_stmt_ext ~pr_stmt_ext ~contract_ext_to_string ~field_ext_to_string
+      ~call_modifier_to_string =
     make_printers_with_names ~names:SourceNames.default ~pr_type_ext ~type_ext_to_name
       ~expr_ext_to_string ~pr_expr_ext ~pr_basic_stmt_ext ~pr_stmt_ext
-      ~contract_ext_to_string
+      ~contract_ext_to_string ~field_ext_to_string ~call_modifier_to_string
 
   let pr, pr_instr, pr_instr_list, pr_symbol =
     make_printers ~pr_type_ext:Type.default_pr_type_ext
@@ -4639,6 +4677,8 @@ module Module = struct
       ~pr_basic_stmt_ext:Stmt.default_pr_basic_stmt_ext
       ~pr_stmt_ext:Stmt.default_pr_stmt_ext
       ~contract_ext_to_string:Stmt.default_contract_ext_to_string
+      ~field_ext_to_string:default_field_ext_to_string
+      ~call_modifier_to_string:Callable.default_call_modifier_to_string
 
   let to_string m = Print.string_of_format pr m
   let print chan m = Print.print_of_format pr m chan
@@ -4866,20 +4906,22 @@ module Symbol = struct
   let set_free = Module.set_symbol_free
 
   let make_printers_with_names ~names ~pr_type_ext ~type_ext_to_name ~expr_ext_to_string
-      ~pr_expr_ext ~pr_basic_stmt_ext ~pr_stmt_ext ~contract_ext_to_string =
+      ~pr_expr_ext ~pr_basic_stmt_ext ~pr_stmt_ext ~contract_ext_to_string
+      ~field_ext_to_string ~call_modifier_to_string =
     let _, _, _, pr_symbol =
       Module.make_printers_with_names ~names ~pr_type_ext ~type_ext_to_name
         ~expr_ext_to_string ~pr_expr_ext ~pr_basic_stmt_ext ~pr_stmt_ext
-        ~contract_ext_to_string
+        ~contract_ext_to_string ~field_ext_to_string ~call_modifier_to_string
     in
     let to_string m = Print.string_of_format pr_symbol m in
     (pr_symbol, to_string)
 
   let make_printers ~pr_type_ext ~type_ext_to_name ~expr_ext_to_string ~pr_expr_ext
-      ~pr_basic_stmt_ext ~pr_stmt_ext ~contract_ext_to_string =
+      ~pr_basic_stmt_ext ~pr_stmt_ext ~contract_ext_to_string ~field_ext_to_string
+      ~call_modifier_to_string =
     make_printers_with_names ~names:SourceNames.default ~pr_type_ext ~type_ext_to_name
       ~expr_ext_to_string ~pr_expr_ext ~pr_basic_stmt_ext ~pr_stmt_ext
-      ~contract_ext_to_string
+      ~contract_ext_to_string ~field_ext_to_string ~call_modifier_to_string
 
   let pr, to_string =
     make_printers ~pr_type_ext:Type.default_pr_type_ext
@@ -4889,6 +4931,8 @@ module Symbol = struct
       ~pr_basic_stmt_ext:Stmt.default_pr_basic_stmt_ext
       ~pr_stmt_ext:Stmt.default_pr_stmt_ext
       ~contract_ext_to_string:Stmt.default_contract_ext_to_string
+      ~field_ext_to_string:Module.default_field_ext_to_string
+      ~call_modifier_to_string:Callable.default_call_modifier_to_string
 end
 
 module Predefs = struct

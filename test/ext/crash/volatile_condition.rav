@@ -1,0 +1,18 @@
+// A crash condition may only mention durable state.
+include "disk.rav"
+
+module Volatile {
+  import Disk._
+
+  field cache: Int
+
+  pred cached(x: Ref) {
+    exists v: Int :: own(x.cache, v)
+  }
+
+  proc p(x: Ref)
+    requires cached(x)
+    crashes cached(x)
+  {
+  }
+}
