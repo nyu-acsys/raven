@@ -88,7 +88,8 @@ interface BPlusTree[Key: Library.OrderedType] : NodeImpl {
     && AN.A.arr(chlds, cmap)
   }
 
-  lemma nodeSepStar(n: Ref, c1: Set[K], c2: Set[K], i_n1: Flow_K, i_n2: Flow_K)
+  lemma nodeSepStar(n: Ref, implicit ghost c1: Set[K], implicit ghost c2: Set[K],
+    implicit ghost i_n1: Flow_K, implicit ghost i_n2: Flow_K)
     requires node(n, c1, i_n1) && node(n, c2, i_n2)
     ensures false
   {
@@ -143,7 +144,7 @@ interface BPlusTree[Key: Library.OrderedType] : NodeImpl {
   /*Initialize a new root node */
   proc createRoot()
     returns (r: Ref, implicit ghost g_i: Flow_K)
-    ensures own(r.lock, 0)
+    ensures own(r.lock, false)
     ensures globalRes(r, {}, g_i) && g_i.dom == {r}
     ensures nodePred(r, r, {}, g_i) 
   {
@@ -159,7 +160,7 @@ interface BPlusTree[Key: Library.OrderedType] : NodeImpl {
       rangeUb: none, 
       keys: ka, 
       ptrs: pa,
-      lock: 0,
+      lock: false,
       authFlow: AuthFlow_K.auth_frag(flow_id, flow_id),
       authKS: AuthKeyset_K.auth_frag(ks_r, ks_r),
       authSet: AuthSetRef.auth(SetRefRA.set({}))

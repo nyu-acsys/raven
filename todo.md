@@ -35,8 +35,9 @@
 - [x] Improve the error for several results passed to `commitAU` without a tuple:
     `commitAU(phi, ok, txn)` reads `ok` as the procedure's arguments and reports a
     type mismatch; suggest `commitAU(phi, (ok, txn))`.
-- [ ] Repair or retire `test/concurrent/templates/give-up-simplified.rav`: it has no
+- [x] Repair or retire `test/concurrent/templates/give-up-simplified.rav`: it has no
     test; it type-checks now, but `traverse` and its callers fail verification.
+    Repaired; it replaces `give-up.rav`.
 - [x] Report an unknown operator as such: `<==>` gives "Ambiguous function name in
     (1 candidates)".
 - [x] Unfolding an inline predicate gives a diagnostic labeled `[Warning]` whose text
@@ -61,6 +62,9 @@
 - [ ] Recognize specialized functor conformance when passing an opaque `F[X]`
     instance to a parameter constrained by a named interface alias `I[X]`, where
     `F[A] :> I[A]`. Passing the functor itself to an `I` parameter works.
+    A transparent `module FI = F[Int]` passed to `module User[M: IntEcho]`, with
+    `interface IntEcho = Echo[Int]` and `module F[A] : Echo[A]`, is rejected as well
+    ("does not implement interface Echo[Int]").
 
 18 nov, 2026:
 - [ ] Investigate a symbol-resolution cache result that differs from an uncached
@@ -197,7 +201,7 @@
 - [x] Support `==` on `Seq`.
 - [ ] Finish the limited-functions branch.
 - [ ] Add explicit triggers to the remaining (~500) untriggered user quantifiers.
-- [ ] Investigate solver flakiness under parallel `dune runtest`
+- [x] Investigate solver flakiness under parallel `dune runtest`
     (`dist_counter`, `ticket_lock_atomic*`, `amortised_hash`); consider a solver
     option `smt.arith.nl.delay=200`.
 - [x] Consider moving from exception-based to monadic error handling; then move
