@@ -196,7 +196,9 @@ proof burden is on you rather than on Raven's automation. A `while` loop needs a
 true before the loop and after every iteration, and that is strong enough to imply the
 postcondition when combined with the loop's exit condition. Try deleting `invariant r == c + i`
 and re-verifying. You'll get "This loop invariant may not be maintained," because `0 <= i <= n`
-alone says nothing about what `r` actually is.
+alone says nothing about what `r` actually is. The loop does keep the pure preconditions on
+parameters that the procedure never assigns, such as `c >= 0 && n >= 0` here, so an invariant
+need not restate them, but it must restate any other fact established before the loop.
 
 ## A more interesting termination measure {#sec:termination-measure}
 

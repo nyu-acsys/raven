@@ -425,13 +425,44 @@ let rewrite_compr_modules (tbl : SymbolTbl.t) (m : Module.t) =
       }
     ]} *)
 
-let rec rewrite_loops (enclosing : Callable.call_decl) (stmt : Stmt.t) : Stmt.t Rewriter.t
-    =
+let rec conjuncts acc = function
+  | Expr.App (And, args, _) -> List.fold args ~init:acc ~f:conjuncts
+  | e -> e :: acc
+
+(* The pure conjuncts of [callable]'s preconditions on parameters its body never assigns:
+   they hold throughout the body, so its loops keep them. *)
+let stable_preconditions (callable : Callable.t) : Stmt.spec list Rewriter.t =
+  let open Rewriter.Syntax in
+  let+ ext_hooks = Rewriter.current_ext_hooks in
+  match callable.call_def with
+  | ProcDef { proc_body = Some body } ->
+      let modified =
+        Stmt.make_stmt_local_vars_modified
+          ~basic_stmt_ext_local_vars_modified:ext_hooks.basic_stmt_ext_local_vars_modified
+          ~stmt_ext_local_vars_modified:ext_hooks.stmt_ext_local_vars_modified body
+        |> Set.of_list (module Ident)
+      in
+      let formals =
+        List.map callable.call_decl.call_decl_formals ~f:(fun (f : Type.var_decl) ->
+            f.var_name)
+        |> Set.of_list (module Ident)
+        |> Fn.flip Set.diff modified
+      in
+      List.concat_map callable.call_decl.call_decl_precond ~f:(fun spec ->
+          conjuncts [] spec.spec_form
+          |> List.filter ~f:(fun e ->
+              Type.equal (Expr.to_type e |> Type.set_ghost false) Type.bool
+              && Set.is_subset (Expr.local_vars e) ~of_:formals)
+          |> List.rev_map ~f:(fun e -> { spec with spec_form = e }))
+  | ProcDef { proc_body = None } | FuncDef _ -> []
+
+let rec rewrite_loops ?(stable = []) (enclosing : Callable.call_decl) (stmt : Stmt.t) :
+    Stmt.t Rewriter.t =
   let open Rewriter.Syntax in
   match stmt.stmt_desc with
   | Loop loop ->
-      let* loop_prebody = rewrite_loops enclosing loop.loop_prebody in
-      let* loop_postbody = rewrite_loops enclosing loop.loop_postbody in
+      let* loop_prebody = rewrite_loops ~stable enclosing loop.loop_prebody in
+      let* loop_postbody = rewrite_loops ~stable enclosing loop.loop_postbody in
       let loop = { loop with loop_prebody; loop_postbody } in
       let loc = Stmt.to_loc stmt in
       let* () =
@@ -605,8 +636,21 @@ let rec rewrite_loops (enclosing : Callable.call_decl) (stmt : Stmt.t) : Stmt.t 
       in
 
       let new_proc_decl =
+        (* Those the invariants do not already state. *)
+        let carried =
+          let stated =
+            List.concat_map loop.loop_contract ~f:(fun spec ->
+                conjuncts [] spec.spec_form)
+          in
+          List.filter stable ~f:(fun (spec : Stmt.spec) ->
+              Set.for_all (Expr.local_vars spec.spec_form) ~f:(fun var ->
+                  Map.mem loop_arg_renaming_map (QualIdent.from_ident var))
+              && not
+                   (List.mem stated spec.spec_form ~equal:(fun e1 e2 ->
+                        Expr.compare e1 e2 = 0)))
+        in
         let loop_precond =
-          List.map loop.loop_contract ~f:(fun spec ->
+          List.map (carried @ loop.loop_contract) ~f:(fun spec ->
               {
                 spec with
                 spec_form = Expr.alpha_renaming spec.spec_form loop_arg_renaming_map;
@@ -766,7 +810,7 @@ let rec rewrite_loops (enclosing : Callable.call_decl) (stmt : Stmt.t) : Stmt.t 
             m "Loop new_stmt:\n %a" printers.pr_stmt new_stmt)
       in
       Rewriter.return new_stmt
-  | _ -> Rewriter.Stmt.descend stmt ~f:(rewrite_loops enclosing)
+  | _ -> Rewriter.Stmt.descend stmt ~f:(rewrite_loops ~stable enclosing)
 
 (** Runs once per [Proc]/[Lemma] callable, before [rewrite_contract_ext_calls] below
     visits any of its statements: delegates to [ext_hooks.rewrite_callable_entry] to
@@ -1300,7 +1344,10 @@ let rec elaborate_phase_1 (m : Module.t) : (Module.t * scc_map) Rewriter.t =
   let* m =
     Rewriter.Module.rewrite_callables
       ~f:(fun callable ->
-        Rewriter.Callable.rewrite_stmts ~f:(rewrite_loops callable.call_decl) callable)
+        let* stable = stable_preconditions callable in
+        Rewriter.Callable.rewrite_stmts
+          ~f:(rewrite_loops ~stable callable.call_decl)
+          callable)
       m
   in
 

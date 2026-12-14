@@ -43,7 +43,7 @@
     starts with "Error:"; make the two agree.
 - [x] Consider allowing a bare `return` in a procedure with results, returning their
     current values; it is rejected ("found 0 return variable(s)").
-- [ ] Consider carrying a procedure's pure preconditions on parameters into loop
+- [x] Consider carrying a procedure's pure preconditions on parameters into loop
     invariants, or hinting at them when a loop invariant fails: loops become
     procedures, so such facts are lost unless restated.
 - [x] Decide whether `assert forall ... with { ... }` should assume the quantifier's
