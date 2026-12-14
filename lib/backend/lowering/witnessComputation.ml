@@ -585,34 +585,48 @@ let resolve_dependencies (vars : var_decl list) (outer_conds : conditions)
    witnesses, and, for each existential without a witness, a note for the error that is
    reported if the enclosing statement fails. *)
 
-(** [e] with the existential map [map_var] moved into the one quantifier [forall k] that
-    reads it, if it reads it only as [map_var[k]]: [exists m :: A && forall k :: P(m[k])]
-    is [A && forall k :: exists v :: P(v)], whose witnesses are those of the entries. *)
-let push_map_existential (map_var : var_decl) (e : expr) : expr option =
-  let occurs e = Set.mem (Expr.local_vars e) map_var.var_name in
+(** A variable for the entries of an existential map [map_var], if it is one. *)
+let entry_var (map_var : var_decl) : var_decl option =
   match map_var.var_type with
   | App (Map, [ _; value_type ], _) ->
-      let entry =
+      Some
         {
           map_var with
           var_name = Ident.fresh map_var.var_loc map_var.var_name.ident_name;
           var_type = value_type;
         }
-      in
-      let rec read_at key e =
-        match e with
-        | Expr.App (MapLookUp, [ App (Var m, [], _); App (Var k, [], _) ], _)
-          when QualIdent.(
-                 equal m (from_ident map_var.var_name) && equal k (from_ident key)) ->
-            Expr.from_var_decl entry
-        | App (c, args, attr) -> App (c, List.map args ~f:(read_at key), attr)
-        | Binder _ -> e
-      in
+  | _ -> None
+
+(** [e] with each [map_var[key]] replaced by [entry], and whether there was one. *)
+let read_entries ~(map_var : var_decl) ~(key : Ident.t) ~(entry : var_decl) (e : expr) :
+    expr * bool =
+  let rec replace e =
+    match e with
+    | Expr.App (MapLookUp, [ App (Var m, [], _); App (Var k, [], _) ], _)
+      when QualIdent.(equal m (from_ident map_var.var_name) && equal k (from_ident key))
+      ->
+        (Expr.from_var_decl entry, true)
+    | App (c, args, attr) ->
+        let args, replaced = List.unzip (List.map args ~f:replace) in
+        (App (c, args, attr), List.exists replaced ~f:Fn.id)
+    | Binder _ -> (e, false)
+  in
+  replace e
+
+(** [e] with the existential map [map_var] moved into the one quantifier [forall k] that
+    reads it, if it reads it only as [map_var[k]]: [exists m :: A && forall k :: P(m[k])]
+    is [A && forall k :: exists v :: P(v)], whose witnesses are those of the entries. *)
+let push_map_existential (map_var : var_decl) (e : expr) : expr option =
+  let occurs e = Set.mem (Expr.local_vars e) map_var.var_name in
+  match entry_var map_var with
+  | Some entry ->
       let rec under_guards key body =
         match body with
         | Expr.App (Impl, [ c; b ], attr) when not (occurs c) ->
             Expr.App (Impl, [ c; under_guards key b ], attr)
-        | _ -> Expr.mk_binder ~loc:(Expr.to_loc body) Exists [ entry ] (read_at key body)
+        | _ ->
+            let body, _ = read_entries ~map_var ~key ~entry body in
+            Expr.mk_binder ~loc:(Expr.to_loc body) Exists [ entry ] body
       in
       (* Moves the existential into the first quantifier that mentions it. *)
       let rec push moved e =
@@ -628,7 +642,7 @@ let push_map_existential (map_var : var_decl) (e : expr) : expr option =
       in
       let moved, e = push false e in
       Option.some_if (moved && not (occurs e)) e
-  | _ -> None
+  | None -> None
 
 (** [expr] with its existentials eliminated by witnesses, the witnesses' definitions, and
     notes on existentials whose witnesses are unknown or fall back to [fallbacks]. *)
@@ -1857,27 +1871,11 @@ and comprehension_witnesses ?(resource_fallback = false) (exists : var_decl list
       Rewriter.List.fold_left exists
         ~init:(Map.empty (module Ident))
         ~f:(fun witnesses map_var ->
-          match map_var.var_type with
-          | App (Map, [ _; value_type ], _) ->
-              let entry =
-                {
-                  map_var with
-                  var_name = Ident.fresh loc "$entry";
-                  var_type = value_type;
-                }
+          match entry_var map_var with
+          | Some entry ->
+              let replaced, changed =
+                read_entries ~map_var ~key:key.var_name ~entry pattern
               in
-              let rec replace e =
-                match e with
-                | Expr.App (MapLookUp, [ App (Var x, [], _); k ], _)
-                  when QualIdent.equal x (QualIdent.from_ident map_var.var_name)
-                       && is_key k ->
-                    (Expr.from_var_decl entry, true)
-                | App (c, args, attr) ->
-                    let args, changed = List.unzip (List.map args ~f:replace) in
-                    (App (c, args, attr), List.exists changed ~f:Fn.id)
-                | Binder _ -> (e, false)
-              in
-              let replaced, changed = replace pattern in
               if not changed then Rewriter.return witnesses
               else
                 let* inner =
@@ -1894,7 +1892,7 @@ and comprehension_witnesses ?(resource_fallback = false) (exists : var_decl list
                     Map.set witnesses ~key:map_var.var_name ~data:map
                 | _ -> Rewriter.return witnesses
                 end
-          | _ -> Rewriter.return witnesses)
+          | None -> Rewriter.return witnesses)
   | _ -> Rewriter.return (Map.empty (module Ident))
 
 (** The map of type that of [map_var] whose entry at each [key] is [value]: a function of
