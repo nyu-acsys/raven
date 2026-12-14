@@ -127,9 +127,14 @@ let location_field_mismatch_error loc callable declared_field field =
          %{QualIdent#user}"
        callable declared_field field)
 
-let trigger_missing_variable_error loc kind var_name =
+let trigger_missing_variable_error loc kind var_name context =
   Error.type_error loc
-    (Printf.sprintf "This trigger does not mention the %s %s" kind var_name)
+    (Printf.sprintf "This trigger does not mention the %s %s%s" kind var_name context)
+
+let trigger_pattern_error loc what context =
+  Error.type_error loc
+    (Printf.sprintf "This trigger contains %s%s, which the solver cannot match on" what
+       context)
 
 let expected_destructor_error loc kind ident =
   Error.type_error loc

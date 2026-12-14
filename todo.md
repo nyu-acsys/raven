@@ -74,7 +74,7 @@
     can return a stale result here and whether some other program observes it.
 
 10 nov, 2026:
-- [ ] Handle explicit quantifier triggers that become invalid after expanding inline
+- [x] Handle explicit quantifier triggers that become invalid after expanding inline
     functions: conditionals and Boolean connectives are rejected as SMT patterns,
     and an inline wrapper can erase a quantified variable from a multi-pattern.
 

@@ -96,7 +96,7 @@ let set_checked_type ?(coerce = true) (expr : expr) (given_typ_lb : type_expr)
 
 (** Reports a trigger in [trgs] that does not mention one of [var_decls], which the
     message calls [kind]s. *)
-let check_triggers_mention ~(kind : string) (var_decls : var_decl list)
+let check_triggers_mention ~(kind : string) ?(context = "") (var_decls : var_decl list)
     (trgs : expr list list) : unit =
   List.iter trgs ~f:(fun trg ->
       let mentioned =
@@ -109,7 +109,93 @@ let check_triggers_mention ~(kind : string) (var_decls : var_decl list)
             trigger_missing_variable_error
               (Expr.to_loc (List.hd_exn trg))
               kind
-              (Ident.name var_decl.var_name)))
+              (Ident.name var_decl.var_name)
+              context))
+
+(** [expr] with its applications of non-recursive inline functions replaced by their
+    bodies, as the solver expands them, and whether it had any. *)
+let rec expand_inline_functions seen (expr : expr) : (expr * bool) t =
+  let open Rewriter.Syntax in
+  let inline_body = function
+    | Expr.App (Var name, args, _) when not (Set.mem seen name) -> begin
+        let* symbol = Rewriter.find name in
+        match Rewriter.Symbol.orig_symbol symbol with
+        | CallDef
+            {
+              call_decl =
+                {
+                  call_decl_kind = Func;
+                  call_decl_is_inline = true;
+                  call_decl_returns = [ _ ];
+                  _;
+                };
+              call_def = FuncDef { func_body = Some _ };
+            } ->
+            let+ symbol = Rewriter.Symbol.reify symbol in
+            begin match symbol with
+            | CallDef
+                {
+                  call_decl = { call_decl_formals; _ };
+                  call_def = FuncDef { func_body = Some body };
+                }
+              when List.length call_decl_formals = List.length args ->
+                let substitution =
+                  List.fold2_exn call_decl_formals args
+                    ~init:(Map.empty (module QualIdent))
+                    ~f:(fun map (formal : var_decl) arg ->
+                      Map.set map ~key:(QualIdent.from_ident formal.var_name) ~data:arg)
+                in
+                Some (name, Expr.alpha_renaming body substitution)
+            | _ -> None
+            end
+        | _ -> Rewriter.return None
+      end
+    | _ -> Rewriter.return None
+  in
+  let* body = inline_body expr in
+  match body with
+  | Some (name, body) ->
+      let+ body, _ = expand_inline_functions (Set.add seen name) body in
+      (body, true)
+  | None ->
+      begin match expr with
+      | App (constr, args, attr) ->
+          let+ expanded = Rewriter.List.map args ~f:(expand_inline_functions seen) in
+          (Expr.App (constr, List.map expanded ~f:fst, attr), List.exists expanded ~f:snd)
+      | Binder _ -> Rewriter.return (expr, false)
+      end
+
+(** Reports a trigger in [trgs] that the solver cannot use as a pattern: one with a
+    Boolean connective, a conditional or a binder, or one that mentions a variable of
+    [var_decls] only through an inline function that drops it. *)
+let check_trigger_patterns (var_decls : var_decl list) (trgs : expr list list) : unit t =
+  let open Rewriter.Syntax in
+  let rec invalid = function
+    | Expr.App (And, _, _) -> Some "the connective &&"
+    | App (Or, _, _) -> Some "the connective ||"
+    | App (Not, _, _) -> Some "the connective !"
+    | App (Impl, _, _) -> Some "the connective ==>"
+    | App (Ite, _, _) -> Some "a conditional"
+    | Binder _ -> Some "a quantifier"
+    | App (_, args, _) -> List.find_map args ~f:invalid
+  in
+  Rewriter.List.iter trgs ~f:(fun trg ->
+      let* expanded =
+        Rewriter.List.map trg ~f:(expand_inline_functions (Set.empty (module QualIdent)))
+      in
+      let once_expanded =
+        if List.exists expanded ~f:snd then " once inline functions are expanded" else ""
+      in
+      List.iter2_exn trg expanded ~f:(fun term (expanded, _) ->
+          Option.iter (invalid expanded) ~f:(fun what ->
+              trigger_pattern_error (Expr.to_loc term) what once_expanded));
+      if List.exists expanded ~f:snd then
+        check_triggers_mention ~kind:"variable" ~context:once_expanded var_decls
+          [
+            List.map2_exn trg expanded ~f:(fun term (expanded, _) ->
+                Expr.set_loc expanded (Expr.to_loc term));
+          ];
+      Rewriter.return ())
 
 (** Checks the value assigned to [target], retaining the destination's declared type. *)
 let check_assignment_target (target : expr) (source_type : type_expr) : expr t =
@@ -959,6 +1045,7 @@ and check_binder (binder : Expr.binder) (var_decl_list : var_decl list)
       in
 
       check_triggers_mention ~kind:"variable" var_decl_list trgs;
+      let* () = check_trigger_patterns var_decl_list trgs in
       let inner_typ = Expr.to_type inner_expr in
       let expr = Expr.Binder (binder, var_decl_list, trgs, inner_expr, expr_attr) in
       set_checked_type expr Type.bool
