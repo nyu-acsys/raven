@@ -1474,12 +1474,7 @@ and core_witness_comp ?(ra_hint : qual_ident option = None) ?(resource_fallback 
 
   let* expanded =
     match given_expr with
-    | App (Var f, (_ :: _ as args), _) when not exact ->
-        let* inlined = Rewriter.inline_func_body f args in
-        begin match inlined with
-        | Some _ -> Rewriter.return inlined
-        | None -> lifted_comprehension f args
-        end
+    | App (Var f, (_ :: _ as args), _) when not exact -> Rewriter.inline_func_body f args
     | _ -> Rewriter.return None
   in
   match (exact, expanded, given_expr) with
@@ -1788,66 +1783,6 @@ and core_witness_comp ?(ra_hint : qual_ident option = None) ?(resource_fallback 
    fails. A [spec] that reports no error of its own gets them as warnings instead. *)
           ))
 
-(** The comprehension that [f] applied to [args] is, if [f] is one lifted into a function
-    defined entry by entry, [forall v :: inner == ret[v]]. *)
-and lifted_comprehension f args : expr option Rewriter.t =
-  let open Rewriter.Syntax in
-  let+ callable = Rewriter.find_and_reify_callable f in
-  match callable with
-  | {
-   call_decl =
-     {
-       call_decl_kind = Func;
-       call_decl_formals = formals;
-       call_decl_returns = [ ret ];
-       call_decl_postcond =
-         [
-           {
-             spec_form =
-               Binder
-                 ( Forall,
-                   [ v ],
-                   _,
-                   App
-                     ( Eq,
-                       [
-                         inner;
-                         App (MapLookUp, [ App (Var r, [], _); App (Var w, [], _) ], _);
-                       ],
-                       _ ),
-                   attr );
-             _;
-           };
-         ];
-       _;
-     };
-   call_def = FuncDef { func_body = None };
-  }
-    when QualIdent.equal r (QualIdent.from_ident ret.var_name)
-         && QualIdent.equal w (QualIdent.from_ident v.var_name) ->
-      begin match List.zip formals args with
-      | Unequal_lengths -> None
-      | Ok pairs ->
-          let renaming =
-            List.fold pairs
-              ~init:(Map.empty (module QualIdent))
-              ~f:(fun map (formal, arg) ->
-                Map.set map ~key:(QualIdent.from_ident formal.Type.var_name) ~data:arg)
-          in
-          Some
-            (Expr.Binder
-               ( Compr,
-                 [ v ],
-                 [],
-                 Expr.alpha_renaming inner renaming,
-                 { attr with expr_type = ret.var_type } ))
-      end
-  | _ -> None
-
-(** The witnesses that a map value [concrete_expr] gives the existentials of a pattern
-    [{ key :: body }]: where [body] is [key == i ? p : id], those of [p] at the entry at
-    [i]; where it is [g(key) ? p(key) : id], each map existential [m] read as [m[key]] in
-    [p] is the map of the witnesses of its entries. *)
 and comprehension_witnesses ?(resource_fallback = false) (exists : var_decl list)
     (concrete_expr : expr) (key : var_decl) (body : expr) : expr ident_map Rewriter.t =
   let open Rewriter.Syntax in
@@ -1888,71 +1823,14 @@ and comprehension_witnesses ?(resource_fallback = false) (exists : var_decl list
                   when not
                          (List.exists exists ~f:(fun vd ->
                               Set.mem (Expr.local_vars witness) vd.var_name)) ->
-                    let+ map = entry_map ~loc map_var key witness in
-                    Map.set witnesses ~key:map_var.var_name ~data:map
+                    let map =
+                      Expr.mk_binder ~loc ~typ:map_var.var_type Compr [ key ] witness
+                    in
+                    Rewriter.return (Map.set witnesses ~key:map_var.var_name ~data:map)
                 | _ -> Rewriter.return witnesses
                 end
           | None -> Rewriter.return witnesses)
   | _ -> Rewriter.return (Map.empty (module Ident))
-
-(** The map of type that of [map_var] whose entry at each [key] is [value]: a function of
-    what [value] reads, defined entry by entry. *)
-and entry_map ~loc (map_var : var_decl) (key : var_decl) (value : expr) : expr Rewriter.t
-    =
-  let open Rewriter.Syntax in
-  let views, value = abstract_resource_views (Map.empty (module Ident)) value in
-  let* arguments =
-    Rewriter.List.map
-      (Set.to_list (Set.remove (Expr.local_vars value) key.var_name))
-      ~f:(fun ident ->
-        let+ actual = captured_var views ident in
-        let formal =
-          {
-            actual with
-            var_name = Ident.fresh loc (Ident.name ident);
-            var_const = true;
-            var_ghost = true;
-            var_implicit = false;
-          }
-        in
-        (ident, formal, Expr.from_var_decl actual))
-  in
-  let renaming =
-    List.fold arguments
-      ~init:(Map.empty (module QualIdent))
-      ~f:(fun map (ident, formal, _) ->
-        Map.set map ~key:(QualIdent.from_ident ident) ~data:(Expr.from_var_decl formal))
-  in
-  let result =
-    {
-      map_var with
-      var_name = Ident.fresh loc "$map";
-      var_ghost = true;
-      var_implicit = false;
-    }
-  in
-  let entry_of_result =
-    Expr.mk_maplookup ~loc (Expr.from_var_decl result) (Expr.from_var_decl key)
-  in
-  let definition =
-    Expr.mk_binder ~loc ~trigs:[ [ entry_of_result ] ] Forall [ key ]
-      (Expr.mk_eq ~loc entry_of_result (Expr.alpha_renaming value renaming))
-  in
-  let+ witnesses =
-    generate_skolem_functions
-      [
-        {
-          universal_quants = { univ_vars = []; triggers = [] };
-          var_decl = result;
-          preconds = [];
-          postconds = [ definition ];
-          optn_args = List.map arguments ~f:(fun (_, formal, actual) -> (formal, actual));
-          skolem_fn_id = Ident.fresh_member loc "$map_witness";
-          loc;
-        };
-      ]
-  in
-  restore_resource_views views (List.hd_exn witnesses)
 
 let with_witness_notes (notes : Error.t list) (spec : Stmt.spec) : Stmt.spec =
   match spec.spec_error with

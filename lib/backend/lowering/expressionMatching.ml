@@ -38,41 +38,25 @@ let match_up_expr ~(printers : Rewriter.printers) (expr1 : expr) (expr2 : expr)
     | Binder (Compr, v_d1, _, e1, _), Binder (Compr, v_d2, _, e2, _)
     | Binder (Forall, v_d1, _, e1, _), Binder (Forall, v_d2, _, e2, _) ->
         match_binders v_d1 e1 v_d2 e2 var_map
-    | App (constr1, exprs1, _), App (constr2, exprs2, _) -> (
-        match constr1 with
-        | Var qual_ident
-          when List.exists (Map.keys var_map) ~f:(fun iden ->
-                   QualIdent.equal (QualIdent.from_ident iden) qual_ident) -> (
-            let var_iden = QualIdent.to_ident qual_ident in
+    (* A variable to match takes any expression, a comprehension included. *)
+    | App (Var qual_ident, _, _), _
+      when List.exists (Map.keys var_map) ~f:(fun iden ->
+               QualIdent.equal (QualIdent.from_ident iden) qual_ident) -> (
+        let var_iden = QualIdent.to_ident qual_ident in
 
-            let expr_match = Map.find_exn var_map var_iden in
-            match expr_match.expr with
-            | None ->
-                let var_map =
-                  Map.set var_map ~key:var_iden
-                    ~data:{ expr_match with expr = Some expr2 }
-                in
+        let expr_match = Map.find_exn var_map var_iden in
+        match expr_match.expr with
+        | None ->
+            let var_map =
+              Map.set var_map ~key:var_iden ~data:{ expr_match with expr = Some expr2 }
+            in
 
-                Some var_map
-            | Some e -> if Expr.alpha_equal e expr2 then Some var_map else None)
-        | _ ->
-            if Expr.equal_constr constr1 constr2 then
-              if
-                (* Logs.debug (fun m -> m "ExpressionMatching.match_up_expr: expr1: %a; expr2: %a" Expr.pr expr1 Expr.pr expr2); *)
-                List.length exprs1 <> List.length exprs2
-              then None
-              else
-                let var_map_optn =
-                  List.fold2_exn exprs1 exprs2 ~init:(Some var_map)
-                    ~f:(fun var_map_optn e1 e2 ->
-                      Option.flat_map var_map_optn ~f:(fun var_map ->
-                          match_up_expr e1 e2 var_map))
-                in
-
-                var_map_optn
-            else
-              (* Logs.debug (fun m -> m "ExpressionMatching.match_up_expr: Constructor mismatch: %a; %a" Expr.pr expr1 Expr.pr expr2); *)
-              None)
+            Some var_map
+        | Some e -> if Expr.alpha_equal e expr2 then Some var_map else None)
+    | App (constr1, exprs1, _), App (constr2, exprs2, _)
+      when Expr.equal_constr constr1 constr2 && List.length exprs1 = List.length exprs2 ->
+        List.fold2_exn exprs1 exprs2 ~init:(Some var_map) ~f:(fun var_map_optn e1 e2 ->
+            Option.flat_map var_map_optn ~f:(fun var_map -> match_up_expr e1 e2 var_map))
     | _ -> None
   and match_binders v_d1 e1 v_d2 e2 var_map =
     if not (Int.equal (List.length v_d1) (List.length v_d2)) then None

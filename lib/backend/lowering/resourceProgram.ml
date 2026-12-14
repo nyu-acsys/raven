@@ -1795,5 +1795,6 @@ let prepare (m : Module.t) : t Rewriter.t =
       m1 "Lowering.lower: Starting witness computation on module %a" Ident.pr
         m.mod_decl.mod_decl_name);
   let* m = Rewriter.Module.rewrite_stmts ~f:WitnessComputation.rewrite_stmt m in
+  let* m = Rewriter.Module.rewrite_expressions ~f:ComprehensionLifting.lift m in
   let+ m = Rewriter.Module.rewrite_stmts ~f:FieldAccess.lower_reads m in
   { module_def = m; lemma_calls }

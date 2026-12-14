@@ -15,7 +15,7 @@
     e.g. `exists r: Map[Int, Int] :: (forall i: Int :: 0 <= i && i < n ==>
     own(loc(i).f, r[i])) && ...`: no witness is found. Wrapping the quantified `own` in
     a predicate taking `r` works around it.
-- [ ] Lift map comprehensions in lowering, after witness computation, instead of in
+- [x] Lift map comprehensions in lowering, after witness computation, instead of in
     elaboration: witness computation could then drop `lifted_comprehension`, which
     recovers lifted comprehensions, and `entry_map` would build `{ k :: witness }`.
     Check what between elaboration and lowering relies on early lifting.

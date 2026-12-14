@@ -1,0 +1,29 @@
+// A held predicate instance whose argument is a map comprehension gives the witness of
+// an implicit argument that a quantified permission also reads.
+field f: Int
+field g: Int
+
+free func loc(a: Int) returns (r: Ref)
+
+pred p(x: Ref, m: Map[Int, Int]) {
+  own(x.f, 0)
+}
+
+proc make(x: Ref)
+  requires own(x.f, 0)
+  ensures p(x, { a: Int :: 0 }) && (forall a: Int :: a in {} ==> own(loc(a).g, 0, 0.5))
+{
+  fold p(x, { a: Int :: 0 });
+}
+
+proc use(x: Ref, implicit ghost m: Map[Int, Int])
+  requires p(x, m) && (forall a: Int :: a in {} ==> own(loc(a).g, m[a], 0.5))
+  ensures p(x, m)
+{}
+
+proc main(x: Ref)
+  requires own(x.f, 0)
+{
+  make(x);
+  use(x);
+}
