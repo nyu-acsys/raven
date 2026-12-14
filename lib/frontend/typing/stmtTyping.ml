@@ -304,8 +304,16 @@ let check_au_action (call_decl : Callable.call_decl) (assign_lhs : qual_ident li
               not var_decl.var_implicit)
         in
 
+        let is_commit = QualIdent.(qual_ident = from_ident Predefs.commitAU_ident) in
+        let results = List.length proc_call_decl.call_decl_returns in
+        let is_tuple = function Expr.App (Tuple, _, _) -> true | _ -> false in
         let in_args_supplied =
           begin match args with
+          | ([ _; ret ] | ret :: []) when is_commit && results > 1 && not (is_tuple ret)
+            ->
+              commit_au_results_error loc proc_qual_ident results
+          | _ :: _ :: _ :: _ when is_commit && results > 1 ->
+              commit_au_results_error loc proc_qual_ident results
           | in_args :: []
             when QualIdent.(
                    qual_ident = from_ident Predefs.openAU_ident

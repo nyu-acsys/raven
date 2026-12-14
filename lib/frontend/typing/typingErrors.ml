@@ -272,6 +272,13 @@ let fpu_arity_error loc =
 
 let bind_au_arity_error loc = Error.type_error loc "bindAU takes no arguments"
 
+let commit_au_results_error loc proc_qual_ident results =
+  Error.type_error loc
+    (Printf.sprintf
+       !"commitAU takes the %d results of %{QualIdent#user} as one tuple, after the \
+         token and the procedure's arguments if given, as in commitAU(phi, (x, y))"
+       results proc_qual_ident)
+
 let au_operator_arity_error loc =
   Error.type_error loc "Incorrect number of arguments supplied to AU operator."
 

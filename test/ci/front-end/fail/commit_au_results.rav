@@ -1,0 +1,13 @@
+// commitAU takes several results as one tuple; listing them is reported as such.
+field cell: Int
+
+proc swap(x: Ref, v: Int) returns (old: Int, ok: Bool)
+  atomic requires own(x.cell, v, 1.0)
+  atomic ensures own(x.cell, v, 1.0) && ok
+{
+  ghost var phi := bindAU();
+  openAU(phi);
+  old := 0;
+  ok := true;
+  commitAU(phi, old, ok);
+}

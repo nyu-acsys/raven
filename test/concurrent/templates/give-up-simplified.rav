@@ -220,7 +220,7 @@ interface GiveUpTemplate[Node: NodeImpl] {
     fold cssR(r);
     fold css(r, c0);
 
-    commitAU(phi, c_n, i_n);
+    commitAU(phi, (c_n, i_n));
   }
 
   proc unlockNodeHigh(r: Ref, n: Ref, ghost c_n: Set[K], ghost i_n: Flow_K, implicit ghost c: Set[K])
@@ -353,12 +353,12 @@ interface GiveUpTemplate[Node: NodeImpl] {
 
         nn, cnn, i_nn := traverse(r, n1, k, c2);
 
-        commitAU(phi, nn, cnn, i_nn);
+        commitAU(phi, (nn, cnn, i_nn));
         return nn, cnn, i_nn;
       } else {
         ghost val c0: Set[K] := openAU(phi);
         unlockNodeHigh(r, n, c_n, i_n, c0);
-        commitAU(phi, n, c_n, i_n);
+        commitAU(phi, (n, c_n, i_n));
         return n, c_n, i_n;
       }
     } else {
@@ -383,7 +383,7 @@ interface GiveUpTemplate[Node: NodeImpl] {
 
       nn, cnn, i_nn := traverse(r, r, k, c1);
 
-      commitAU(phi, nn, cnn, i_nn);
+      commitAU(phi, (nn, cnn, i_nn));
     }
   }
 
@@ -442,7 +442,7 @@ interface GiveUpTemplate[Node: NodeImpl] {
     abortAU(phi);
 
     var succ: Bool;
-    var c_n1: Set[K];
+    ghost var c_n1: Set[K];
 
     unfold nodePred(r, n);
     
@@ -470,7 +470,7 @@ interface GiveUpTemplate[Node: NodeImpl] {
       fold cssR(r, cc);
       fold css(r);
 
-      commitAU(phi, res, cc);
+      commitAU(phi, (res, cc));
 
       return res, cc;
     } else {
@@ -481,7 +481,7 @@ interface GiveUpTemplate[Node: NodeImpl] {
       
       ghost val c1: Set[K] := openAU(phi);
       res, cc := cssOp(dop, r, k, c1);
-      commitAU(phi, res, cc);
+      commitAU(phi, (res, cc));
       
       return res, cc;
     }

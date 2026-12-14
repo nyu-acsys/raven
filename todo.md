@@ -32,11 +32,11 @@
 - [ ] Consider reporting ambiguous bare names of other symbols than procedures and
     lemmas from wildcard imports: the first import of a type, module or variable hides
     later ones. Types re-exported as `rep type T = A.T` must not count as ambiguous.
-- [ ] Improve the error for several results passed to `commitAU` without a tuple:
+- [x] Improve the error for several results passed to `commitAU` without a tuple:
     `commitAU(phi, ok, txn)` reads `ok` as the procedure's arguments and reports a
     type mismatch; suggest `commitAU(phi, (ok, txn))`.
-    `test/concurrent/templates/give-up-simplified.rav` uses that form, has no test,
-    and fails type checking.
+- [ ] Repair or retire `test/concurrent/templates/give-up-simplified.rav`: it has no
+    test; it type-checks now, but `traverse` and its callers fail verification.
 - [ ] Report an unknown operator as such: `<==>` gives "Ambiguous function name in
     (1 candidates)".
 - [ ] Unfolding an inline predicate gives a diagnostic labeled `[Warning]` whose text
