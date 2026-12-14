@@ -1,0 +1,23 @@
+// Procedures of the same name from two wildcard imports: a bare call is ambiguous,
+// whichever import comes first; a qualified call is not.
+module A {
+  proc write(x: Int) {}
+}
+
+module B {
+  proc write(x: Int) {}
+}
+
+module C {
+  import A._
+  import B._
+
+  proc qualified() {
+    A.write(1);
+    B.write(2);
+  }
+
+  proc bare() {
+    write(1);
+  }
+}

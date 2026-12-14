@@ -66,6 +66,9 @@ type entry =
      outside. *)
   | Transparent of QualIdent.t
   | Import of QualIdent.t
+  | Ambiguous of QualIdent.t list
+      (** A procedure or lemma imported by several wildcard imports, from [targets]: a use
+          must qualify it. The first import of another symbol hides later ones. *)
   | Functions of { imported : bool; targets : QualIdent.t list }
 
 type scope = {
@@ -501,6 +504,13 @@ let rec resolve_candidates ?(canonical_aliases = false)
           | Transparent qual_ident, _ ->
               go_forward symbolic inst_scopes tbl.tbl_root subst
                 (QualIdent.to_list qual_ident @ ids1)
+          | Ambiguous targets, _ when is_ancestor scope tbl ->
+              Error.type_error (QualIdent.to_loc name)
+                (Printf.sprintf
+                   !"Ambiguous name %{QualIdent#user}, imported as %s; qualify it"
+                   name
+                   (String.concat ~sep:" and "
+                      (List.map targets ~f:QualIdent.to_string_user)))
           | Import qual_ident, _ ->
               (* Logs.debug (fun m -> m "SymbolTbl.resolve.go_forward: 2"); *)
               let target_qual_ident = (*QualIdent.requalify subst*) qual_ident in
@@ -970,7 +980,7 @@ let check_named_import ~diagnostics ~import_loc ~import_name ~targets tbl =
     match Hashtbl.find (get_scope_entries tbl.tbl_curr) name with
     | Some (Symbol qi | Alias { target = qi; _ } | Transparent qi) -> [ qi ]
     | Some (Functions { imported = false; targets }) -> targets
-    | Some (Import _ | Functions { imported = true; _ }) | None -> []
+    | Some (Import _ | Ambiguous _ | Functions { imported = true; _ }) | None -> []
   in
   match declared with
   | [] ->
@@ -992,6 +1002,14 @@ let check_hidden_by_declaration ~diagnostics scope name symbol_qual_ident decl_l
       remove_from_scope tbl named_imports name;
       if not (denote_same targets [ symbol_qual_ident ] tbl) then
         warn_hidden_import ~diagnostics ~import_loc ~import_name ~decl_loc)
+
+(* A member of a generic module, which implicit instantiation selects among others. *)
+let generic_member tbl target =
+  QualIdent.is_qualified target
+  &&
+  match Map.find tbl.tbl_symbols (QualIdent.pop target) with
+  | Some (Module.ModDef mdef) -> Module.is_named_functor mdef.mod_decl
+  | _ -> false
 
 let import_binding ~loc ~name ~target ~symbol tbl =
   let function_ = is_function symbol in
@@ -1021,17 +1039,30 @@ let import_binding ~loc ~name ~target ~symbol tbl =
         set_entry (Functions { imported = true; targets })
   | Some (Functions { imported = false; _ } | Symbol _ | Alias _ | Transparent _) -> ()
   | Some (Import existing) when QualIdent.equal existing target -> ()
-  | Some (Import existing) when not function_ ->
-      let existing_symbol =
-        match resolve_and_find existing tbl with
-        | Some (_, _, symbol, _) -> Some symbol
-        | None -> Map.find tbl.tbl_symbols existing
+  | Some ((Import _ | Ambiguous _) as entry) when not function_ ->
+      let existing =
+        match entry with
+        | Import target -> [ target ]
+        | Ambiguous targets -> targets
+        | _ -> []
       in
-      begin match existing_symbol with
-      | Some existing when not (same_import_kind existing symbol) ->
-          Error.redeclaration_error loc (Ident.to_string name)
-      | _ -> ()
-      end
+      let symbol_of target =
+        match resolve_and_find target tbl with
+        | Some (_, _, symbol, _) -> Some symbol
+        | None -> Map.find tbl.tbl_symbols target
+      in
+      if
+        List.exists existing ~f:(fun target ->
+            match symbol_of target with
+            | Some existing -> not (same_import_kind existing symbol)
+            | None -> false)
+      then Error.redeclaration_error loc (Ident.to_string name)
+      else if
+        (match symbol with Module.CallDef _ -> true | _ -> false)
+        && (not (List.exists (target :: existing) ~f:(generic_member tbl)))
+        && not (denote_same [ target ] existing tbl)
+      then
+        set_entry (Ambiguous (List.sort (target :: existing) ~compare:QualIdent.compare))
   | Some _ -> Error.redeclaration_error loc (Ident.to_string name)
 
 let visible_members mdef tbl =
@@ -1163,7 +1194,7 @@ let add_symbol ?(scope : scope option = None) ~diagnostics symbol tbl =
           symbol_qual_ident);*)
     let duplicate (map : entry IdentHashtbl.t) (key : Ident.t) data =
       match Hashtbl.find_exn map key with
-      | Import _ | Functions { imported = true; _ } ->
+      | Import _ | Ambiguous _ | Functions { imported = true; _ } ->
           check_hidden_by_declaration ~diagnostics appropriate_scope key symbol_qual_ident
             symbol_loc tbl;
           set_in_scope tbl map ~key ~data
@@ -1183,7 +1214,7 @@ let add_symbol ?(scope : scope option = None) ~diagnostics symbol tbl =
         let targets =
           match Hashtbl.find entries source with
           | None -> []
-          | Some (Import _) | Some (Functions { imported = true; _ }) ->
+          | Some (Import _ | Ambiguous _ | Functions { imported = true; _ }) ->
               check_hidden_by_declaration ~diagnostics appropriate_scope source
                 symbol_qual_ident symbol_loc tbl;
               []

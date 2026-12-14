@@ -24,9 +24,14 @@
     `ra` nor `rv` is found, while two distinct predicates work. With constants it no
     longer fails; with reference arguments a held instance matching only under an
     aliasing condition took precedence over one matching exactly.
-- [ ] Report ambiguous bare names from wildcard imports: with `import Disk._` and
+- [x] Report ambiguous bare names from wildcard imports: with `import Disk._` and
     `import Wal._` both declaring `write`, a call `write(v0, v1)` silently resolves to
     `Disk.write`.
+- [ ] Reject calls with more arguments than the callee has parameters: `p(10, 2)` of
+    `proc p(x: Int)` is accepted, the extra argument dropped.
+- [ ] Consider reporting ambiguous bare names of other symbols than procedures and
+    lemmas from wildcard imports: the first import of a type, module or variable hides
+    later ones. Types re-exported as `rep type T = A.T` must not count as ambiguous.
 - [ ] Improve the error for several results passed to `commitAU` without a tuple:
     `commitAU(phi, ok, txn)` reads `ok` as the procedure's arguments and reports a
     type mismatch; suggest `commitAU(phi, (ok, txn))`.
