@@ -40,6 +40,10 @@ open Ext.CrashExtInstance
 (* Loans of crash parts that a procedure returns holding, or takes. *)
 | LENDS; e = expr { Lends (CrashPoints.loan_ref_of_expr e) }
 | REPAYS; e = expr { Repays (CrashPoints.loan_ref_of_expr e) }
+(* `crashes with { proof }`: the proof of each crash point that has none of its own. *)
+| CRASHES; WITH; b = block {
+    CrashProof { stmt_desc = b; stmt_loc = Loc.make $startpos(b) $endpos(b) }
+  }
 
 crash_part_lent:
 | LENT; e = expr { e }

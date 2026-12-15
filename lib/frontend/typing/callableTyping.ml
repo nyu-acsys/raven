@@ -424,10 +424,8 @@ let check_definition (callable : Callable.t) : Module.symbol t =
                type_mismatch_error;
                disam_tbl_add_var_decl = DisambiguationTbl.add_var_decl;
                check_symbol = !Rewriter.check_symbol_ref;
-               check_stmt =
-                 (fun _call_decl stmt _disam_tbl ->
-                   Error.internal_error (Stmt.to_loc stmt)
-                     "statements are not permitted in a contract clause");
+               (* A statement of a clause, such as a proof, sees the parameters. *)
+               check_stmt = !Rewriter.check_stmt_ref;
              }))
   in
 

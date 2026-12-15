@@ -1,0 +1,46 @@
+// `crashes with { proof }`: the proof of each crash point that has none of its own,
+// also in a loop under the procedure's condition and at calls.
+include "disk.rav"
+
+module Copy {
+  import Disk._
+
+  pred blocks() {
+    exists v: Int, w: Int :: own(loc(0).blk, v) && own(loc(1).blk, w)
+  }
+
+  proc write1(x: Int)
+    requires exists w: Int :: own(loc(1).blk, w)
+    ensures exists w: Int :: own(loc(1).blk, w)
+    crashes exists w: Int :: own(loc(1).blk, w)
+  {
+    Disk.write(1, x);
+  }
+
+  proc copy(n: Int)
+    requires blocks()
+    ensures blocks()
+    crashes blocks()
+    crashes with {
+      ghost var v: Int;
+      v :| own(loc(0).blk, v);
+      fold blocks();
+    }
+  {
+    unfold blocks();
+    val v: Int := Disk.read(0);
+    Disk.write(1, v);
+    write1(v);
+    var i: Int := 0;
+    while (i < n)
+      invariant exists v: Int, w: Int :: own(loc(0).blk, v) && own(loc(1).blk, w)
+    {
+      Disk.write(0, i);
+      i := i + 1;
+    }
+    Disk.write(0, v);
+    fold blocks();
+    // A proof of its own replaces the default, which cannot fold blocks() again.
+    crash with { }
+  }
+}

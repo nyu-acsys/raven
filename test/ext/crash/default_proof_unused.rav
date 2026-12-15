@@ -1,0 +1,11 @@
+// A default crash proof needs a crash condition or a loan.
+include "disk.rav"
+
+module Unused {
+  import Disk._
+
+  proc p()
+    crashes with { assert true; }
+  {
+  }
+}

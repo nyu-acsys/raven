@@ -15,6 +15,7 @@ module CrashExt (Cont : Ext) = struct
     | CrashPart = CrashPoints.CrashPart
     | Lends = CrashPoints.Lends
     | Repays = CrashPoints.Repays
+    | CrashProof = CrashPoints.CrashProof
 
   type Callable.call_modifier +=
     | Recovery = CrashPoints.Recovery
@@ -302,10 +303,11 @@ module CrashExt (Cont : Ext) = struct
             " lent " ^ Expr.to_string lent)
     | Lends r -> "lends " ^ CrashPoints.loan_ref_to_string r
     | Repays r -> "repays " ^ CrashPoints.loan_ref_to_string r
+    | CrashProof proof -> "crashes with " ^ Stmt.to_string proof
     | _ -> Cont.contract_ext_to_string contract_ext
 
   let contract_ext_is_recognized = function
-    | Crashes _ | CrashPart _ | Lends _ | Repays _ -> true
+    | Crashes _ | CrashPart _ | Lends _ | Repays _ | CrashProof _ -> true
     | contract_ext -> Cont.contract_ext_is_recognized contract_ext
 
   let contract_ext_rewrite_exprs ~(f : expr -> expr Rewriter.t)
@@ -326,6 +328,7 @@ module CrashExt (Cont : Ext) = struct
     | Repays r ->
         let+ r = rewrite_loan_ref ~f r in
         Repays r
+    | CrashProof _ -> Rewriter.return contract_ext
     | _ -> Cont.contract_ext_rewrite_exprs ~f contract_ext
 
   let type_check_contract_ext (call_decl : Callable.call_decl)
@@ -383,6 +386,11 @@ module CrashExt (Cont : Ext) = struct
         let+ e = check_loan ~loc e disam_tbl type_check_stmt_functs in
         begin match clause with Lends _ -> Lends e | _ -> Repays e
         end
+    | CrashProof proof ->
+        if not (Poly.equal call_decl.call_decl_kind Proc) then
+          Error.type_error loc "Only a procedure can have a default crash proof";
+        let+ proof, _ = type_check_stmt_functs.check_stmt call_decl proof disam_tbl in
+        CrashProof proof
     | _ ->
         Cont.type_check_contract_ext call_decl contract_ext loc disam_tbl
           type_check_stmt_functs

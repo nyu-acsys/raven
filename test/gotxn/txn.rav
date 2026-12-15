@@ -44,6 +44,7 @@ module Txn {
   proc transfer(shards: Map[Int, Ref], a: Int, b: Int, x: Int)
     returns (ok: Bool)
     requires jrnl_inv() && is_lockmap(shards) && covered(a) && covered(b) && a != b
+    crashes with { fold crash(a); fold crash(b); }
   {
     Locks.acquire(shards, a);
     crash with { Blocks.res_crash(a); }
@@ -52,30 +53,21 @@ module Txn {
     ghost var vb: Int;
     unfold res(a)[va := v];
     unfold res(b)[vb := v];
-    crash with { fold crash(a); fold crash(b); }
     var op: Ref;
     var vs: Views.T;
     op, vs := begin();
-    crash with { fold crash(a); fold crash(b); }
     lift(op, a);
-    crash with { fold crash(a); fold crash(b); }
     lift(op, b);
-    crash with { fold crash(a); fold crash(b); }
     val ra: Int := read(op, a);
     if (ra < x) {
-      crash with { fold crash(a); fold crash(b); }
       abort(op);
       ok := false;
     } else {
-      crash with { fold crash(a); fold crash(b); }
       val rb: Int := read(op, b);
-      crash with { fold crash(a); fold crash(b); }
       overwrite(op, a, ra - x);
-      crash with { fold crash(a); fold crash(b); }
       overwrite(op, b, rb + x);
       ghost val ds: Set[Int] := ({} ++ {a}) ++ {b};
       ghost val m0: Map[Int, Int] := { k: Int :: 0 }[a := va][b := vb];
-      crash with { fold crash(a); fold crash(b); }
       commit(op, vs, ds, m0, m0[a := ra - x][b := rb + x]);
       ok := true;
     }

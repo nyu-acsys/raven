@@ -1,0 +1,34 @@
+// A default crash proof is checked at each crash point it serves: here it cannot fold
+// the predicate on return, where the code holds it folded already.
+include "disk.rav"
+
+module Copy {
+  import Disk._
+
+  pred blocks() {
+    exists v: Int, w: Int :: own(loc(0).blk, v) && own(loc(1).blk, w)
+  }
+
+  proc write(x: Int)
+    requires blocks()
+    ensures blocks()
+    crashes blocks()
+    crashes with { fold blocks(); }
+  {
+    unfold blocks();
+    Disk.write(1, x);
+    fold blocks();
+  }
+
+  // An assertion of the default proof fails on return, after the second write.
+  proc write_twice(x: Int)
+    requires exists v: Int :: own(loc(1).blk, v)
+    ensures own(loc(1).blk, x + 1)
+    crashes exists v: Int :: own(loc(1).blk, v)
+    crashes with { assert own(loc(1).blk, x); }
+  {
+    crash with { }
+    Disk.write(1, x);
+    Disk.write(1, x + 1);
+  }
+}
