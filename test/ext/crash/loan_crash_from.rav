@@ -1,0 +1,77 @@
+// A crash from of an instance whose part the code has borrowed grants the part away
+// from the lent key, and settles the loan: the borrowed part is the instance's there.
+include "disk.rav"
+
+module LockMap {
+  import Disk._
+
+  field held: Map[Int, Bool]
+  ghost field out: Map[Int, Bool]
+  ghost field tok: Bool
+
+  inline pred block(a: Int) {
+    exists v: Int :: own(loc(a).blk, v)
+  }
+
+  free atomic proc try_lock(m: Ref, a: Int, implicit ghost h: Map[Int, Bool])
+    returns (res: Bool)
+    requires own(m.held, h)
+    ensures own(m.held, res ? h[a := true] : h) && (res ==> !h[a])
+
+  free atomic proc unlock(m: Ref, a: Int, implicit ghost h: Map[Int, Bool])
+    requires own(m.held, h)
+    ensures own(m.held, h[a := false])
+
+  // The blocks of residue r.
+  inv map_inv(m: Ref, r: Int)
+    crashes forall a: Int :: {loc(a)} 0 <= a && a < 8 && a % 2 == r ==> block(a)
+    with m.tok lent m.out
+  {
+    exists h: Map[Int, Bool] ::
+      own(m.held, h) && own(m.out, h)
+      && (forall a: Int :: {loc(a)} 0 <= a && a < 8 && a % 2 == r && !h[a] ==> block(a))
+  }
+
+  proc acquire(m: Ref, r: Int, a: Int)
+    requires map_inv(m, r) && 0 <= a && a < 8 && a % 2 == r
+    ensures map_inv(m, r) && block(a)
+    lends map_inv(m, r)[a]
+  {
+    unfold map_inv(m, r);
+    val res: Bool := try_lock(m, a);
+    if (res) {
+      lend map_inv(m, r)[a];
+    }
+    fold map_inv(m, r);
+    if (!res) {
+      acquire(m, r, a);
+    }
+  }
+
+  proc release(m: Ref, r: Int, a: Int)
+    requires map_inv(m, r) && block(a) && 0 <= a && a < 8 && a % 2 == r
+    ensures map_inv(m, r)
+    repays map_inv(m, r)[a]
+  {
+    unfold map_inv(m, r);
+    unlock(m, a);
+    repay map_inv(m, r)[a];
+    fold map_inv(m, r);
+  }
+
+  // The tokens' holder borrows block 2 and takes the crash parts of both maps.
+  proc write(ms: Map[Int, Ref])
+    requires map_inv(ms[0], 0) && map_inv(ms[1], 1) && ms[0] != ms[1]
+    requires own(ms[0].tok, true) && own(ms[1].tok, true)
+    ensures own(ms[0].tok, true) && own(ms[1].tok, true)
+    crashes forall a: Int :: {loc(a)} 0 <= a && a < 8 ==> block(a)
+    opens map_inv(_, _)
+  {
+    crash with { crash from map_inv(ms[0], 0) && map_inv(ms[1], 1); }
+    acquire(ms[0], 0, 2);
+    Disk.write(2, 1);
+    crash with { crash from forall r: Int :: 0 <= r && r < 2 ==> map_inv(ms[r], r); }
+    release(ms[0], 0, 2);
+    crash with { crash from map_inv(ms[0], 0) && map_inv(ms[1], 1); }
+  }
+}

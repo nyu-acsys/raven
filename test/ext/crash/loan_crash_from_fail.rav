@@ -1,0 +1,45 @@
+// A crash from does not grant the part that the code has borrowed a second time.
+include "disk.rav"
+
+module LockMap {
+  import Disk._
+
+  field held: Map[Int, Bool]
+  ghost field out: Map[Int, Bool]
+  ghost field tok: Bool
+
+  inline pred block(a: Int) {
+    exists v: Int :: own(loc(a).blk, v)
+  }
+
+  inv map_inv(m: Ref)
+    crashes forall a: Int :: {loc(a)} block(a) with m.tok lent m.out
+  {
+    exists h: Map[Int, Bool] ::
+      own(m.held, h) && own(m.out, h)
+      && (forall a: Int :: {loc(a)} !h[a] ==> block(a))
+  }
+
+  free proc acquire(m: Ref, a: Int)
+    requires map_inv(m)
+    ensures map_inv(m) && block(a)
+    lends map_inv(m)[a]
+
+  free proc release(m: Ref, a: Int)
+    requires map_inv(m) && block(a)
+    ensures map_inv(m)
+    repays map_inv(m)[a]
+
+  proc write(m: Ref, a: Int)
+    requires map_inv(m) && own(m.tok, true)
+    ensures map_inv(m)
+  {
+    acquire(m, a);
+    crash with {
+      crash from map_inv(m);
+      assert false;
+    }
+    Disk.write(a, 0);
+    release(m, a);
+  }
+}
