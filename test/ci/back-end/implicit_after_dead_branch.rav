@@ -1,0 +1,36 @@
+// A branch that ends in `assume false` holds nothing after it: the implicit arguments of
+// g come from the instance held on the other path, and the witness of m from g's result.
+module M {
+  field f: Int
+
+  pred p(m: Int, e: Int) {
+    exists v: Int :: own(null.f, v)
+  }
+
+  lemma consume(implicit ghost n: Int, implicit ghost e: Int)
+    requires p(n, e)
+    ensures exists m: Int :: p(m, e)
+  {
+    assume false;
+  }
+
+  free proc g(implicit ghost n: Int, implicit ghost e: Int) returns (ghost d: Int)
+    requires p(n, e)
+    ensures p(d, e)
+  {
+    assume false;
+  }
+
+  proc t(implicit ghost n: Int, implicit ghost e: Int)
+    requires p(n, e)
+  {
+    var b: Bool;
+    if (b) {
+      consume();
+      assume false;
+    }
+    ghost var d: Int;
+    d := g();
+    assert exists m: Int :: p(m, e);
+  }
+}
