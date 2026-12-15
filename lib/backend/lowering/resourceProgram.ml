@@ -378,14 +378,14 @@ let rec has_cut (stmt : Stmt.t) =
   match stmt.stmt_desc with
   | Block block -> List.exists block.block_body ~f:has_cut
   | Cond cond -> has_cut cond.cond_then || has_cut cond.cond_else
-  | Basic (Spec (Cut, _)) -> true
+  | Basic (Spec (Cut { retire = true }, _)) -> true
   | Basic _ | Loop _ | StmtExt _ -> false
 
 (** [stmt] with each [cut P] expanded into the exhale of [P], the cut itself, which
     retires what is known, and the inhale of [P]. *)
 let rec rewrite_cut_stmts (stmt : Stmt.t) : Stmt.t Rewriter.t =
   match stmt.stmt_desc with
-  | Basic (Spec (Cut, spec)) ->
+  | Basic (Spec ((Cut _ as kind), spec)) ->
       let loc = stmt.stmt_loc in
       let point =
         {
@@ -393,7 +393,7 @@ let rec rewrite_cut_stmts (stmt : Stmt.t) : Stmt.t Rewriter.t =
           stmt_desc =
             Basic
               (Spec
-                 (Cut, { spec with spec_form = Expr.mk_bool ~loc true; spec_error = [] }));
+                 (kind, { spec with spec_form = Expr.mk_bool ~loc true; spec_error = [] }));
         }
       in
       Rewriter.return

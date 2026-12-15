@@ -436,6 +436,14 @@ let rec always_returns (stmt : Stmt.t) =
       always_returns cond_then && always_returns cond_else
   | _ -> false
 
+(* Whether no execution leaves [stmt]: it ends in [assume false]. *)
+let rec ends_in_false (stmt : Stmt.t) =
+  match stmt.stmt_desc with
+  | Basic (Spec (Assume, { spec_form = App (Bool false, [], _); _ })) -> true
+  | Block { block_body; _ } -> Option.exists (List.last block_body) ~f:ends_in_false
+  | Cond { cond_then; cond_else; _ } -> ends_in_false cond_then && ends_in_false cond_else
+  | _ -> false
+
 let list_remove_first (lst : 'a list) ~(f : 'a -> bool) : 'a list =
   let rec go = function [] -> [] | x :: xs -> if f x then xs else x :: go xs in
   go lst
@@ -1703,7 +1711,7 @@ let keeps_closable (stmt : Stmt.t) : bool =
       ( VarDef _ | New _ | Assign _ | Bind _ | Havoc _ | FieldRead _ | Return _ | Call _
       | Snapshot _ ) ->
       true
-  | Basic (Spec ((Exhale | Cut), _)) -> false
+  | Basic (Spec ((Exhale | Cut _), _)) -> false
   | Basic (Spec ((Assume | Assert | Inhale), _)) -> true
   | Basic (Use { use_kind = Unfold; _ }) -> true
   | Basic (AUAction { auaction_kind = BindAU _ | OpenAU _; _ }) -> true
@@ -2146,13 +2154,28 @@ let rewrite_au_cmnds (stmt : Stmt.t) : (Stmt.t, atomicity_check) Rewriter.t_ext 
         in
         let* _ = Rewriter.set_user_state atomicity_state in
         Rewriter.return stmt
-    | Basic (Spec (Cut, _))
+    | Basic (Spec (Cut { retire = true }, _))
       when not
              (List.is_empty atomicity_state.au_opened
              && List.is_empty atomicity_state.invs_opened) ->
         (* The frames that closing them restores predate the cut. *)
         Error.verification_error ~code:Error.Atomicity loc
           "A cut cannot be made while an invariant or atomic update is open"
+    | Basic (Spec (Cut { retire = false }, _)) ->
+        (* A proof for each instance at once opens no invariant: it would open it once
+           per instance. *)
+        let* _ =
+          Rewriter.set_user_state
+            {
+              atomicity_state with
+              mask = [];
+              exact_mask = [];
+              exact_candidates = [];
+              region_candidates = [];
+              conditional_candidates = [];
+            }
+        in
+        Rewriter.return stmt
     | Basic (Return return_expr) ->
         (* Returning leaves the body: nothing may be open, as at its end. *)
         if
@@ -2859,6 +2882,29 @@ let rewrite_au_cmnds (stmt : Stmt.t) : (Stmt.t, atomicity_check) Rewriter.t_ext 
         (* What an arm that returns leaves open does not reach the join. *)
         let skip_opened ~returning ~other =
           { returning with invs_opened = other.invs_opened; au_opened = other.au_opened }
+        in
+        (* Nor does what an arm that ends in [assume false] leaves of the mask. *)
+        let skip_dead ~dead ~other =
+          {
+            (skip_opened ~returning:dead ~other) with
+            mask = other.mask;
+            exact_mask = other.exact_mask;
+            exact_candidates = other.exact_candidates;
+            region_candidates = other.region_candidates;
+            conditional_candidates = other.conditional_candidates;
+          }
+        in
+        let then_atomicity_state, else_atomicity_state =
+          match
+            (ends_in_false cond_desc.cond_then, ends_in_false cond_desc.cond_else)
+          with
+          | true, false ->
+              ( skip_dead ~dead:then_atomicity_state ~other:else_atomicity_state,
+                else_atomicity_state )
+          | false, true ->
+              ( then_atomicity_state,
+                skip_dead ~dead:else_atomicity_state ~other:then_atomicity_state )
+          | _ -> (then_atomicity_state, else_atomicity_state)
         in
         let then_atomicity_state, else_atomicity_state =
           match

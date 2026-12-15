@@ -2169,9 +2169,11 @@ module Stmt = struct
     | Assert
     | Inhale
     | Exhale
-    | Cut
-        (** [cut P]: exhales [P], forgets everything known except the values of variables,
-            and inhales [P], so that the rest is verified from [P] alone. *)
+    | Cut of { retire : bool }
+        (** [cut P]: exhales [P], forgets the resources held and, if [retire], everything
+            known except the values of variables, and inhales [P], so that the rest is
+            verified from [P] alone. A cut that does not retire what is known is internal:
+            a proof that may use only some resources starts with it. *)
 
   let assume_string = "assume"
   let assert_string = "assert"
@@ -2184,7 +2186,7 @@ module Stmt = struct
     | Assert -> assert_string
     | Inhale -> inhale_string
     | Exhale -> exhale_string
-    | Cut -> cut_string
+    | Cut _ -> cut_string
 
   type use_kind = Fold | Unfold
 

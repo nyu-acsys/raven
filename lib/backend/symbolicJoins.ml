@@ -12,7 +12,7 @@ let rec joinable stmt =
   match stmt.stmt_desc with
   | Block block -> List.for_all block.block_body ~f:joinable
   | Cond { cond_then; cond_else; _ } -> joinable cond_then && joinable cond_else
-  | Basic (Spec (Cut, _)) | Loop _ | StmtExt _ -> false
+  | Basic (Spec (Cut _, _)) | Loop _ | StmtExt _ -> false
   | Basic _ -> true
 
 (* Look for a cut in the common suffix, allowing nested choices along the way. *)
@@ -22,7 +22,7 @@ let split_before_cut statements =
     | stmt :: rest -> (
         match stmt.stmt_desc with
         | Block block -> find prefix (block.block_body @ rest)
-        | Basic (Spec (Cut, _)) -> Some (List.rev prefix, stmt :: rest)
+        | Basic (Spec (Cut { retire = true }, _)) -> Some (List.rev prefix, stmt :: rest)
         | _ when ResourceProgram.has_cut stmt -> None
         | _ -> find (stmt :: prefix) rest)
   in

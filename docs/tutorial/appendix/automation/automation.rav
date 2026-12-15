@@ -173,6 +173,19 @@ proc demoAssertWith()
   }
 }
 
+// A resource goal for every instance: each `counted(c, 0)` is folded from the
+// `own(c.count, 0)` of the same `c`.
+proc demoAssertWithRequires(s: Set[Ref])
+  requires forall c: Ref :: c in s ==> own(c.count, 0)
+  ensures forall c: Ref :: c in s ==> counted(c, 0)
+{
+  assert forall c: Ref :: c in s ==> counted(c, 0)
+    requires own(c.count, 0)
+    with {
+    fold counted(c, 0)
+  }
+}
+
 // --- Inline functions -------------------------------------------------------
 //
 // `inline` makes the body of `union` a macro: the solver sees the body wherever

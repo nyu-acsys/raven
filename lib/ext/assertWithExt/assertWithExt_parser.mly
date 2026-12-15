@@ -16,6 +16,16 @@ open Ext.AssertWithExtInstance
   match sk with
   | Stmt.Assert ->
     let proof : Stmt.t = { stmt_desc = b; stmt_loc = Loc.make $startpos(b) $endpos(b) } in
-    [Stmt.StmtExt (AssertWith { spec; proof })]
+    [Stmt.StmtExt (AssertWith { spec; proof; requires = None })]
   | _ -> Error.syntax_error (Loc.make $startpos $startpos) "A 'with' clause is only allowed in assert statements"
+}
+(* `assert forall x :: g ==> e requires r with { proof }`: the proof may use only the
+   resources [r] of each instance. *)
+| goal = spec_goal; REQUIRES; r = expr; WITH; b = block; {
+  let sk, spec = goal in
+  match sk with
+  | Stmt.Assert ->
+    let proof : Stmt.t = { stmt_desc = b; stmt_loc = Loc.make $startpos(b) $endpos(b) } in
+    [Stmt.StmtExt (AssertWith { spec; proof; requires = Some (Stmt.mk_spec r) })]
+  | _ -> Error.syntax_error (Loc.make $startpos $startpos) "A 'requires' clause is only allowed in assert statements"
 }

@@ -409,7 +409,7 @@ let rec rewrite_stmt state (stmt : Stmt.t) =
       in
       ( { stmt with stmt_desc = Cond { cond with cond_test = test; cond_then; cond_else } },
         { state with prunable; supports; values } )
-  | Basic (Spec (Cut, _)) ->
+  | Basic (Spec (Cut _, _)) ->
       let initial = empty ~pointwise:state.pointwise in
       (* The checker keeps SSA assignments when it retires the proof facts. *)
       Rewriter.return

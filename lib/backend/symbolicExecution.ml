@@ -176,7 +176,8 @@ let rec run env continuation = function
             | Exhale -> transfer ?fused env stmt spec Exhale
             | Assert -> transfer env stmt spec Assert
             | Assume -> transfer env stmt spec Inspect
-            | Cut ->
+            | Cut { retire = false } -> map_state ~f:(fun path -> { path with heap = [] })
+            | Cut { retire = true } ->
                 let* () = lift CheckerContext.new_epoch in
                 let* () =
                   map_state ~f:(fun path ->

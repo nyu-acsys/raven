@@ -780,7 +780,7 @@ let introduce_heaps_in_stmts ~loc ~fields_list ~preds_list ~au_preds_list body :
                 cond_else = after_cuts cond.cond_else;
               };
         }
-    | Basic (Spec (Cut, _)) ->
+    | Basic (Spec (Cut _, _)) ->
         Stmt.mk_block_stmt ~loc:stmt.stmt_loc (stmt :: reset_heaps stmt.stmt_loc)
     | Basic _ | Loop _ | StmtExt _ -> stmt
   in
@@ -3564,7 +3564,7 @@ let rec rewrite_heaps_explicit ~(ambient : expr list) (s : Stmt.t) : Stmt.t Rewr
       | Spec (spec_kind, spec) ->
           let* translated =
             match spec_kind with
-            | Cut -> Rewriter.return s
+            | Cut _ -> Rewriter.return s
             | Inhale ->
                 let expr = spec.spec_form in
 

@@ -1,5 +1,5 @@
-// A universally quantified resource goal of `assert e with { ... }` would need the
-// proof's effects for every instance at once.
+// A universally quantified resource goal of `assert e with { ... }` needs a `requires`
+// clause: the resources each instance is proved from.
 field f: Int
 
 proc iterated(s: Set[Ref])

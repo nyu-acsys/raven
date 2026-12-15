@@ -53,7 +53,7 @@ let rec check_stmt ~proc curr_callable (stmt : Stmt.t) : unit t =
 
           match spec_kind with
           | Assume -> assume_expr ?name:spec.spec_name spec.spec_form
-          | Cut -> new_epoch
+          | Cut { retire } -> if retire then new_epoch else State.return ()
           | Assert ->
               let* focused = focused_assertion in
               (* With an assertion in focus, the others are assumed, and only its outcome

@@ -309,11 +309,11 @@ let emit st (tok : Parser.token) = advance st tok, tok, None
 
 (* Decides, given the state [st] as of just before a newline (i.e. reflecting the last real
    token lexed), whether that newline should be interpreted as a semicolon. Deciding this needs
-   one token of lookahead in exactly one case: when the next token is ':', which can never
-   legally start a statement, so it must instead be continuing an expression begun on the
-   previous line -- e.g. a multi-line ternary split right after '?' and again right after ':',
-   where the '?' branch (say, a bare identifier) looks like a complete statement in its own
-   right. [peek] lexes that one lookahead token; since doing so unavoidably consumes it from the
+   one token of lookahead: a next token that can never legally start a statement continues the
+   previous line instead -- ':', e.g. in a multi-line ternary split right after '?' and again
+   right after ':', where the '?' branch (say, a bare identifier) looks like a complete
+   statement in its own right; and 'with' and 'requires', the clauses of an assertion's
+   proof. [peek] lexes that one lookahead token; since doing so unavoidably consumes it from the
    buffer, it is threaded back out as a third, optional "replay this token next" component, which
    the ['\n'] rule pairs with the lookahead's own source positions and [make_token] then returns
    verbatim on its following call instead of touching the lexbuf again. *)
@@ -322,7 +322,8 @@ let on_newline st ~peek =
   | Stmt_list :: _ when st.last_token_can_end_stmt ->
       let st', tok, _ = peek { st with last_token_can_end_stmt = false } in
       (match tok with
-       | COLON -> Some (st', tok, None)
+       (* Neither starts a statement: they continue an assertion's proof clauses. *)
+       | COLON | WITH | REQUIRES -> Some (st', tok, None)
        | _ ->
            (* The token after the semicolon follows it, as the start of a statement. *)
            let st_semicolon = advance st SEMICOLON in

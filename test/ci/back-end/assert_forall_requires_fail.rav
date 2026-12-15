@@ -1,0 +1,63 @@
+// Failures of `assert forall ... requires r with { proof }`.
+field f: Int
+
+pred p(x: Ref) { own(x.f, 1) }
+pred q(x: Ref) { exists v: Int :: own(x.f, v) && v > 0 }
+
+lemma pq(x: Ref)
+  requires p(x)
+  ensures q(x)
+{
+  unfold p(x);
+  fold q(x);
+}
+
+// The requested resources are not held.
+proc not_held(s: Set[Ref])
+{
+  assert forall x: Ref :: x in s ==> q(x) requires p(x) with {
+    pq(x);
+  }
+}
+
+// The proof does not establish the goal.
+proc no_lemma(s: Set[Ref])
+  requires forall x: Ref :: x in s ==> p(x)
+{
+  assert forall x: Ref :: x in s ==> q(x) requires p(x) with {}
+}
+
+// The value 0 does not satisfy q.
+proc wrong_value(s: Set[Ref], n: Int)
+  requires n >= 0
+  requires forall x: Ref :: x in s ==> own(x.f, n)
+{
+  assert forall x: Ref :: x in s ==> q(x)
+    requires exists v: Int :: own(x.f, v)
+    with {
+    fold q(x);
+  }
+}
+
+// The requested resources are given up.
+proc consumed(s: Set[Ref], y: Ref)
+  requires y in s
+  requires forall x: Ref :: x in s ==> p(x)
+{
+  assert forall x: Ref :: x in s ==> q(x) requires p(x) with {
+    pq(x);
+  }
+  assert p(y);
+}
+
+// The proof may not use resources it does not request.
+proc frame_unused(s: Set[Ref], r: Ref)
+  requires forall x: Ref :: x in s ==> own(x.f, 1)
+  requires own(r.f, 1)
+{
+  assert forall x: Ref :: x in s ==> own(x.f, 1)
+    requires own(x.f, 1)
+    with {
+    assert own(r.f, 1);
+  }
+}

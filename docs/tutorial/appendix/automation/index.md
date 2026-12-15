@@ -381,9 +381,30 @@ assert exists d: List[T], u: List[T] :: p(d, u) with {
 A goal that holds resources, like this one, can't be assumed after a discarded proof, since that
 would create them. Raven runs its proof in place instead: the block is ghost code whose effects,
 such as a `fold`, stay. Then the goal is asserted with the witnesses it assigned. An asserted
-instance also serves as the witness of a later postcondition's existential over it. A universally
-quantified resource goal, an iterated separating conjunction, isn't supported: its proof would
-have to take effect for every instance at once.
+instance also serves as the witness of a later postcondition's existential over it.
+
+A universally quantified resource goal, an iterated separating conjunction, needs a `requires`
+clause naming the resources each instance is proved from:
+
+```raven
+proc demoAssertWithRequires(s: Set[Ref])
+  requires forall c: Ref :: c in s ==> own(c.count, 0)
+  ensures forall c: Ref :: c in s ==> counted(c, 0)
+{
+  assert forall c: Ref :: c in s ==> counted(c, 0)
+    requires own(c.count, 0)
+    with {
+    fold counted(c, 0)
+  }
+}
+```
+
+Raven gives up the requested resources of every instance, here `forall c: Ref :: c in s ==>
+own(c.count, 0)`, and holds the goal instead. The block is checked once, for an arbitrary `c`
+that satisfies the guard. It knows everything the code knows at the `assert`, but of the
+resources it holds only those of its own instance, with their current values. A block may fold
+and unfold predicates, call lemmas and make frame-preserving updates, but it may not open an
+invariant, since that would open it once for every instance.
 
 ## Cutting a long proof {#sec:cut}
 

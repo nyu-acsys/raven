@@ -1867,11 +1867,12 @@ let rec resource_atoms ?(bound = []) ?(guards = []) (expr : expr) :
   | App (Impl, [ c; a ], _) -> resource_atoms ~bound ~guards:(c :: guards) a
   | App (_, es, _) -> List.concat_map es ~f:(resource_atoms ~bound ~guards)
 
-(** The resources held after [stmt], a basic statement, given those [held] before it: an
-    inhale adds its resources, an assignment ends those that mention the assigned
-    variables and copies those that mention a variable it copies. *)
+(** The resources held after [stmt], a basic statement, given those [held] before it: a
+    cut ends them all, an inhale adds its resources, an assignment ends those that mention
+    the assigned variables and copies those that mention a variable it copies. *)
 let track_held (stmt : Stmt.t) (held : held list) : held list =
   match stmt.stmt_desc with
+  | Basic (Spec (Cut _, _)) -> []
   | Basic (Spec (Inhale, spec)) ->
       List.filter_map (resource_atoms spec.spec_form) ~f:(fun (atom, guards, bound) ->
           Option.some_if (List.is_empty bound) { atom; guards; held_loc = stmt.stmt_loc })

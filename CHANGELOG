@@ -8,6 +8,7 @@ All notable changes to this project will be documented in this file.
 
 - A bare `return` in a procedure or lemma with results returns their current values.
 - The proof of `assert forall x :: g ==> e with { ... }` may assume the guard `g`.
+- `assert forall x :: g ==> e requires r with { ... }` proves a quantified resource assertion from each instance's resources `r`.
 - Loops keep the pure preconditions on parameters that their procedure never assigns.
 - The `crash` extension checks crash conditions, durable state and idempotent recovery, after Perennial.
 - Extensions can define field and callable modifiers and rewrite structured code before loops become procedures.

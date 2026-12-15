@@ -1,0 +1,37 @@
+// `assert forall x :: g ==> e requires r with { proof }`: the resources r of every
+// instance become e, proved once for an arbitrary instance.
+field f: Int
+
+pred p(x: Ref) { own(x.f, 1) }
+pred q(x: Ref) { exists v: Int :: own(x.f, v) && v > 0 }
+
+lemma pq(x: Ref)
+  requires p(x)
+  ensures q(x)
+{
+  unfold p(x);
+  fold q(x);
+}
+
+// A lemma applied to every instance.
+proc lemma_each(s: Set[Ref])
+  requires forall x: Ref :: x in s ==> p(x)
+  ensures forall x: Ref :: x in s ==> q(x)
+{
+  assert forall x: Ref :: x in s ==> q(x) requires p(x) with {
+    pq(x);
+  }
+}
+
+// Pure facts and the values of the requested resources stay known.
+proc values_kept(s: Set[Ref], n: Int)
+  requires n > 0
+  requires forall x: Ref :: x in s ==> own(x.f, n)
+  ensures forall x: Ref :: x in s ==> q(x)
+{
+  assert forall x: Ref :: x in s ==> q(x)
+    requires exists v: Int :: own(x.f, v)
+    with {
+    fold q(x);
+  }
+}
