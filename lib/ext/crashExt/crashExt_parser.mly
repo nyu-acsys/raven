@@ -30,8 +30,8 @@ open Ext.CrashExtInstance
     CrashPart { part = Stmt.mk_spec e; token; lent; proof }
   }
 (* Loans of crash parts that a procedure returns holding, or takes. *)
-| LENDS; e = expr { Lends e }
-| REPAYS; e = expr { Repays e }
+| LENDS; e = expr { Lends (CrashPoints.loan_ref_of_expr e) }
+| REPAYS; e = expr { Repays (CrashPoints.loan_ref_of_expr e) }
 
 crash_part_lent:
 | LENT; e = expr { e }
@@ -47,7 +47,7 @@ crash_part_proof:
   }
 (* `crash from inv(args);`: in a crash proof, the crash part of an invariant. *)
 | CRASH; FROM; e = expr; SEMICOLON { [ Stmt.StmtExt (CrashFrom e) ] }
-(* `lend inv(args);` and `repay inv(args);`: lend an open invariant's crash part, or take
-   the loan back. *)
-| LEND; e = expr; SEMICOLON { [ Stmt.StmtExt (Lend e) ] }
-| REPAY; e = expr; SEMICOLON { [ Stmt.StmtExt (Repay e) ] }
+(* `lend inv(args);` and `repay inv(args);`, or `inv(args)[k]` for a part lent by key: lend
+   an open invariant's crash part, or take the loan back. *)
+| LEND; e = expr; SEMICOLON { [ Stmt.StmtExt (Lend (CrashPoints.loan_ref_of_expr e)) ] }
+| REPAY; e = expr; SEMICOLON { [ Stmt.StmtExt (Repay (CrashPoints.loan_ref_of_expr e)) ] }

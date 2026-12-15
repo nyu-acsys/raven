@@ -21,7 +21,9 @@ type Stmt.stmt_ext += CrashWith of Stmt.t
     which the holder of the exclusive [token], a ghost field location, has at a crash.
     With [lent flag], a ghost [Bool] field location, the part may be lent: the body
     entails it only while [flag] is [false], and a loan's holder covers it otherwise. A
-    [proof] is ghost code that shows the body entails the part. *)
+    flag of type [Map[K, Bool]] lends the part key by key: the part is then
+    [forall k :: D(k)], and the body entails [D(k)] while [flag[k]] is [false]. A [proof]
+    is ghost code that shows the body entails the part. *)
 type Stmt.contract_ext +=
   | CrashPart of {
       part : Stmt.spec;
@@ -30,13 +32,32 @@ type Stmt.contract_ext +=
       proof : Stmt.t option;
     }
 
-(** [lend I(args)] and [repay I(args)]: a procedure returns holding a loan of the crash
-    part of [I(args)], or takes one. *)
-type Stmt.contract_ext += Lends of expr | Repays of expr
+type loan_ref = { instance : expr; key : expr option }
+(** The crash part of [instance], an invariant's application, or with a [key] its part at
+    [key]. *)
 
-(** [lend I(args);] and [repay I(args);]: lend the crash part of [I(args)], whose body is
-    open, or take a loan back. *)
-type Stmt.stmt_ext += Lend of expr | Repay of expr
+(** [lends I(args)] and [repays I(args)], or [I(args)[k]]: a procedure returns holding a
+    loan of a crash part, or takes one. *)
+type Stmt.contract_ext += Lends of loan_ref | Repays of loan_ref
+
+(** [lend I(args);] and [repay I(args);], or [I(args)[k]]: lend a crash part of an
+    invariant whose body is open, or take a loan back. *)
+type Stmt.stmt_ext += Lend of loan_ref | Repay of loan_ref
+
+let map_loan_ref ~f { instance; key } = { instance = f instance; key = Option.map key ~f }
+
+(** [e] split into a loan reference: [I(args)[k]] parses as the mixfix [_[_]]. *)
+let loan_ref_of_expr (e : expr) : loan_ref =
+  match e with
+  | App (Var qi, [ instance; key ], _)
+    when QualIdent.is_local qi
+         && String.equal (Ident.name (QualIdent.unqualify qi)) "_[_]" ->
+      { instance; key = Some key }
+  | _ -> { instance = e; key = None }
+
+let loan_ref_to_string { instance; key } =
+  Expr.to_string instance
+  ^ Option.value_map key ~default:"" ~f:(fun k -> "[" ^ Expr.to_string k ^ "]")
 
 (** [crash from inv(args)]: in a crash proof, trades the token of the invariant's crash
     part for the part. *)
@@ -173,6 +194,7 @@ type state = {
 and loan = {
   inv : qual_ident;
   args : expr list;
+  key : expr option;
   part : expr;
   guard : expr option;
   loan_loc : location;
@@ -420,6 +442,12 @@ let unsupported_region_call loc =
     "A call to a procedure whose crash behavior matters is not supported yet while an \
      invariant or atomic update is open"
 
+(** Whether the lent flag [flag] lends key by key. *)
+let keyed_flag (flag : expr) =
+  match Expr.to_type flag |> Type.set_ghost false with
+  | App (Map, _, _) -> true
+  | _ -> false
+
 (** The invariant [inv(args)] of a loan, with its declaration. *)
 let loan_invariant ~loc (e : expr) :
     (qual_ident * expr list * Callable.call_decl) Rewriter.t =
@@ -440,19 +468,27 @@ let formals_map (decl : Callable.call_decl) args =
     ~f:(fun map formal arg ->
       Map.set map ~key:(QualIdent.from_ident formal.Type.var_name) ~data:arg)
 
-let make_loan ~loc (e : expr) : loan Rewriter.t =
+(** The crash part [part] at [key]: the body of its quantifier for the key. *)
+let part_at ~loc (part : expr) (key : expr) : expr =
+  match part with
+  | Binder (Forall, [ vd ], _, body, _) ->
+      Expr.alpha_renaming body
+        (Map.singleton (module QualIdent) (QualIdent.from_ident vd.var_name) key)
+  | _ -> Error.internal_error loc "A crash part lent by key is no quantifier over the key"
+
+let make_loan ~loc (r : loan_ref) : loan Rewriter.t =
   let open Rewriter.Syntax in
-  let* inv, args, decl = loan_invariant ~loc e in
+  let* inv, args, decl = loan_invariant ~loc r.instance in
   let part, _ = Option.value_exn (crash_part decl) in
-  let+ part =
-    Elaboration.rewrite_inline_preds_expr
-      (Set.empty (module QualIdent))
-      (Expr.alpha_renaming part.spec_form (formals_map decl args))
-  in
-  { inv; args; part; guard = None; loan_loc = loc }
+  let part = Expr.alpha_renaming part.spec_form (formals_map decl args) in
+  let part = Option.value_map r.key ~default:part ~f:(part_at ~loc part) in
+  let+ part = Elaboration.rewrite_inline_preds_expr (Set.empty (module QualIdent)) part in
+  { inv; args; key = r.key; part; guard = None; loan_loc = loc }
 
 let same_loan (l1 : loan) (l2 : loan) =
-  QualIdent.equal l1.inv l2.inv && List.equal Expr.alpha_equal l1.args l2.args
+  QualIdent.equal l1.inv l2.inv
+  && List.equal Expr.alpha_equal l1.args l2.args
+  && Option.equal Expr.alpha_equal l1.key l2.key
 
 let loan_error ~loc msg = [ Stmt.mk_const_spec_error (error_kind, loc, msg) ]
 
@@ -469,9 +505,10 @@ let add_loan ~loc (loans : loan list) (loan : loan) : loan list =
 
 (** Takes the loan [e] from [loans]: one of the same invariant, which assertions show is
     of the same instance unless its arguments are syntactically the same. *)
-let take_loan ~loc (loans : loan list) (e : expr) : (Stmt.t list * loan list) Rewriter.t =
+let take_loan ~loc (loans : loan list) (r : loan_ref) :
+    (Stmt.t list * loan list) Rewriter.t =
   let open Rewriter.Syntax in
-  let* wanted = make_loan ~loc e in
+  let* wanted = make_loan ~loc r in
   let candidates =
     List.filter loans ~f:(fun loan -> QualIdent.equal loan.inv wanted.inv)
   in
@@ -501,40 +538,67 @@ let take_loan ~loc (loans : loan list) (e : expr) : (Stmt.t list * loan list) Re
   in
   let asserts =
     Option.to_list outstanding
-    @ List.filter_map (List.zip_exn taken.args wanted.args) ~f:(fun (a, b) ->
-        if Expr.alpha_equal a b then None
-        else
-          Some
-            (Stmt.mk_assert_expr ~loc
-               ~spec_error:
-                 [
-                   Stmt.mk_const_spec_error
-                     (error_kind, loc, "The loan taken here may be of another instance");
-                 ]
-               (Expr.mk_eq ~loc a b)))
+    @ List.filter_map
+        (List.zip_exn
+           (Option.to_list taken.key @ taken.args)
+           (Option.to_list wanted.key @ wanted.args))
+        ~f:(fun (a, b) ->
+          if Expr.alpha_equal a b then None
+          else
+            Some
+              (Stmt.mk_assert_expr ~loc
+                 ~spec_error:
+                   [
+                     Stmt.mk_const_spec_error
+                       ( error_kind,
+                         loc,
+                         "The loan taken here may be of another instance or key" );
+                   ]
+                 (Expr.mk_eq ~loc a b)))
   in
   Rewriter.return (asserts, List.filter loans ~f:(fun loan -> not (phys_equal loan taken)))
 
-(** The lowering of [lend] or [repay]: the lent flag of the invariant [e], open here, is
-    set or cleared. Lending needs the flag clear; repaying, a loan, which only the flag's
-    being set allows. *)
-let flip_flag ~loc (e : expr) ~from : Stmt.t Rewriter.t =
+(** The lowering of [lend] or [repay]: the lent flag of the invariant of [r], open here,
+    is set or cleared, at the key of [r] if it has one; and the variables the lowering
+    needs. Lending needs the flag clear; repaying, a loan, which only the flag's being set
+    allows. *)
+let flip_flag ~loc (r : loan_ref) ~from : (Stmt.t * Type.var_decl list) Rewriter.t =
   let open Rewriter.Syntax in
-  let+ _, args, decl = loan_invariant ~loc e in
+  let+ _, args, decl = loan_invariant ~loc r.instance in
   let flag =
     Expr.alpha_renaming (Option.value_exn (lent_flag decl)) (formals_map decl args)
   in
-  match flag with
-  | App (Read, [ target; (App (Var field, [], _) as field_expr) ], _) ->
+  let lent_already =
+    loan_error ~loc "The crash part of this invariant may be lent already"
+  in
+  match (flag, r.key) with
+  | App (Read, [ target; App (Var field, [], _) ], _), Some key ->
+      let typ = Expr.to_type flag |> Type.set_ghost true in
+      let value = Type.mk_var_decl ~ghost:true ~loc (Ident.fresh loc "$lent") typ in
+      let current = Expr.from_var_decl value in
+      let read =
+        Stmt.mk_field_read ~loc (QualIdent.from_ident value.var_name) field target
+      in
       let clear =
-        Stmt.mk_assert_expr ~loc
-          ~spec_error:
-            (loan_error ~loc "The crash part of this invariant may be lent already")
+        Stmt.mk_assert_expr ~loc ~spec_error:lent_already
+          (Expr.mk_not ~loc (Expr.mk_maplookup ~loc current key))
+      in
+      let write =
+        Stmt.mk_field_write ~loc target field
+          (Expr.mk_mapupdate ~loc current key (Expr.mk_bool ~loc (not from)))
+      in
+      ( Stmt.mk_block_stmt ~loc ~kind:Ghost
+          (if from then [ read; write ] else [ read; clear; write ]),
+        [ value ] )
+  | App (Read, [ target; (App (Var field, [], _) as field_expr) ], _), None ->
+      let clear =
+        Stmt.mk_assert_expr ~loc ~spec_error:lent_already
           (Expr.mk_app ~loc ~typ:Type.perm Own
              [ target; field_expr; Expr.mk_bool ~loc false; Expr.mk_real ~loc 1.0 ])
       in
       let write = Stmt.mk_field_write ~loc target field (Expr.mk_bool ~loc (not from)) in
-      Stmt.mk_block_stmt ~loc ~kind:Ghost (if from then [ write ] else [ clear; write ])
+      ( Stmt.mk_block_stmt ~loc ~kind:Ghost (if from then [ write ] else [ clear; write ]),
+        [] )
   | _ -> Error.internal_error loc "A lent flag is not a field location"
 
 (** The explicit formals of [callee] replaced by the arguments of [call] in [e]. *)
@@ -578,7 +642,9 @@ let rewrite_call ctx state ~loc (call : Stmt.call_desc) (callee : Callable.call_
     Rewriter.List.fold_left (repays callee)
       ~init:([], current_loans state)
       ~f:(fun (asserts, loans) e ->
-        let+ more, loans = take_loan ~loc loans (subst_call_args ~loc callee call e) in
+        let+ more, loans =
+          take_loan ~loc loans (map_loan_ref e ~f:(subst_call_args ~loc callee call))
+        in
         (asserts @ more, loans))
   in
   let* given =
@@ -587,7 +653,7 @@ let rewrite_call ctx state ~loc (call : Stmt.call_desc) (callee : Callable.call_
         Error.type_error loc "A spawned call cannot return a loan"
     | es ->
         Rewriter.List.map es ~f:(fun e ->
-            make_loan ~loc (subst_call_args ~loc callee call e))
+            make_loan ~loc (map_loan_ref e ~f:(subst_call_args ~loc callee call)))
   in
   let loan_call = not (List.is_empty (repays callee) && List.is_empty given) in
   let finish state =
@@ -1057,20 +1123,26 @@ let rec rewrite_stmt ctx state (stmt : Stmt.t) : (Stmt.t * state) Rewriter.t =
           Rewriter.return
             (Stmt.mk_block_stmt ~loc [], { state with dirty = true; proof = Some proof }))
   | StmtExt (CrashFrom _) -> Error.type_error loc crash_from_msg
-  | StmtExt (Lend e) ->
-      let* loan = make_loan ~loc e in
-      let+ lowered = flip_flag ~loc e ~from:false in
+  | StmtExt (Lend r) ->
+      let* loan = make_loan ~loc r in
+      let+ lowered, vars = flip_flag ~loc r ~from:false in
       ( lowered,
         {
           state with
           dirty = true;
           loans = Option.map state.loans ~f:(fun loans -> add_loan ~loc loans loan);
+          guard_vars = vars @ state.guard_vars;
         } )
-  | StmtExt (Repay e) ->
-      let* asserts, loans = take_loan ~loc (current_loans state) e in
-      let+ lowered = flip_flag ~loc e ~from:true in
+  | StmtExt (Repay r) ->
+      let* asserts, loans = take_loan ~loc (current_loans state) r in
+      let+ lowered, vars = flip_flag ~loc r ~from:true in
       ( Stmt.mk_block_stmt ~loc (asserts @ [ lowered ]),
-        { state with dirty = true; loans = Option.map state.loans ~f:(fun _ -> loans) } )
+        {
+          state with
+          dirty = true;
+          loans = Option.map state.loans ~f:(fun _ -> loans);
+          guard_vars = vars @ state.guard_vars;
+        } )
   | StmtExt _ ->
       Error.unsupported_error loc
         "This statement is not supported yet in a procedure with a crash condition"

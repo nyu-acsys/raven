@@ -1,0 +1,15 @@
+// A crash part lent by key quantifies over the key.
+include "disk.rav"
+
+module LockMap {
+  import Disk._
+
+  ghost field out: Map[Int, Bool]
+  ghost field tok: Bool
+
+  inv map_inv(m: Ref)
+    crashes (exists v: Int :: own(loc(0).blk, v)) with m.tok lent m.out
+  {
+    exists h: Map[Int, Bool] :: own(m.out, h) && (exists v: Int :: own(loc(0).blk, v))
+  }
+}

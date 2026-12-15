@@ -53,19 +53,34 @@ module CrashExt (Cont : Ext) = struct
     | Lend = CrashPoints.Lend
     | Repay = CrashPoints.Repay
 
+  let pr_loan_ref (printers : Stmt.ext_printers) ppf (r : CrashPoints.loan_ref) =
+    printers.pr_expr ppf r.instance;
+    Option.iter r.key ~f:(Stdlib.Format.fprintf ppf "[%a]" printers.pr_expr)
+
+  let loan_ref_symbols (r : CrashPoints.loan_ref) =
+    Set.union_list
+      (module QualIdent)
+      (List.map (r.instance :: Option.to_list r.key) ~f:Expr.symbols)
+
+  let rewrite_loan_ref ~f (r : CrashPoints.loan_ref) =
+    let open Rewriter.Syntax in
+    let+ instance = f r.instance and+ key = Rewriter.Option.map r.key ~f in
+    { CrashPoints.instance; key }
+
   let pr_stmt_ext (printers : Stmt.ext_printers) ppf stmt_ext =
     match stmt_ext with
     | CrashWith proof ->
         Stdlib.Format.fprintf ppf "@[<2>crash with %a@]" printers.pr_stmt proof
     | CrashFrom e -> Stdlib.Format.fprintf ppf "@[<2>crash from %a;@]" printers.pr_expr e
-    | Lend e -> Stdlib.Format.fprintf ppf "@[<2>lend %a;@]" printers.pr_expr e
-    | Repay e -> Stdlib.Format.fprintf ppf "@[<2>repay %a;@]" printers.pr_expr e
+    | Lend r -> Stdlib.Format.fprintf ppf "@[<2>lend %a;@]" (pr_loan_ref printers) r
+    | Repay r -> Stdlib.Format.fprintf ppf "@[<2>repay %a;@]" (pr_loan_ref printers) r
     | _ -> Cont.pr_stmt_ext printers ppf stmt_ext
 
   (* The proof runs in a discarded branch: it changes nothing. *)
   let stmt_ext_symbols = function
     | CrashWith _ -> Set.empty (module QualIdent)
-    | CrashFrom e | Lend e | Repay e -> Expr.symbols e
+    | CrashFrom e -> Expr.symbols e
+    | Lend r | Repay r -> loan_ref_symbols r
     | stmt_ext -> Cont.stmt_ext_symbols stmt_ext
 
   let stmt_ext_local_vars_modified = function
@@ -99,12 +114,12 @@ module CrashExt (Cont : Ext) = struct
     | CrashFrom e ->
         let+ e = f e in
         CrashFrom e
-    | Lend e ->
-        let+ e = f e in
-        Lend e
-    | Repay e ->
-        let+ e = f e in
-        Repay e
+    | Lend r ->
+        let+ r = rewrite_loan_ref ~f r in
+        Lend r
+    | Repay r ->
+        let+ r = rewrite_loan_ref ~f r in
+        Repay r
     | _ -> Cont.stmt_ext_rewrite ~f ~c stmt_ext
 
   (* A token is a ghost field location whose full ownership is exclusive. Type-checked by
@@ -159,33 +174,62 @@ module CrashExt (Cont : Ext) = struct
   let check_lent_flag =
     check_location
       ~error:
-        "A crash part's lent flag must be a location of a ghost Bool field of the \
-         invariant's module" ~valid:(fun field field_type ->
+        "A crash part's lent flag must be a location of a ghost field of type Bool or \
+         Map[K, Bool] of the invariant's module" ~valid:(fun field field_type ->
         let open Rewriter.Syntax in
         let+ module_name = Rewriter.current_module_name in
-        Type.equal field_type (Type.mk_fld Loc.dummy Type.bool)
+        (Type.equal field_type (Type.mk_fld Loc.dummy Type.bool)
+        ||
+        match Type.field_val field_type with
+        | App (Map, [ _; value ], _) -> Type.equal value Type.bool
+        | _ -> false)
         && (not (List.is_empty (QualIdent.path field)))
         && QualIdent.equal (QualIdent.pop field) module_name)
 
-  (* A loan's invariant must have a crash part that may be lent. *)
-  let check_loan ~loc (e : expr) (disam_tbl : ProgUtils.DisambiguationTbl.t)
-      (type_check_stmt_functs : type_check_stmt_functs) : expr Rewriter.t =
+  (* A loan's invariant must have a crash part that may be lent, by key if its flag is a
+     map. *)
+  let check_loan ~loc (r : CrashPoints.loan_ref)
+      (disam_tbl : ProgUtils.DisambiguationTbl.t)
+      (type_check_stmt_functs : type_check_stmt_functs) : CrashPoints.loan_ref Rewriter.t
+      =
     let open Rewriter.Syntax in
-    let* e =
-      type_check_stmt_functs.disambiguate_and_check_expr e
+    let* instance =
+      type_check_stmt_functs.disambiguate_and_check_expr r.instance
         (Type.set_ghost true Type.perm)
         disam_tbl
     in
-    let+ callee =
-      match e with
+    let* callee =
+      match instance with
       | App (Var qi, _, _) -> CrashPoints.find_callable qi
       | _ -> Rewriter.return None
     in
-    match callee with
-    | Some { call_decl = { call_decl_kind = Invariant; _ } as decl; _ }
-      when Option.is_some (CrashPoints.lent_flag decl) ->
-        e
-    | _ -> Error.type_error loc "A loan needs an invariant whose crash part may be lent"
+    let flag =
+      match callee with
+      | Some { call_decl = { call_decl_kind = Invariant; _ } as decl; _ } ->
+          CrashPoints.lent_flag decl
+      | _ -> None
+    in
+    let+ key =
+      match
+        (Option.map flag ~f:(fun flag -> Expr.to_type flag |> Type.set_ghost false), r.key)
+      with
+      | None, _ ->
+          Error.type_error loc "A loan needs an invariant whose crash part may be lent"
+      | Some (App (Map, [ key_type; _ ], _)), Some key ->
+          let+ key =
+            type_check_stmt_functs.disambiguate_and_check_expr key
+              (Type.set_ghost true key_type)
+              disam_tbl
+          in
+          Some key
+      | Some (App (Map, _, _)), None ->
+          Error.type_error loc
+            "A loan of a crash part lent by key needs the key: I(args)[k]"
+      | Some _, Some _ ->
+          Error.type_error loc "A loan of a crash part lent as a whole takes no key"
+      | Some _, None -> Rewriter.return None
+    in
+    { CrashPoints.instance; key }
 
   let type_check_stmt_ext (call_decl : Callable.call_decl) (stmt_ext : Stmt.stmt_ext)
       (loc : location) (disam_tbl : ProgUtils.DisambiguationTbl.t)
@@ -258,8 +302,8 @@ module CrashExt (Cont : Ext) = struct
         ^ " with " ^ Expr.to_string token
         ^ Option.value_map lent ~default:"" ~f:(fun lent ->
             " lent " ^ Expr.to_string lent)
-    | Lends e -> "lends " ^ Expr.to_string e
-    | Repays e -> "repays " ^ Expr.to_string e
+    | Lends r -> "lends " ^ CrashPoints.loan_ref_to_string r
+    | Repays r -> "repays " ^ CrashPoints.loan_ref_to_string r
     | _ -> Cont.contract_ext_to_string contract_ext
 
   let contract_ext_is_recognized = function
@@ -278,12 +322,12 @@ module CrashExt (Cont : Ext) = struct
         and+ token = f token
         and+ lent = Rewriter.Option.map lent ~f in
         CrashPart { part = { part with spec_form }; token; lent; proof }
-    | Lends e ->
-        let+ e = f e in
-        Lends e
-    | Repays e ->
-        let+ e = f e in
-        Repays e
+    | Lends r ->
+        let+ r = rewrite_loan_ref ~f r in
+        Lends r
+    | Repays r ->
+        let+ r = rewrite_loan_ref ~f r in
+        Repays r
     | _ -> Cont.contract_ext_rewrite_exprs ~f contract_ext
 
   let type_check_contract_ext (call_decl : Callable.call_decl)
@@ -317,6 +361,22 @@ module CrashExt (Cont : Ext) = struct
           Rewriter.Option.map lent ~f:(fun lent ->
               check_lent_flag lent disam_tbl type_check_stmt_functs)
         in
+        (* A part lent by key quantifies over the key. *)
+        begin match
+          Option.map lent ~f:(fun lent -> Expr.to_type lent |> Type.set_ghost false)
+        with
+        | Some (App (Map, [ key_type; _ ], _)) ->
+            begin match spec_form with
+            | Binder (Forall, [ key ], _, _, _)
+              when Type.equal (Type.set_ghost false key.var_type) key_type ->
+                ()
+            | _ ->
+                Error.type_error (Expr.to_loc spec_form)
+                  "A crash part lent by key must be a quantifier over one key of the \
+                   flag's key type"
+            end
+        | _ -> ()
+        end;
         (* The proof is checked as the body of the lemma it goes into. *)
         CrashPart { part = { part with spec_form }; token; lent; proof }
     | (Lends e | Repays e) as clause ->

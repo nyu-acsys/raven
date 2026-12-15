@@ -6,16 +6,27 @@ open Ast
 open Util
 
 (** With the lent flag [lent], what the body must entail: the flag, and the part unless it
-    is set. *)
+    is set; for a flag lent by key, the part at each key that is not set. *)
 let unless_lent ~loc (lent : expr) (part : expr) : expr =
-  let value = Type.mk_var_decl ~ghost:true ~loc (Ident.fresh loc "$lent") Type.bool in
+  let typ = Expr.to_type lent |> Type.set_ghost true in
+  let value = Type.mk_var_decl ~ghost:true ~loc (Ident.fresh loc "$lent") typ in
   let set = Expr.from_var_decl value in
+  let unless guard part = Expr.mk_ite ~loc guard (Expr.mk_bool ~loc true) part in
+  let owed =
+    match (CrashPoints.keyed_flag lent, part) with
+    | true, Binder (Forall, [ key ], trgs, body, attr) ->
+        Expr.Binder
+          ( Forall,
+            [ key ],
+            trgs,
+            unless (Expr.mk_maplookup ~loc set (Expr.from_var_decl key)) body,
+            attr )
+    | true, _ ->
+        Error.internal_error loc "A crash part lent by key is no quantifier over the key"
+    | false, _ -> unless set part
+  in
   Expr.mk_binder ~loc ~typ:Type.perm Exists [ value ]
-    (Expr.mk_and ~loc
-       [
-         Expr.mk_app ~loc ~typ:Type.perm Own [ lent; set ];
-         Expr.mk_ite ~loc set (Expr.mk_bool ~loc true) part;
-       ])
+    (Expr.mk_and ~loc [ Expr.mk_app ~loc ~typ:Type.perm Own [ lent; set ]; owed ])
 
 (** A lemma whose proof obligation is that the body of the invariant [decl] entails its
     crash part. *)

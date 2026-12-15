@@ -1,0 +1,72 @@
+// A lock per disk address: the crash part of the map's invariant is lent key by key, to
+// the holder of each address's lock.
+include "disk.rav"
+
+module LockMap {
+  import Disk._
+
+  field held: Map[Int, Bool]
+  ghost field out: Map[Int, Bool]
+  ghost field tok: Bool
+
+  inline pred block(a: Int) {
+    exists v: Int :: own(loc(a).blk, v)
+  }
+
+  free atomic proc try_lock(m: Ref, a: Int, implicit ghost h: Map[Int, Bool])
+    returns (res: Bool)
+    requires own(m.held, h)
+    ensures own(m.held, res ? h[a := true] : h) && (res ==> !h[a])
+
+  free atomic proc unlock(m: Ref, a: Int, implicit ghost h: Map[Int, Bool])
+    requires own(m.held, h)
+    ensures own(m.held, h[a := false])
+
+  inv map_inv(m: Ref)
+    crashes forall a: Int :: {loc(a)} block(a) with m.tok lent m.out
+  {
+    exists h: Map[Int, Bool] ::
+      own(m.held, h) && own(m.out, h)
+      && (forall a: Int :: {loc(a)} !h[a] ==> block(a))
+  }
+
+  proc acquire(m: Ref, a: Int)
+    requires map_inv(m)
+    ensures map_inv(m) && block(a)
+    lends map_inv(m)[a]
+  {
+    unfold map_inv(m);
+    val res: Bool := try_lock(m, a);
+    if (res) {
+      lend map_inv(m)[a];
+    }
+    fold map_inv(m);
+    if (!res) {
+      acquire(m, a);
+    }
+  }
+
+  proc release(m: Ref, a: Int)
+    requires map_inv(m) && block(a)
+    ensures map_inv(m)
+    repays map_inv(m)[a]
+  {
+    unfold map_inv(m);
+    unlock(m, a);
+    repay map_inv(m)[a];
+    fold map_inv(m);
+  }
+
+  // Each crash point checks the lent part of address a; two addresses are lent at once.
+  proc write(m: Ref, a: Int, b: Int, x: Int)
+    requires map_inv(m) && a != b
+    ensures map_inv(m)
+  {
+    acquire(m, a);
+    acquire(m, b);
+    Disk.write(a, x);
+    Disk.write(b, x);
+    release(m, a);
+    release(m, b);
+  }
+}
