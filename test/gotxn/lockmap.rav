@@ -1,14 +1,15 @@
 // GoJournal's lock map: a crash-aware lock per covered address, striped over a fixed
-// number of shards. Each shard's mutex protects a map of held addresses; a free address
-// holds its resource `res(a)` in its shard. The crash invariant is `crash(a)` for every
-// covered address; instances prove `res(a)` implies it.
+// number of shards. Each shard's mutex protects a map of held addresses. A free address
+// keeps its resource `res(a)` in its shard's invariant, whose crash part is `crash(a)` for
+// every covered address of the shard; instances prove `res(a)` implies it. Acquiring `a`
+// lends the crash part at `a` to the holder, which covers it until it releases `a`.
 
 interface AddrResource {
   func covered(a: Int) returns (r: Bool)
 
   // The resource the lock of `a` protects, and its crash invariant.
   pred res(a: Int)
-  pred crash(a: Int)
+  durable pred crash(a: Int)
 
   lemma res_crash(a: Int)
     requires covered(a) && res(a)
@@ -22,16 +23,30 @@ module LockMap[R: AddrResource] {
 
   field mu: Bool
   field state: Map[Int, Bool]
+  // The held addresses, as the crash part's lent flag; the mutex's holder has half.
+  ghost field out: Map[Int, Bool]
+  ghost field tok: Bool
 
-  // The state a shard's mutex protects.
-  pred shard_rep(sh: Ref, s: Int) {
-    exists hm: Map[Int, Bool] ::
-      own(sh.state, hm) &&
-      (forall a: Int :: covered(a) && a % nshards == s && !hm[a] ==> res(a))
+  inline pred shard_rep(sh: Ref, hm: Map[Int, Bool]) {
+    own(sh.state, hm) && own(sh.out, hm, 1.0 / 2.0)
   }
 
-  inv shard_inv(sh: Ref, s: Int) {
-    exists b: Bool :: own(sh.mu, b) && (b ? true : shard_rep(sh, s))
+  inv shard_inv(sh: Ref, s: Int)
+    crashes forall a: Int :: covered(a) && a % nshards == s ==> crash(a)
+    with sh.tok lent sh.out with {
+      ghost var hm: Map[Int, Bool];
+      hm :| own(sh.out, hm, 1.0 / 2.0);
+      assert forall a: Int :: covered(a) && a % nshards == s && !hm[a] ==> crash(a)
+        requires res(a)
+        with {
+        res_crash(a);
+      }
+    }
+  {
+    exists b: Bool, hm: Map[Int, Bool] ::
+      own(sh.mu, b) && own(sh.out, hm, 1.0 / 2.0)
+      && (forall a: Int :: covered(a) && a % nshards == s && !hm[a] ==> res(a))
+      && (b ? true : shard_rep(sh, hm))
   }
 
   inline pred is_lockmap(shards: Map[Int, Ref]) {
@@ -49,8 +64,8 @@ module LockMap[R: AddrResource] {
       invariant forall a: Int :: covered(a) && i <= a % nshards ==> res(a)
       invariant forall s: Int :: 0 <= s && s < i ==> shard_inv(shards[s], s)
     {
-      var sh: Ref := new(mu: false, state: { a: Int :: false });
-      fold shard_rep(sh, i);
+      var sh: Ref := new(mu: false, state: { a: Int :: false }, out: { a: Int :: false },
+        tok: true);
       fold shard_inv(sh, i);
       shards := shards[i := sh];
       i := i + 1;
@@ -59,7 +74,7 @@ module LockMap[R: AddrResource] {
 
   proc lock_shard(sh: Ref, s: Int)
     requires shard_inv(sh, s)
-    ensures shard_inv(sh, s) && shard_rep(sh, s)
+    ensures shard_inv(sh, s) && (exists hm: Map[Int, Bool] :: shard_rep(sh, hm))
   {
     unfold shard_inv(sh, s);
     val res: Bool := Library.Atomics.cas(sh.mu, false, true);
@@ -69,8 +84,8 @@ module LockMap[R: AddrResource] {
     }
   }
 
-  proc unlock_shard(sh: Ref, s: Int)
-    requires shard_inv(sh, s) && shard_rep(sh, s)
+  proc unlock_shard(sh: Ref, s: Int, ghost hm: Map[Int, Bool])
+    requires shard_inv(sh, s) && shard_rep(sh, hm)
     ensures shard_inv(sh, s)
   {
     unfold shard_inv(sh, s);
@@ -83,33 +98,44 @@ module LockMap[R: AddrResource] {
   proc acquire(shards: Map[Int, Ref], a: Int)
     requires is_lockmap(shards) && covered(a)
     ensures res(a)
+    lends shard_inv(shards[a % nshards], a % nshards)[a]
   {
     val s: Int := a % nshards;
     val sh: Ref := shards[s];
     lock_shard(sh, s);
-    unfold shard_rep(sh, s);
-    val hm: Map[Int, Bool] := sh.state;
-    if (hm[a]) {
-      fold shard_rep(sh, s);
-      unlock_shard(sh, s);
+    ghost var hm: Map[Int, Bool];
+    hm :| shard_rep(sh, hm);
+    val held: Map[Int, Bool] := sh.state;
+    if (held[a]) {
+      unlock_shard(sh, s, hm);
       acquire(shards, a);
     } else {
-      sh.state := hm[a := true];
-      fold shard_rep(sh, s);
-      unlock_shard(sh, s);
+      sh.state := held[a := true];
+      unfold shard_inv(sh, s);
+      lend shard_inv(sh, s)[a];
+      fold shard_inv(sh, s);
+      crash with { res_crash(a); }
+      unlock_shard(sh, s, hm[a := true]);
     }
   }
 
   proc release(shards: Map[Int, Ref], a: Int)
     requires is_lockmap(shards) && covered(a) && res(a)
+    repays shard_inv(shards[a % nshards], a % nshards)[a]
   {
     val s: Int := a % nshards;
     val sh: Ref := shards[s];
+    crash with { res_crash(a); }
     lock_shard(sh, s);
-    unfold shard_rep(sh, s);
-    val hm: Map[Int, Bool] := sh.state;
-    sh.state := hm[a := false];
-    fold shard_rep(sh, s);
-    unlock_shard(sh, s);
+    ghost var hm: Map[Int, Bool];
+    hm :| shard_rep(sh, hm);
+    val held: Map[Int, Bool] := sh.state;
+    crash with { res_crash(a); }
+    sh.state := held[a := false];
+    crash with { res_crash(a); }
+    unfold shard_inv(sh, s);
+    repay shard_inv(sh, s)[a];
+    fold shard_inv(sh, s);
+    unlock_shard(sh, s, hm[a := false]);
   }
 }

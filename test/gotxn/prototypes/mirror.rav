@@ -1,7 +1,8 @@
 // A mirrored disk behind the lock map of ../lockmap.rav: each covered address has a
 // primary and a backup block, and logically atomic writes and reads. The lock's resource
-// is two equal copies; its crash invariant lets the backup lag behind. The checks the
-// crash extension would generate are written out as in wal.rav.
+// is two equal copies; its crash invariant lets the backup lag behind. Inside a critical
+// section, the lock's crash part `crash(a)` is lent to the holder, which covers it at
+// every crash point. Recovery's crash condition is still written out as a comment.
 
 include "../disk.rav"
 include "../lockmap.rav"
@@ -42,7 +43,7 @@ module Mirror : AddrResource {
     copies(a)
   }
 
-  pred crash(a: Int) {
+  durable pred crash(a: Int) {
     lagging(a)
   }
 
@@ -62,7 +63,6 @@ module Mirrored {
   module Locks = LockMap[Mirror]
   import Locks.is_lockmap
 
-  // crashes true
   proc write(shards: Map[Int, Ref], a: Int, v: Int, implicit ghost s: Int)
     requires is_lockmap(shards) && covered(a)
     atomic requires cell(a, s)
@@ -70,24 +70,23 @@ module Mirrored {
   {
     Locks.acquire(shards, a);
     unfold res(a);
-    // The critical section, with crash condition `lagging(a)`; the commit point is the
+    // The critical section covers the lent crash part `crash(a)`; the commit point is the
     // primary's write.
     ghost val phi := bindAU();
     ghost var s1: Int;
+    crash with { fold crash(a); }
     s1 := openAU(phi);
     unfold cell(a, s1);
     Disk.write(a, v);
     loc(a).g := v;
     fold cell(a, v);
     commitAU(phi, ());
-    assert lagging(a);
+    crash with { fold crash(a); }
     Disk.write(backup(a), v);
-    assert lagging(a);
     fold res(a);
     Locks.release(shards, a);
   }
 
-  // crashes true
   proc read(shards: Map[Int, Ref], a: Int, implicit ghost s: Int)
     returns (v: Int)
     requires is_lockmap(shards) && covered(a)
@@ -98,6 +97,7 @@ module Mirrored {
     unfold res(a);
     ghost val phi := bindAU();
     ghost var s1: Int;
+    crash with { fold crash(a); }
     s1 := openAU(phi);
     unfold cell(a, s1);
     v := Disk.read(a);

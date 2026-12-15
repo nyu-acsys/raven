@@ -1,0 +1,8 @@
+// A durable predicate's body names only durable state.
+module M {
+  field f: Int
+
+  durable pred p(x: Ref) {
+    exists v: Int :: own(x.f, v)
+  }
+}

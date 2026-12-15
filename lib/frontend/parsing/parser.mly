@@ -396,7 +396,8 @@ proc_decl:
   Callable.{ call_decl = { decl with call_decl_kind = Proc }; call_def = ProcDef { proc_body = None } }
 }
 
-func_decl:
+(* %public so that extensions can add modifiers of their own before it. *)
+%public func_decl:
 | is_inline = func_modifiers; k = FUNC; decl = callable_decl {
   let loc = Loc.make $startpos(k) $endpos(k) in
   Callable.{ call_decl = { decl with call_decl_kind = k;

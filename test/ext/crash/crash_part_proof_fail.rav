@@ -1,0 +1,16 @@
+// A failing assertion in a crash part's proof is reported as such.
+include "disk.rav"
+
+module M {
+  import Disk._
+
+  ghost field tok: Bool
+
+  inv i(r: Ref)
+    crashes exists v: Int :: own(loc(0).blk, v) with r.tok with {
+      assert exists v: Int :: own(loc(1).blk, v);
+    }
+  {
+    exists v: Int :: own(loc(0).blk, v)
+  }
+}

@@ -1,0 +1,12 @@
+// An instance of a durable predicate is declared durable, so that its body is checked.
+interface R {
+  durable pred p(x: Ref)
+}
+
+module M : R {
+  field f: Int
+
+  pred p(x: Ref) {
+    exists v: Int :: own(x.f, v)
+  }
+}

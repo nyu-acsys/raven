@@ -553,10 +553,9 @@ let default_ext_hooks : ext_hooks =
       (fun ~f:_ ~c:_ _ ->
         Error.internal_error Loc.dummy
           "Rewriter.default_ext_hooks.stmt_ext_rewrite: no extension configured");
-    contract_ext_rewrite_exprs =
-      (fun ~f:_ _ ->
-        Error.internal_error Loc.dummy
-          "Rewriter.default_ext_hooks.contract_ext_rewrite_exprs: no extension configured");
+    (* Contract clauses stay on declarations after elaboration, which consumed them: the
+       backend's reifications leave them as they are. *)
+    contract_ext_rewrite_exprs = (fun ~f:_ contract_ext s -> (s, contract_ext));
     disambiguate_expr_ext =
       (fun _ _ _ _ _ ->
         Error.internal_error Loc.dummy
@@ -917,6 +916,21 @@ let eval_with_user_state ~init (f : 'a state -> 'a state * 'b) : ('b, 'c) t_ext 
 let init s _ = (s, ())
 let get_table s = (s, s.state_table)
 let current_ext_hooks s = (s, s.state_ext_hooks)
+
+(** Runs [k], which takes an expression rewrite in the monad of the extension hooks, with
+    [f], one in any state's monad: the state's user data is threaded through [f]. *)
+let with_hook_rewrite (k : (expr -> expr t) -> 'r t) ~(f : expr -> (expr, 'a) t_ext) :
+    ('r, 'a) t_ext =
+ fun s ->
+  let data = ref s.state_user_data in
+  let f_hook e (su : unit state) =
+    let s', r = f e { su with state_user_data = !data } in
+    data := s'.state_user_data;
+    ({ s' with state_user_data = () }, r)
+  in
+  let s', r = k f_hook { s with state_user_data = () } in
+  ({ s' with state_user_data = !data }, r)
+
 let current_cli_config s = (s, s.state_cli_config)
 
 (** [current_printers] are the printers of the active extension, built once per run -- see
@@ -2097,6 +2111,12 @@ module Callable = struct
           in
           { clause with ancestry_target = f clause.ancestry_target; ancestry_args })
     in
+    let* call_decl_contract_ext =
+      let* ext_hooks = current_ext_hooks in
+      with_hook_rewrite ~f:(Expr.rewrite_qual_idents ~f) (fun f_hook ->
+          List.map callable.call_decl.call_decl_contract_ext
+            ~f:(ext_hooks.contract_ext_rewrite_exprs ~f:f_hook))
+    in
     let callable =
       {
         callable with
@@ -2104,6 +2124,7 @@ module Callable = struct
           {
             callable.call_decl with
             call_decl_bound;
+            call_decl_contract_ext;
             call_decl_loc_params;
             call_decl_ancestry;
             call_decl_alias = Base.Option.map callable.call_decl.call_decl_alias ~f;
@@ -2464,6 +2485,7 @@ module Symbol = struct
     | [] -> return symbol
     | _ -> (
         let open Syntax in
+        let* ext_hooks = current_ext_hooks in
         let+ tbl = get_table in
         let tbl_scope = SymbolTbl.goto name tbl in
         let seal =
@@ -2501,7 +2523,7 @@ module Symbol = struct
           else SymbolTbl.follow_transparent requalified tbl
         in
         let _, symbol1 =
-          eval
+          eval ~ext_hooks
             (Module.rewrite_qual_idents_in_symbol
                ~transformations:
                  [ AstDef.NamespaceContract.Substitute (SymbolTbl.qid_subst subst) ]

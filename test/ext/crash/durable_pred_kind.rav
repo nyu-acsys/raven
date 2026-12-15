@@ -1,0 +1,6 @@
+// Only a predicate can be declared durable.
+module M {
+  durable func f(x: Int) returns (r: Int) {
+    x
+  }
+}

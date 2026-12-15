@@ -18,6 +18,14 @@ open Ext.CrashExtInstance
 | FROM { Ident.make (Loc.make $symbolstartpos $endpos) "from" 0 }
 | LENT { Ident.make (Loc.make $symbolstartpos $endpos) "lent" 0 }
 
+(* `durable pred p(...)`: a predicate that names only durable state. *)
+%public func_decl:
+| DURABLE; d = func_decl {
+    let decl = d.Callable.call_decl in
+    { d with call_decl =
+        { decl with call_decl_modifiers = DurablePred :: decl.call_decl_modifiers } }
+  }
+
 %public field_modifiers:
 | DURABLE; m = field_modifiers { let g, ext = m in (g, Durable :: ext) }
 

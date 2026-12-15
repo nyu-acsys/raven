@@ -5,8 +5,10 @@ open Base
 open Ast
 open Util
 
-(** With the lent flag [lent], what the body must entail: the flag, and the part unless it
-    is set; for a flag lent by key, the part at each key that is not set. *)
+(** With the lent flag [lent], what the body must entail: some of the flag, and the part
+    unless it is set; for a flag lent by key, the part at each key that is not set. Any
+    share fixes the flag's value, and only [lend] and [repay] change it, with all of it.
+*)
 let unless_lent ~loc (lent : expr) (part : expr) : expr =
   let typ = Expr.to_type lent |> Type.set_ghost true in
   let value = Type.mk_var_decl ~ghost:true ~loc (Ident.fresh loc "$lent") typ in
@@ -25,8 +27,18 @@ let unless_lent ~loc (lent : expr) (part : expr) : expr =
         Error.internal_error loc "A crash part lent by key is no quantifier over the key"
     | false, _ -> unless set part
   in
-  Expr.mk_binder ~loc ~typ:Type.perm Exists [ value ]
-    (Expr.mk_and ~loc [ Expr.mk_app ~loc ~typ:Type.perm Own [ lent; set ]; owed ])
+  let share =
+    Type.mk_var_decl ~ghost:true ~loc (Ident.fresh loc "$share")
+      (Type.set_ghost true Type.real)
+  in
+  let share_expr = Expr.from_var_decl share in
+  Expr.mk_binder ~loc ~typ:Type.perm Exists [ value; share ]
+    (Expr.mk_and ~loc
+       [
+         Expr.mk_app ~loc ~typ:Type.perm Own [ lent; set; share_expr ];
+         Expr.mk_app ~loc ~typ:Type.bool Lt [ Expr.mk_real ~loc 0.0; share_expr ];
+         owed;
+       ])
 
 (** A lemma whose proof obligation is that the body of the invariant [decl] entails its
     crash part. *)
@@ -74,18 +86,20 @@ let part_lemma (decl : Callable.call_decl) (part : Stmt.spec) ~(proof : Stmt.t o
       ~postcond:[ { part with spec_form; spec_atomic = false; spec_error = error } ]
       ()
   in
+  (* Made after elaboration gives assertions their messages: the checked proof gets them. *)
+  let check symbol =
+    let* symbol = !Rewriter.check_symbol_ref symbol in
+    match symbol with
+    | Module.CallDef ({ call_def = ProcDef { proc_body = Some body }; _ } as callable) ->
+        let+ body = Elaboration.rewrite_stmt_error_msg name body in
+        Module.CallDef { callable with call_def = ProcDef { proc_body = Some body } }
+    | symbol -> Rewriter.return symbol
+  in
+  let proof_body = Option.value proof ~default:(Stmt.mk_block_stmt ~loc []) in
   let+ (_ : qual_ident) =
-    Rewriter.introduce_typecheck_symbol' ~loc
+    Rewriter.introduce_typecheck_symbol ~loc ~f:check
       (Module.CallDef
-         {
-           call_decl = lemma;
-           call_def =
-             ProcDef
-               {
-                 proc_body =
-                   Some (Option.value proof ~default:(Stmt.mk_block_stmt ~loc []));
-               };
-         })
+         { call_decl = lemma; call_def = ProcDef { proc_body = Some proof_body } })
   in
   ()
 

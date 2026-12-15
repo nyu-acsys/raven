@@ -13,6 +13,13 @@ type Stmt.contract_ext += Crashes of Stmt.spec
 (** A procedure that runs after a crash. *)
 type Callable.call_modifier += Recovery
 
+(** [durable pred]: a predicate whose body names only durable state, or, without a body,
+    is assumed to. *)
+type Callable.call_modifier += DurablePred
+
+let is_durable_pred (decl : Callable.call_decl) =
+  List.exists decl.call_decl_modifiers ~f:(function DurablePred -> true | _ -> false)
+
 (** [crash with { proof }]: ghost code that runs at the next crash point, before its
     check. *)
 type Stmt.stmt_ext += CrashWith of Stmt.t
@@ -526,8 +533,8 @@ let take_loan ~loc (loans : loan list) (r : loan_ref) :
         | _ ->
             Error.type_error loc
               (Printf.sprintf
-                 !"Several loans of %{QualIdent#user} are outstanding here: \
-                   their                    arguments must be the same as written"
+                 !"Several loans of %{QualIdent#user} are outstanding here: their \
+                   arguments must be the same as written"
                  wanted.inv))
   in
   let outstanding =
@@ -962,13 +969,79 @@ let same_loans l1 l2 =
       List.exists l2 ~f:(fun other ->
           same_loan loan other && same_guard loan.guard other.guard))
 
+(** The one loan of [loan]'s invariant in [loans] other than those [matched] already. *)
+let sole_other (loans : loan list) ~(matched : loan list) (loan : loan) =
+  match
+    List.filter loans ~f:(fun other ->
+        QualIdent.equal other.inv loan.inv
+        && not (List.exists matched ~f:(same_loan other)))
+  with
+  | [ other ] -> Some other
+  | _ -> None
+
+(** Loans of an invariant that each branch holds one of, named differently: their
+    arguments become fresh variables that the branches set, so that they are one loan
+    after the conditional. Returns the assignments of each branch, the branches' loans,
+    and the variables. *)
+let unify_loans ~loc (l1 : loan list) (l2 : loan list) :
+    (Stmt.t list * Stmt.t list * loan list * loan list * Type.var_decl list) Rewriter.t =
+  let open Rewriter.Syntax in
+  let pairs =
+    List.filter_map l1 ~f:(fun loan ->
+        if List.exists l2 ~f:(same_loan loan) then None
+        else
+          match (sole_other l2 ~matched:l1 loan, sole_other l1 ~matched:l2 loan) with
+          | Some other, Some self
+            when phys_equal self loan
+                 && same_guard loan.guard other.guard
+                 && Bool.equal (Option.is_some loan.key) (Option.is_some other.key) ->
+              Some (loan, other)
+          | _ -> None)
+  in
+  Rewriter.List.fold_left pairs ~init:([], [], l1, l2, [])
+    ~f:(fun (set_then, set_else, l1, l2, vars) (left, right) ->
+      let fresh (e : expr) =
+        Type.mk_var_decl ~ghost:true ~loc (Ident.fresh loc "$loan")
+          (Expr.to_type e |> Type.set_ghost true)
+      in
+      let named l = Option.to_list l.key @ l.args in
+      let new_vars = List.map (named left) ~f:fresh in
+      let set (l : loan) =
+        List.map2_exn new_vars (named l) ~f:(fun v e ->
+            Stmt.mk_assign ~loc [ QualIdent.from_ident v.Type.var_name ] e)
+      in
+      let exprs = List.map new_vars ~f:Expr.from_var_decl in
+      let key, args =
+        match (left.key, exprs) with
+        | Some _, key :: args -> (Some key, args)
+        | _ -> (None, exprs)
+      in
+      let instance = Expr.mk_app ~loc ~typ:Type.perm (Var left.inv) args in
+      let* () =
+        Rewriter.List.iter new_vars ~f:(fun var_decl ->
+            Rewriter.introduce_symbol
+              (Module.VarDef { Stmt.var_decl; var_init = None; var_is_free = NotFree }))
+      in
+      let+ merged = make_loan ~loc:left.loan_loc { instance; key } in
+      let merged = { merged with guard = left.guard } in
+      let replace loans old =
+        merged :: List.filter loans ~f:(fun l -> not (phys_equal l old))
+      in
+      ( set left @ set_then,
+        set right @ set_else,
+        replace l1 left,
+        replace l2 right,
+        new_vars @ vars ))
+
 (** The loans after a conditional, and the assignments that end its branches: a loan the
     branches disagree on is guarded by a fresh variable that they set. *)
 let merge_loans ~loc (state_then : state) (state_else : state) :
-    Stmt.t list * Stmt.t list * loan list option * Type.var_decl list =
+    (Stmt.t list * Stmt.t list * loan list option * Type.var_decl list) Rewriter.t =
+  let open Rewriter.Syntax in
   match (state_then.loans, state_else.loans) with
-  | None, loans | loans, None -> ([], [], loans, state_else.guard_vars)
+  | None, loans | loans, None -> Rewriter.return ([], [], loans, state_else.guard_vars)
   | Some l1, Some l2 ->
+      let+ unify_then, unify_else, l1, l2, unify_vars = unify_loans ~loc l1 l2 in
       let only_in loans others =
         List.filter loans ~f:(fun loan -> not (List.exists others ~f:(same_loan loan)))
       in
@@ -981,7 +1054,8 @@ let merge_loans ~loc (state_then : state) (state_else : state) :
         | Some { guard = None; _ } -> Expr.mk_bool ~loc true
         | Some { guard = Some guard; _ } -> guard
       in
-      List.fold pairs ~init:([], [], Some [], state_else.guard_vars)
+      List.fold pairs
+        ~init:(unify_then, unify_else, Some [], unify_vars @ state_else.guard_vars)
         ~f:(fun (set_then, set_else, loans, vars) (in_then, in_else) ->
           let loan = Option.value_exn (Option.first_some in_then in_else) in
           let loans = Option.value_exn loans in
@@ -1053,7 +1127,7 @@ let rec rewrite_stmt ctx state (stmt : Stmt.t) : (Stmt.t * state) Rewriter.t =
       let* cond_else, state_else =
         rewrite_stmt ctx { state with guard_vars = state_then.guard_vars } cond.cond_else
       in
-      let set_then, set_else, loans, guard_vars =
+      let* set_then, set_else, loans, guard_vars =
         merge_loans ~loc state_then state_else
       in
       let extend (branch : Stmt.t) = function
@@ -1233,7 +1307,8 @@ let is_lent_flag (qi : qual_ident) : bool Rewriter.t =
             | _ -> false)
         | _ -> false)
 
-(** Only [lend] and [repay] change a lent flag, which is allocated [false]. *)
+(** Only [lend] and [repay] change a lent flag, which is allocated [false], or [false] at
+    every key. *)
 let rec check_flag_writes (stmt : Stmt.t) : unit Rewriter.t =
   let open Rewriter.Syntax in
   let loc = stmt.stmt_loc in
@@ -1252,7 +1327,9 @@ let rec check_flag_writes (stmt : Stmt.t) : unit Rewriter.t =
       Rewriter.List.iter new_args ~f:(fun (field, init) ->
           let+ lent = is_lent_flag field in
           match init with
-          | Some (App (Bool false, [], _)) -> ()
+          | Some (App (Bool false, [], _))
+          | Some (Binder (Compr, _, _, App (Bool false, [], _), _)) ->
+              ()
           | _ when lent -> Error.type_error loc "A lent flag is allocated false"
           | _ -> ())
   | _ -> Rewriter.return ()
@@ -1288,8 +1365,13 @@ let rewrite_body ctx (body : Stmt.t) : Stmt.t Rewriter.t =
   let+ decls =
     Rewriter.List.map (List.rev state.guard_vars) ~f:(fun var_decl ->
         let var_def = { Stmt.var_decl; var_init = None; var_is_free = NotFree } in
-        let+ () = Rewriter.introduce_symbol (Module.VarDef var_def) in
         let havoc_var = QualIdent.from_ident var_decl.var_name in
+        (* A join's loan variables are in scope already. *)
+        let* known = Rewriter.resolve_and_find_opt ~read_only:true havoc_var in
+        let+ () =
+          if Option.is_some known then Rewriter.return ()
+          else Rewriter.introduce_symbol (Module.VarDef var_def)
+        in
         Stmt.
           {
             stmt_desc = Basic (Havoc { havoc_var; havoc_is_init = true });

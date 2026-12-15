@@ -16,14 +16,17 @@ module CrashExt (Cont : Ext) = struct
     | Lends = CrashPoints.Lends
     | Repays = CrashPoints.Repays
 
-  type Callable.call_modifier += Recovery = CrashPoints.Recovery
+  type Callable.call_modifier +=
+    | Recovery = CrashPoints.Recovery
+    | DurablePred = CrashPoints.DurablePred
 
   let call_modifier_to_string = function
     | Recovery -> "recovery"
+    | DurablePred -> "durable"
     | modifier -> Cont.call_modifier_to_string modifier
 
   let call_modifier_is_recognized = function
-    | Recovery -> true
+    | Recovery | DurablePred -> true
     | modifier -> Cont.call_modifier_is_recognized modifier
 
   let type_check_call_modifier (call_decl : Callable.call_decl)
@@ -43,6 +46,11 @@ module CrashExt (Cont : Ext) = struct
           Error.type_error call_decl.call_decl_loc
             "A recovery procedure cannot have an atomic specification";
         Rewriter.return Recovery
+    | DurablePred ->
+        if not (Poly.equal call_decl.call_decl_kind Pred) then
+          Error.type_error call_decl.call_decl_loc
+            "Only a predicate can be declared durable";
+        Rewriter.return DurablePred
     | _ -> Cont.type_check_call_modifier call_decl modifier
 
   type Module.field_ext += Durable = CrashPoints.Durable
