@@ -1,0 +1,164 @@
+// Prototype of helping across crashes: a committer's atomic update, stored in the log's
+// invariant, is committed by the logger at the durable write. A caller's crash condition
+// is checked with the atomic precondition before the commit and the atomic postcondition
+// after it, wherever the commit happens; a layer above updates its own durable view in
+// the same step by opening its invariant around the call.
+include "../disk.rav"
+
+import Library.Atomics._
+
+module Toy {
+  import Disk._
+
+  // The client's view of the durable value: half here, half in the invariant.
+  durable ghost field lv: Int
+
+  inline pred val_is(v: Int) {
+    own(loc(1).lv, v, 0.5)
+  }
+
+  // The slot: 0 free, 3 claimed by a committer, 1 registered, 4 taken by the logger,
+  // 2 durable. The committer keeps a quarter of gx and half of tok until it is done.
+  field st: Int
+  field staged: Int
+  ghost field gx: Int
+  ghost field gd: Bool
+  ghost field tok: AtomicToken<commit_wait>
+  ghost field lgk: Bool
+  ghost field cl: Bool
+  ghost field ctok: Bool
+
+  inv log_inv(w: Ref)
+    crashes exists d: Int :: own(loc(0).blk, d) && own(loc(1).lv, d, 0.5) with w.ctok
+  {
+    exists d: Int, s: Int, x: Int, gd: Bool, t: AtomicToken<commit_wait>, lg: Bool, c: Bool ::
+      own(loc(0).blk, d) && own(loc(1).lv, d, 0.5) &&
+      own(w.st, s) && 0 <= s && s <= 4 &&
+      own(w.gx, x, s == 0 ? 1.0 : (s == 1 || s == 2 ? 0.75 : 0.5)) &&
+      own(w.tok, t, s == 0 ? 1.0 : 0.5) &&
+      own(w.gd, gd, s == 4 ? 0.5 : 1.0) &&
+      own(w.lgk, lg, s == 4 ? 0.5 : 1.0) && (lg == (s == 4)) &&
+      own(w.cl, c, s == 3 ? 0.5 : 1.0) && (c == (s == 3)) &&
+      (s == 0 || s == 1 || s == 2 ==>
+        (exists y: Int :: own(w.staged, y) && (s != 0 ==> y == x))) &&
+      (s == 1 ==> !gd && au<commit_wait>(t, (w, x))) &&
+      (s == 4 && !gd ==> au<commit_wait>(t, (w, x))) &&
+      (s == 4 && gd || s == 2 ==> d == x && auCommit<commit_wait>(t, (w, x), ()))
+  }
+
+  proc commit_wait(w: Ref, x: Int, implicit ghost v: Int)
+    requires log_inv(w)
+    atomic requires val_is(v)
+    atomic ensures val_is(x)
+  {
+    ghost val phi := bindAU();
+    claim(w);
+    w.staged := x;
+    // Registered: the logger may commit phi from now on.
+    unfold log_inv(w);
+    w.gx := x;
+    w.gd := false;
+    w.tok := phi;
+    w.cl := false;
+    w.st := 1;
+    fold log_inv(w);
+    wait(w, x, phi);
+  }
+
+  // Claims the slot.
+  proc claim(w: Ref)
+    requires log_inv(w)
+    ensures exists s: Int, x: Int, t: AtomicToken<commit_wait> ::
+      own(w.staged, s) && own(w.gx, x, 0.5) && own(w.tok, t, 0.5) && own(w.cl, true, 0.5)
+  {
+    unfold log_inv(w);
+    val ok: Bool := cas(w.st, 0, 3);
+    if (ok) {
+      w.cl := true;
+    }
+    fold log_inv(w);
+    if (!ok) {
+      claim(w);
+    }
+  }
+
+  proc wait(w: Ref, x: Int, ghost phi: AtomicToken<commit_wait>)
+    requires log_inv(w) && own(w.gx, x, 0.25) && own(w.tok, phi, 0.5)
+    ensures auCommit<commit_wait>(phi, (w, x), ())
+  {
+    unfold log_inv(w);
+    val ok: Bool := cas(w.st, 2, 0);
+    fold log_inv(w);
+    if (!ok) {
+      wait(w, x, phi);
+    }
+  }
+
+  // The logger, once: makes a registered value durable, committing its waiter.
+  proc log_once(w: Ref)
+    requires log_inv(w)
+  {
+    unfold log_inv(w);
+    val ok: Bool := cas(w.st, 1, 4);
+    if (ok) {
+      w.lgk := true;
+    }
+    fold log_inv(w);
+    if (ok) {
+      val x: Int := w.staged;
+      unfold log_inv(w);
+      Disk.write(0, x);
+      ghost var t: AtomicToken<commit_wait>;
+      t :| own(w.tok, t, 0.5);
+      ghost var v: Int := openAU(t, (w, x));
+      loc(1).lv := x;
+      commitAU(t, (w, x), ());
+      w.gd := true;
+      fold log_inv(w);
+      unfold log_inv(w);
+      w.st := 2;
+      w.lgk := false;
+      fold log_inv(w);
+    }
+  }
+
+  // The client: its value is the old or the new one at a crash.
+  proc client(w: Ref, x: Int, v: Int)
+    requires log_inv(w) && val_is(v)
+    ensures val_is(x)
+    crashes exists u: Int :: val_is(u) && (u == v || u == x)
+  {
+    commit_wait(w, x);
+  }
+}
+
+// A layer above: its view jv agrees with the log's value through its invariant, and its
+// caller's halves change in the step that the logger commits.
+module J {
+  import Disk._
+
+  durable ghost field jv: Int
+  ghost field jtok: Bool
+
+  inline pred jval(v: Int) {
+    own(loc(2).jv, v, 0.5)
+  }
+
+  inv j_inv(w: Ref)
+    crashes exists v: Int :: Toy.val_is(v) && own(loc(2).jv, v, 0.5) with w.jtok
+  {
+    exists v: Int :: Toy.val_is(v) && own(loc(2).jv, v, 0.5)
+  }
+
+  proc commit(w: Ref, x: Int, implicit ghost v: Int)
+    requires Toy.log_inv(w) && j_inv(w) && jval(v)
+    ensures jval(x)
+    crashes exists u: Int :: jval(u) && (u == v || u == x)
+  {
+    unfold j_inv(w);
+    Toy.commit_wait(w, x);
+    loc(2).jv := x;
+    fold j_inv(w);
+  }
+}
+
