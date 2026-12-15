@@ -277,3 +277,8 @@
  (name functor_members_api)
  (modules functor_members_api)
  (libraries raven-ivl.api base))
+
+(test
+ (name assertion_failure)
+ (modules assertion_failure)
+ (libraries raven base))

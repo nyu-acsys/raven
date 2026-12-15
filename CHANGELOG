@@ -31,6 +31,7 @@ All notable changes to this project will be documented in this file.
 - A module implementing `J[A]` can be passed for a functor parameter constrained by an alias of `J[A]`.
 - The warning for folding or unfolding an inline predicate no longer reads as an error, and editors receive it.
 - `--extension auto` no longer fails on a loop with a `decreases` clause.
+- A failed check that carries no error message is reported instead of passing silently.
 
 ## [1.8.0] - 2026-12-12
 

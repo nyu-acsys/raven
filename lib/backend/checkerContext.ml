@@ -303,8 +303,14 @@ let check_valid ?name ?timeout expr : SmtSolver.validity_result t =
   let expr = under_path_conditions context expr in
   Session.check_valid ?name ?timeout context.session expr
 
+(** The errors of a failed check of [spec]: those it carries, or a generic one, so that no
+    failure goes unreported. *)
 let assertion_failure ~result spec callable loc =
-  let diagnostics = Stmt.spec_error_msg spec callable loc in
+  let diagnostics =
+    match Stmt.spec_error_msg spec callable loc with
+    | [] -> [ (Error.Verification Error.Assertion, loc, "This assertion may not hold") ]
+    | diagnostics -> diagnostics
+  in
   match (result, diagnostics) with
   | SmtSolver.Timeout, (kind, loc, msg) :: rest ->
       (kind, loc, msg ^ ". The solver timed out (see --smt-timeout)") :: rest
