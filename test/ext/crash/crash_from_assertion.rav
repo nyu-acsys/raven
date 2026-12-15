@@ -1,0 +1,57 @@
+// crash from takes an assertion: the crash parts of all its invariants, here under a
+// quantifier, and of nested quantifiers flattened where an equation fixes the outer one.
+include "disk.rav"
+
+module Blocks {
+  import Disk._
+
+  ghost field tok: Bool
+
+  inline pred block(b: Int) {
+    exists v: Int :: own(loc(b).blk, v)
+  }
+
+  inv block_inv(c: Ref, b: Int)
+    crashes block(b) with c.tok
+  {
+    block(b)
+  }
+
+  // The blocks below n are in invariants, block n is held.
+  proc write_n(cs: Map[Int, Ref], n: Int)
+    requires forall b: Int :: 0 <= b && b < n ==> block_inv(cs[b], b)
+    requires forall b: Int, d: Int :: {cs[b], cs[d]}
+      0 <= b && b < d && d < n ==> cs[b] != cs[d]
+    requires forall b: Int :: 0 <= b && b < n ==> own(cs[b].tok, true)
+    requires block(n)
+    ensures forall b: Int :: 0 <= b && b < n ==> own(cs[b].tok, true)
+    ensures block(n)
+    crashes forall b: Int :: 0 <= b && b <= n ==> block(b)
+  {
+    crash with { crash from forall b: Int :: 0 <= b && b < n ==> block_inv(cs[b], b); }
+    Disk.write(n, 0);
+    crash with { crash from forall b: Int :: 0 <= b && b < n ==> block_inv(cs[b], b); }
+  }
+
+  // Each invariant holds the blocks of one residue.
+  inv residue_inv(c: Ref, r: Int)
+    crashes forall b: Int :: 0 <= b && b < 8 && b % 2 == r ==> block(b) with c.tok
+  {
+    forall b: Int :: 0 <= b && b < 8 && b % 2 == r ==> block(b)
+  }
+
+  // An instance under a quantifier needs all instances in the mask.
+  proc write8(cs: Map[Int, Ref])
+    requires residue_inv(cs[0], 0) && residue_inv(cs[1], 1) && cs[0] != cs[1]
+    requires own(cs[0].tok, true) && own(cs[1].tok, true) && block(8)
+    ensures own(cs[0].tok, true) && own(cs[1].tok, true) && block(8)
+    crashes forall b: Int :: 0 <= b && b < 8 ==> block(b)
+    opens residue_inv(_, _)
+  {
+    crash with {
+      crash from forall r: Int :: 0 <= r && r < 2 ==> residue_inv(cs[r], r);
+    }
+    Disk.write(8, 0);
+    crash with { crash from residue_inv(cs[0], 0) && residue_inv(cs[1], 1); }
+  }
+}

@@ -2,7 +2,7 @@
 // primary and a backup block, and logically atomic writes and reads. The lock's resource
 // is two equal copies; its crash invariant lets the backup lag behind. Inside a critical
 // section, the lock's crash part `crash(a)` is lent to the holder, which covers it at
-// every crash point. Recovery's crash condition is still written out as a comment.
+// every crash point.
 
 include "../disk.rav"
 include "../lockmap.rav"
@@ -109,10 +109,10 @@ module Mirrored {
 
   // Copies each primary to its backup. Idempotent: its crash condition is the crash
   // invariant, which is also its precondition.
-  // crashes forall a: Int :: covered(a) ==> crash(a)
-  proc recover()
+  recovery proc recover()
     requires forall a: Int :: covered(a) ==> crash(a)
     ensures forall a: Int :: covered(a) ==> res(a)
+    crashes forall a: Int :: covered(a) ==> crash(a)
   {
     var i: Int := 0;
     while (i < size)
@@ -121,22 +121,48 @@ module Mirrored {
       invariant forall a: Int :: i <= a && a < size ==> crash(a)
     {
       unfold crash(i);
+      crash with { fold crash(i); done_crash(i); }
       val v: Int := Disk.read(i);
+      crash with { fold crash(i); done_crash(i); }
       Disk.write(backup(i), v);
-      assert lagging(i);
       fold res(i);
       i := i + 1;
+    }
+    crash with { done_crash(size); }
+  }
+
+  // The addresses below `i` are recovered, and keep their crash parts.
+  lemma done_crash(i: Int)
+    requires i <= size && (forall a: Int :: 0 <= a && a < i ==> res(a))
+    ensures forall a: Int :: 0 <= a && a < i ==> crash(a)
+  {
+    assert forall a: Int :: 0 <= a && a < i ==> crash(a)
+      requires res(a)
+      with {
+      res_crash(a);
     }
   }
 
   // The lock map is volatile: after a crash, recovery starts from the crash invariant
-  // and allocates a fresh lock map.
-  proc restart()
+  // and allocates a fresh lock map. Its shards' tokens go to the caller.
+  recovery proc restart()
     returns (shards: Map[Int, Ref])
     requires forall a: Int :: covered(a) ==> crash(a)
     ensures is_lockmap(shards)
+    ensures forall s: Int, t: Int :: {shards[s], shards[t]}
+      0 <= s && s < t && t < Locks.nshards ==> shards[s] != shards[t]
+    ensures forall s: Int :: 0 <= s && s < Locks.nshards ==> own(shards[s].Locks.tok, true)
+    crashes forall a: Int :: covered(a) ==> crash(a)
+    opens Locks.shard_inv(_, _)
   {
     recover();
     shards := Locks.create();
+    // Injectivity checks see this fact only if it is asserted after the call.
+    assert forall s: Int, t: Int :: {shards[s], shards[t]}
+      0 <= s && s < t && t < Locks.nshards ==> shards[s] != shards[t];
+    crash with {
+      crash from forall s: Int :: 0 <= s && s < Locks.nshards ==>
+        Locks.shard_inv(shards[s], s);
+    }
   }
 }

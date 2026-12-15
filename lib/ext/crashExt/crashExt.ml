@@ -257,18 +257,8 @@ module CrashExt (Cont : Ext) = struct
             (Type.set_ghost true Type.perm)
             disam_tbl
         in
-        let* callee =
-          match e with
-          | App (Var qi, _, _) -> CrashPoints.find_callable qi
-          | _ -> Rewriter.return None
-        in
-        begin match callee with
-        | Some { call_decl = { call_decl_kind = Invariant; _ } as decl; _ }
-          when Option.is_some (CrashPoints.crash_part decl) ->
-            ()
-        | _ -> Error.type_error loc "crash from needs an invariant with a crash part"
-        end;
-        Rewriter.return (Stmt.StmtExt (CrashFrom e), disam_tbl)
+        let+ _ = CrashPoints.crash_from_parts e in
+        (Stmt.StmtExt (CrashFrom e), disam_tbl)
     | Lend e ->
         let+ e = check_loan ~loc e disam_tbl type_check_stmt_functs in
         (Stmt.StmtExt (Lend e), disam_tbl)

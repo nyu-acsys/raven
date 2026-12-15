@@ -1,0 +1,26 @@
+// crash from cannot merge a quantifier into a crash part's that it does not fix.
+include "disk.rav"
+
+module Nested {
+  import Disk._
+
+  ghost field tok: Bool
+
+  inline pred block(b: Int) {
+    exists v: Int :: own(loc(b).blk, v)
+  }
+
+  inv all_inv(c: Ref, r: Int)
+    crashes forall b: Int :: 0 <= b && b < 8 && r <= b ==> block(b) with c.tok
+  {
+    forall b: Int :: 0 <= b && b < 8 && r <= b ==> block(b)
+  }
+
+  proc nested(cs: Map[Int, Ref])
+    requires all_inv(cs[0], 0) && own(cs[0].tok, true)
+    crashes forall b: Int :: 0 <= b && b < 8 ==> block(b)
+    opens all_inv(_, _)
+  {
+    crash with { crash from forall r: Int :: r == 0 ==> all_inv(cs[r], r); }
+  }
+}

@@ -53,22 +53,50 @@ module LockMap[R: AddrResource] {
     forall s: Int :: 0 <= s && s < nshards ==> shard_inv(shards[s], s)
   }
 
+  // The shards' tokens go to the caller, whose crash proofs take the crash parts from them.
   proc create()
     returns (shards: Map[Int, Ref])
     requires forall a: Int :: covered(a) ==> res(a)
     ensures is_lockmap(shards)
+    ensures forall s: Int, t: Int :: {shards[s], shards[t]}
+      0 <= s && s < t && t < nshards ==> shards[s] != shards[t]
+    ensures forall s: Int :: 0 <= s && s < nshards ==> own(shards[s].tok, true)
+    crashes forall a: Int :: covered(a) ==> crash(a)
+    opens shard_inv(_, _)
   {
     var i: Int := 0;
     while (i < nshards)
       invariant 0 <= i && i <= nshards
       invariant forall a: Int :: covered(a) && i <= a % nshards ==> res(a)
       invariant forall s: Int :: 0 <= s && s < i ==> shard_inv(shards[s], s)
+      invariant forall s: Int, t: Int :: {shards[s], shards[t]}
+        0 <= s && s < t && t < i ==> shards[s] != shards[t]
+      invariant forall s: Int :: 0 <= s && s < i ==> own(shards[s].tok, true)
     {
+      crash with {
+        crash from forall s: Int :: 0 <= s && s < i ==> shard_inv(shards[s], s);
+        assert forall a: Int :: covered(a) && i <= a % nshards ==> crash(a)
+          requires res(a)
+          with {
+          res_crash(a);
+        }
+      }
       var sh: Ref := new(mu: false, state: { a: Int :: false }, out: { a: Int :: false },
         tok: true);
       fold shard_inv(sh, i);
       shards := shards[i := sh];
       i := i + 1;
+    }
+    // Injectivity checks see this fact only if it is asserted after the loop.
+    assert forall s: Int, t: Int :: {shards[s], shards[t]}
+      0 <= s && s < t && t < i ==> shards[s] != shards[t];
+    crash with {
+      crash from forall s: Int :: 0 <= s && s < i ==> shard_inv(shards[s], s);
+      assert forall a: Int :: covered(a) && i <= a % nshards ==> crash(a)
+        requires res(a)
+        with {
+        res_crash(a);
+      }
     }
   }
 

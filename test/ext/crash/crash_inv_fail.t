@@ -10,18 +10,18 @@
   [Error] File "./crash_inv_fail.rav", line 31, columns 17-39:
   31 |     crash with { crash from log_inv(c); }
                         ^^^^^^^^^^^^^^^^^^^^^^
-  Verification Error: The token of this invariant's crash part may not be held.
-  [Error] File "./crash_inv_fail.rav", line 31, columns 17-39:
+  Verification Error: An invariant here, or the token of its crash part, may not be held.
+  [Error] File "./crash_inv_fail.rav", line 31, columns 28-38:
   31 |     crash with { crash from log_inv(c); }
-                        ^^^^^^^^^^^^^^^^^^^^^^
+                                   ^^^^^^^^^^
   Related Location: This own predicate may not hold.
   [Error] File "./crash_inv_fail.rav", line 38, columns 40-62:
   38 |     crash with { crash from log_inv(c); crash from log_inv(c); }
                                                ^^^^^^^^^^^^^^^^^^^^^^
-  Verification Error: The token of this invariant's crash part may not be held.
-  [Error] File "./crash_inv_fail.rav", line 38, columns 40-62:
+  Verification Error: An invariant here, or the token of its crash part, may not be held.
+  [Error] File "./crash_inv_fail.rav", line 38, columns 51-61:
   38 |     crash with { crash from log_inv(c); crash from log_inv(c); }
-                                               ^^^^^^^^^^^^^^^^^^^^^^
+                                                          ^^^^^^^^^^
   Related Location: This own predicate may not hold.
   [Error] File "./crash_inv_fail.rav", line 47, columns 17-39:
   47 |     crash with { crash from log_inv(c); }

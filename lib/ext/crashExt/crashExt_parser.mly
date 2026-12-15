@@ -53,7 +53,7 @@ crash_part_proof:
     let proof : Stmt.t = { stmt_desc = b; stmt_loc = Loc.make $startpos(b) $endpos(b) } in
     [ Stmt.StmtExt (CrashWith proof) ]
   }
-(* `crash from inv(args);`: in a crash proof, the crash part of an invariant. *)
+(* `crash from A;`: in a crash proof, the crash parts of the invariants of A. *)
 | CRASH; FROM; e = expr; SEMICOLON { [ Stmt.StmtExt (CrashFrom e) ] }
 (* `lend inv(args);` and `repay inv(args);`, or `inv(args)[k]` for a part lent by key: lend
    an open invariant's crash part, or take the loan back. *)

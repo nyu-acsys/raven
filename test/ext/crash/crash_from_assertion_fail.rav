@@ -1,0 +1,37 @@
+// crash from an assertion needs the tokens of all its invariants, all of whose instances
+// must be in the mask when one depends on a bound variable.
+include "disk.rav"
+
+module Blocks {
+  import Disk._
+
+  ghost field tok: Bool
+
+  inline pred block(b: Int) {
+    exists v: Int :: own(loc(b).blk, v)
+  }
+
+  inv block_inv(c: Ref, b: Int)
+    crashes block(b) with c.tok
+  {
+    block(b)
+  }
+
+  // The token of block 1 is missing.
+  proc no_token(cs: Map[Int, Ref])
+    requires block_inv(cs[0], 0) && block_inv(cs[1], 1) && cs[0] != cs[1]
+    requires own(cs[0].tok, true)
+    crashes block(0) && block(1)
+    opens block_inv(_, _)
+  {
+    crash with { crash from forall b: Int :: 0 <= b && b < 2 ==> block_inv(cs[b], b); }
+  }
+
+  proc no_mask(cs: Map[Int, Ref])
+    requires block_inv(cs[0], 0) && own(cs[0].tok, true)
+    crashes block(0)
+    opens block_inv(cs[0], 0)
+  {
+    crash with { crash from forall b: Int :: b == 0 ==> block_inv(cs[b], b); }
+  }
+}

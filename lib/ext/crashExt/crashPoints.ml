@@ -66,8 +66,8 @@ let loan_ref_to_string { instance; key } =
   Expr.to_string instance
   ^ Option.value_map key ~default:"" ~f:(fun k -> "[" ^ Expr.to_string k ^ "]")
 
-(** [crash from inv(args)]: in a crash proof, trades the token of the invariant's crash
-    part for the part. *)
+(** [crash from A]: in a crash proof, trades the tokens of the crash parts of the
+    invariants in the assertion [A] for the parts. *)
 type Stmt.stmt_ext += CrashFrom of expr
 
 let crash_part (decl : Callable.call_decl) : (Stmt.spec * expr) option =
@@ -286,59 +286,208 @@ let token_assertion ~loc (token : expr) : expr =
   Expr.mk_binder ~loc ~typ:Type.perm Exists [ value ]
     (Expr.mk_app ~loc ~typ:Type.perm Own [ token; Expr.from_var_decl value ])
 
-(** A lemma that opens the invariant [inv], gives up the token of its crash part and
-    grants the part. As an opening, its calls are checked against the mask: the code, or a
-    caller, cannot have the invariant open. *)
-let crash_from_lemma ~loc (inv : qual_ident) (decl : Callable.call_decl) :
-    qual_ident Rewriter.t =
-  let part, token = Option.value_exn (crash_part decl) in
-  let formals =
-    List.map decl.call_decl_formals ~f:(fun formal ->
-        { formal with Type.var_implicit = false })
+type crash_from = { given : expr; granted : expr; opened : Callable.mask_entry list }
+(** [crash from A] split: [A] with the token of each invariant's crash part added to it,
+    [A] with each invariant replaced by its crash part, and the invariants it opens. *)
+
+(** The declaration of [qi] if it is an invariant with a crash part. *)
+let crash_invariant (qi : qual_ident) : Callable.call_decl option Rewriter.t =
+  let open Rewriter.Syntax in
+  let+ callee = find_callable qi in
+  match callee with
+  | Some { call_decl = { call_decl_kind = Invariant; _ } as decl; _ }
+    when Option.is_some (crash_part decl) ->
+      Some decl
+  | _ -> None
+
+let rec conjuncts (e : expr) =
+  match e with Expr.App (And, es, _) -> List.concat_map es ~f:conjuncts | e -> [ e ]
+
+(** The term [e] that a conjunct [x == e] or [e == x] of [conjs] fixes [x] to, if [e]
+    mentions none of [outer]. *)
+let fixed_by conjs ~(outer : QualIdentSet.t) (x : qual_ident) : expr option =
+  let is_x = function Expr.App (Var qi, [], _) -> QualIdent.equal qi x | _ -> false in
+  let free e = Set.is_empty (Set.inter (Expr.symbols e) outer) in
+  List.find_map conjs ~f:(function
+    | Expr.App (Eq, [ l; r ], _) when is_x l && free r -> Some r
+    | App (Eq, [ l; r ], _) when is_x r && free l -> Some l
+    | _ -> None)
+
+let guarded (body : expr) =
+  match body with
+  | Expr.App (Impl, [ guard; inner ], _) -> (Some guard, inner)
+  | inner -> (None, inner)
+
+(** Whether [body] is a resource quantifier, maybe under a guard. *)
+let nested_resources (body : expr) =
+  match guarded body with
+  | _, (Binder (Forall, _, _, _, _) as inner) ->
+      Type.equal
+        (Type.set_ghost false (Expr.to_type inner))
+        (Type.set_ghost false Type.perm)
+  | _ -> false
+
+(** [forall outer :: g ==> forall inner :: h ==> P] as one quantifier over [inner], if [h]
+    fixes each of [outer] by an equation. It may drop instances of [P] that the nested
+    form has more than once. *)
+let flatten ~loc (outer : Type.var_decl list) (body : expr) : expr option =
+  let guard, inner = guarded body in
+  match inner with
+  | Expr.Binder (Forall, vars, trigs, App (Impl, [ h; p ], attr), battr) ->
+      let outer_ids =
+        Set.of_list
+          (module QualIdent)
+          (List.map outer ~f:(fun var -> QualIdent.from_ident var.Type.var_name))
+      in
+      let conjs = conjuncts h in
+      let open Option.Let_syntax in
+      let%map subst =
+        List.fold outer
+          ~init:(Some (Map.empty (module QualIdent)))
+          ~f:(fun acc var ->
+            let%bind acc = acc in
+            let x = QualIdent.from_ident var.Type.var_name in
+            let%map e = fixed_by conjs ~outer:outer_ids x in
+            Map.set acc ~key:x ~data:e)
+      in
+      let cond = Expr.mk_and ~loc (Option.to_list guard @ [ h ]) in
+      let cond = Expr.alpha_renaming cond subst in
+      Expr.Binder (Forall, vars, trigs, App (Impl, [ cond; p ], attr), battr)
+  | _ -> None
+
+(** Splits the assertion [e] of a [crash from]. Its invariants occur positively: a
+    condition is pure. *)
+let rec split_crash_from ~(bound : IdentSet.t) (e : expr) : crash_from Rewriter.t =
+  let open Rewriter.Syntax in
+  let loc = Expr.to_loc e in
+  let split = split_crash_from ~bound in
+  let leaf = { given = e; granted = e; opened = [] } in
+  let* invariant =
+    match e with App (Var qi, _, _) -> crash_invariant qi | _ -> Rewriter.return None
   in
-  let args = List.map formals ~f:Expr.from_var_decl in
+  match (invariant, e) with
+  | Some decl, App (Var qi, args, _) ->
+      let part, token = Option.value_exn (crash_part decl) in
+      let subst =
+        List.fold2_exn decl.call_decl_formals args
+          ~init:(Map.empty (module QualIdent))
+          ~f:(fun map formal arg ->
+            Map.set map ~key:(QualIdent.from_ident formal.Type.var_name) ~data:arg)
+      in
+      let token = token_assertion ~loc (Expr.alpha_renaming token subst) in
+      let mentions_bound arg =
+        Set.exists (Expr.symbols arg) ~f:(fun qi ->
+            QualIdent.is_local qi && Set.mem bound (QualIdent.unqualify qi))
+      in
+      (* An instance that depends on a bound variable opens every instance. *)
+      let prefix = if List.exists args ~f:mentions_bound then [] else args in
+      Rewriter.return
+        {
+          given = Expr.mk_and ~loc [ e; token ];
+          granted = Expr.alpha_renaming part.spec_form subst;
+          opened = [ Callable.invariant_mask_entry qi prefix ];
+        }
+  | _, App (((And | Or) as op), es, attr) ->
+      let+ parts = Rewriter.List.map es ~f:split in
+      {
+        given = App (op, List.map parts ~f:(fun p -> p.given), attr);
+        granted = App (op, List.map parts ~f:(fun p -> p.granted), attr);
+        opened = List.concat_map parts ~f:(fun p -> p.opened);
+      }
+  | _, App (Impl, [ guard; body ], attr) ->
+      let+ body = split body in
+      {
+        body with
+        given = App (Impl, [ guard; body.given ], attr);
+        granted = App (Impl, [ guard; body.granted ], attr);
+      }
+  | _, App (Ite, [ cond; e1; e2 ], attr) ->
+      let+ p1 = split e1 and+ p2 = split e2 in
+      {
+        given = App (Ite, [ cond; p1.given; p2.given ], attr);
+        granted = App (Ite, [ cond; p1.granted; p2.granted ], attr);
+        opened = p1.opened @ p2.opened;
+      }
+  | _, Binder (((Forall | Exists) as kind), vars, trigs, body, attr) ->
+      let bound =
+        List.fold vars ~init:bound ~f:(fun bound var -> Set.add bound var.Type.var_name)
+      in
+      let+ body = split_crash_from ~bound body in
+      let flat = match kind with Forall -> flatten ~loc vars body.granted | _ -> None in
+      let granted =
+        match flat with
+        | Some granted -> granted
+        | None when nested_resources body.granted ->
+            Error.type_error loc
+              "crash from cannot merge this quantifier into the one of the crash part, \
+               whose guard must fix each variable of this one by an equation"
+        | None -> Binder (kind, vars, trigs, body.granted, attr)
+      in
+      { body with given = Binder (kind, vars, trigs, body.given, attr); granted }
+  | _ -> Rewriter.return leaf
+
+(** [split_crash_from] at the top: the assertion must name an invariant. *)
+let crash_from_parts (e : expr) : crash_from Rewriter.t =
+  let open Rewriter.Syntax in
+  let* parts = split_crash_from ~bound:(Set.empty (module Ident)) e in
+  if List.is_empty parts.opened then
+    Error.type_error (Expr.to_loc e) "crash from needs an invariant with a crash part"
+  else Rewriter.return parts
+
+(** The free local variables of [e], with their types. *)
+let free_locals (e : expr) : Type.var_decl list =
+  let free = Set.filter (Expr.symbols e) ~f:QualIdent.is_local in
+  let rec collect acc = function
+    | Expr.App (Var qi, [], attr) when Set.mem free qi && not (Map.mem acc qi) ->
+        Map.set acc ~key:qi ~data:attr.Expr.expr_type
+    | App (_, es, _) -> List.fold es ~init:acc ~f:collect
+    | Binder (_, _, _, body, _) -> collect acc body
+  in
+  collect (Map.empty (module QualIdent)) e
+  |> Map.to_alist
+  |> List.map ~f:(fun (qi, typ) ->
+      Type.mk_var_decl ~loc:(Expr.to_loc e) (QualIdent.unqualify qi) typ)
+
+(** A lemma that opens the invariants of [crash from e], gives up them and the tokens of
+    their crash parts, and grants the parts. As an opening, its calls are checked against
+    the mask: the code, or a caller, cannot have the invariants open. *)
+let crash_from_lemma ~loc (e : expr) : (qual_ident * expr list) Rewriter.t =
+  let open Rewriter.Syntax in
+  let* { given; granted; opened } = crash_from_parts e in
+  let formals = free_locals e in
   let error msg = [ Stmt.mk_const_spec_error (error_kind, loc, msg) ] in
   let requires =
     [
       Stmt.mk_spec
-        ~spec_error:(error "The token of this invariant's crash part may not be held")
-        (token_assertion ~loc token);
-      Stmt.mk_spec
-        ~spec_error:(error "This invariant may not hold")
-        (Expr.mk_app ~loc ~typ:Type.perm (Var inv) args);
+        ~spec_error:
+          (error "An invariant here, or the token of its crash part, may not be held")
+        given;
     ]
   in
-  let bound =
-    Callable.
-      {
-        bound_kind = Opens;
-        bound_entries = [ (MaskHead.Invariant inv, args) ];
-        bound_loc = loc;
-      }
+  let bound = Callable.{ bound_kind = Opens; bound_entries = opened; bound_loc = loc } in
+  let first = Callable.mask_head_name (fst (List.hd_exn opened)) in
+  let name =
+    Ident.fresh_member loc (Ident.name (QualIdent.unqualify first) ^ "$crash_from")
   in
-  let name = Ident.fresh_member loc (decl.call_decl_name.ident_name ^ "$crash_from") in
   let lemma =
     Callable.mk_call_decl ~kind:Lemma ~name ~loc ~formals ~precond:requires
-      ~postcond:[ { part with spec_atomic = false } ]
+      ~postcond:[ Stmt.mk_spec granted ]
       ~status:UserFree ~bound ()
   in
-  Rewriter.introduce_typecheck_symbol' ~loc
-    (Module.CallDef { call_decl = lemma; call_def = ProcDef { proc_body = None } })
+  let+ lemma =
+    Rewriter.introduce_typecheck_symbol' ~loc
+      (Module.CallDef { call_decl = lemma; call_def = ProcDef { proc_body = None } })
+  in
+  (lemma, List.map formals ~f:Expr.from_var_decl)
 
 (** Replaces each [crash from] in a crash proof by a call of its lemma. *)
 let rec lower_crash_from (stmt : Stmt.t) : Stmt.t Rewriter.t =
   let open Rewriter.Syntax in
   let loc = stmt.stmt_loc in
   match stmt.stmt_desc with
-  | StmtExt (CrashFrom (App (Var qi, args, _))) -> (
-      let* callee = find_callable qi in
-      match callee with
-      | Some { call_decl = decl; _ } when Option.is_some (crash_part decl) ->
-          let+ lemma = crash_from_lemma ~loc qi decl in
-          Stmt.mk_call ~loc lemma args ~is_spawn:false
-      | _ -> Error.internal_error loc "crash from names no invariant with a crash part")
-  | StmtExt (CrashFrom _) ->
-      Error.internal_error loc "crash from names no invariant with a crash part"
+  | StmtExt (CrashFrom e) ->
+      let+ lemma, args = crash_from_lemma ~loc e in
+      Stmt.mk_call ~loc lemma args ~is_spawn:false
   | Block block ->
       let+ block_body = Rewriter.List.map block.block_body ~f:lower_crash_from in
       { stmt with stmt_desc = Block { block with block_body } }
