@@ -100,6 +100,10 @@ type lex_state = {
      brace of a previous trigger -- and consumed by the next token. A trigger's braces are a
      [Trigger] scope, and like those of `opens {}` leave [next_brace_kinds] to the body. *)
   next_brace_is_trigger : bool;
+  (* Set on [WITH] in a callable's header, and consumed by the next token: the braces of a
+     proof in a contract clause are a [Stmt_list], which suspends [next_brace_kinds] until
+     they close. *)
+  next_brace_is_proof : bool;
   (* Set on a quantifier and consumed by its [COLONCOLON], which a trigger may follow,
      unlike the `::` of a comprehension or a list. *)
   in_quantifier_vars : bool;
@@ -123,6 +127,7 @@ let initial_state =
     in_atomic_token_brackets = false;
     next_brace_is_opens = false;
     next_brace_is_trigger = false;
+    next_brace_is_proof = false;
     in_quantifier_vars = false;
     last_token_precedes_block = false;
     last_token_is_return = false;
@@ -138,7 +143,8 @@ let opens_literal st =
     && (match st.scopes with Stmt_list :: _ | Module_list :: _ | [] -> true | _ -> false)
   in
   let opens_arm_block = match st.scopes with Match_arms :: _ -> true | _ -> false in
-  not (st.next_brace_is_opens || st.next_brace_is_trigger || st.last_token_can_end_stmt
+  not (st.next_brace_is_opens || st.next_brace_is_trigger || st.next_brace_is_proof
+       || st.last_token_can_end_stmt
        || precedes_block || opens_arm_block)
 
 (* Computes the state to carry forward after producing [tok], given the state [st] beforehand. *)
@@ -168,6 +174,7 @@ let advance st (tok : Parser.token) =
         (match st.scopes with _ :: rest -> rest | [] -> [])
     | LBRACE when st.next_brace_is_opens -> Group :: st.scopes
     | LBRACE when st.next_brace_is_trigger -> Trigger :: st.scopes
+    | LBRACE when st.next_brace_is_proof -> Stmt_list :: st.scopes
     | LBRACE ->
         (match st.scopes with
          | Loop_header :: rest
@@ -223,6 +230,8 @@ let advance st (tok : Parser.token) =
   in
   let brace_kind_restorations =
     match tok, st.brace_kind_restorations with
+    | LBRACE, _ when st.next_brace_is_proof ->
+        (List.length scopes, st.next_brace_kinds) :: st.brace_kind_restorations
     | LBRACE, _ when not (st.next_brace_is_opens || st.next_brace_is_trigger) ->
         (match st.next_brace_kinds with
          | _ :: (_ :: _ as rest) -> (List.length scopes, rest) :: st.brace_kind_restorations
@@ -231,6 +240,9 @@ let advance st (tok : Parser.token) =
     | _ -> st.brace_kind_restorations
   in
   let next_brace_is_opens = match tok with OPENS | DEPENDS -> true | _ -> false in
+  let next_brace_is_proof =
+    match tok with WITH -> not (List.is_empty st.next_brace_kinds) | _ -> false
+  in
   let next_brace_is_trigger =
     match tok, st.scopes with
     | COLONCOLON, _ -> st.in_quantifier_vars
@@ -286,7 +298,7 @@ let advance st (tok : Parser.token) =
   in
   { scopes; enumeration_closers; last_token_can_end_stmt; next_brace_kinds; brace_kind_restorations; next_paren_is_loop_cond;
     next_lt_opens_atomic_token; in_atomic_token_brackets; next_brace_is_opens;
-    next_brace_is_trigger; in_quantifier_vars; last_token_precedes_block;
+    next_brace_is_trigger; next_brace_is_proof; in_quantifier_vars; last_token_precedes_block;
     last_token_is_return = (match tok with RETURN -> true | _ -> false);
     last_token_is_is = (match tok with IS -> true | _ -> false);
     }

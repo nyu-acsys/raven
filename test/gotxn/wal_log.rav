@@ -25,19 +25,19 @@ module WalLog {
   // n transactions; transaction i > 0 covers the positions [ends[i - 1], ends[i]) of
   // the updates' addresses and values.
   durable ghost field ln: Int
-  durable ghost field lends: Map[Int, Int]
+  durable ghost field log_ends: Map[Int, Int]
   durable ghost field las: Map[Int, Int]
   durable ghost field lvs: Map[Int, Int]
   // The durable lower bound.
   durable ghost field ldlb: AM
 
   pred log_state(n: Int, ends: Map[Int, Int], as: Map[Int, Int], vs: Map[Int, Int]) {
-    own(loc(whdr).ln, n, 0.5) && own(loc(whdr).lends, ends, 0.5) &&
+    own(loc(whdr).ln, n, 0.5) && own(loc(whdr).log_ends, ends, 0.5) &&
     own(loc(whdr).las, as, 0.5) && own(loc(whdr).lvs, vs, 0.5)
   }
 
   inline pred log_half(n: Int, ends: Map[Int, Int], as: Map[Int, Int], vs: Map[Int, Int]) {
-    own(loc(whdr).ln, n, 0.5) && own(loc(whdr).lends, ends, 0.5) &&
+    own(loc(whdr).ln, n, 0.5) && own(loc(whdr).log_ends, ends, 0.5) &&
     own(loc(whdr).las, as, 0.5) && own(loc(whdr).lvs, vs, 0.5)
   }
 
@@ -90,7 +90,7 @@ module WalLog {
            dlb: Int, dtx: Int, cs: Int, cas: Map[Int, Int], cvs: Map[Int, Int] ::
       own(w.circ, c) && own(w.disk_end, de) && own(w.mem_end, me) && own(w.slb, s0) &&
       own(w.ma, ma) && own(w.mv, mv) && own(w.nmon, auth_frag(n, n)) &&
-      Circ.circ_inv(c) && own(c.Circ.ctok, true) && Circ.end_is(c, de) &&
+      Circ.circ_inv(c) && Circ.end_is(c, de) &&
       Circ.start_lb(c, s0) &&
       log_half(n, ends, as, vs) && own(loc(whdr).ldlb, auth_frag(dlb, dlb)) &&
       Circ.circ_state(cs, de, cas, cvs) &&
@@ -152,7 +152,7 @@ module WalLog {
     unfold log_state(k1, ends1, as1, vs1);
     w.mem_end := me + n;
     loc(whdr).ln := k1 + 1;
-    loc(whdr).lends := ends1[k1 + 1 := me + n];
+    loc(whdr).log_ends := ends1[k1 + 1 := me + n];
     loc(whdr).las := ext(as1, me, n, xa);
     loc(whdr).lvs := ext(vs1, me, n, xv);
     fpu(w.nmon, auth_frag(k1, k1), auth_frag(k1 + 1, k1 + 1));
@@ -167,7 +167,7 @@ module WalLog {
   }
 
   // Makes the transactions committed so far durable.
-  proc flush(w: Ref, txn: Int)
+  proc flush(w: Ref, ghost txn: Int)
     requires wal_rep(w) && committed_lb(w, txn)
     ensures wal_rep(w) && durable_lb(txn)
     crashes wal_crash()
@@ -202,13 +202,14 @@ module WalLog {
   // After a crash: the circular log's recovery, then the crash transition of the
   // logical state, which keeps the dtx transactions on disk. Those include the durable
   // ones the client knows of. Once Circ.recover returns, the circular log's crash
-  // invariant is the crash part of its invariant.
-  recovery proc recover(implicit ghost n: Int, implicit ghost ends: Map[Int, Int],
-               implicit ghost as: Map[Int, Int], implicit ghost vs: Map[Int, Int],
-               implicit ghost k: Int)
-    returns (w: Ref, ghost d: Int)
+  // invariant is the crash part of its invariant, whose token goes to the caller.
+  recovery proc recover(ghost k: Int, implicit ghost n: Int,
+               implicit ghost ends: Map[Int, Int], implicit ghost as: Map[Int, Int],
+               implicit ghost vs: Map[Int, Int])
+    returns (w: Ref, c: Ref, ghost d: Int)
     requires wal_crash() && Circ.circ_crash() && log_state(n, ends, as, vs) && durable_lb(k)
-    ensures wal_rep(w) && log_state(d, ends, as, vs) && durable_lb(k) && k <= d && d <= n
+    ensures wal_rep(w) && Circ.circ_inv(c) && own(c.Circ.ctok, true)
+    ensures log_state(d, ends, as, vs) && durable_lb(k) && k <= d && d <= n
     crashes wal_crash() && Circ.circ_crash() &&
       (exists m: Int :: log_state(m, ends, as, vs)) && durable_lb(k)
     opens Circ.circ_inv(_)
@@ -216,7 +217,6 @@ module WalLog {
     ghost var dlb: Int;
     unfold wal_crash()[d := dtx];
     dlb :| own(loc(whdr).ldlb, auth_frag(dlb, dlb));
-    var c: Ref;
     var s1: Int;
     var e1: Int;
     var xa: Map[Int, Int];
@@ -232,11 +232,8 @@ module WalLog {
              nmon: auth_frag(d, d));
     fold wal_rep(w)[dtx := d];
     crash with {
-      ghost var d1: Int;
-      ghost var c1: Ref;
-      unfold wal_rep(w)[d1 := dtx, c1 := c];
-      fold wal_crash()[dtx := d1];
-      crash from Circ.circ_inv(c1);
+      rep_crash(w);
+      crash from Circ.circ_inv(c);
     }
   }
 }

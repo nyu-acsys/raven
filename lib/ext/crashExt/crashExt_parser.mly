@@ -4,7 +4,7 @@ open Ext.CrashExtInstance
 
 %}
 
-%token CRASH CRASHES RECOVERY DURABLE FROM
+%token CRASH CRASHES RECOVERY DURABLE FROM LEND REPAY LENDS REPAYS LENT
 
 %%
 
@@ -16,14 +16,28 @@ open Ext.CrashExtInstance
 | DURABLE { Ident.make (Loc.make $symbolstartpos $endpos) "durable" 0 }
 | CRASH { Ident.make (Loc.make $symbolstartpos $endpos) "crash" 0 }
 | FROM { Ident.make (Loc.make $symbolstartpos $endpos) "from" 0 }
+| LENT { Ident.make (Loc.make $symbolstartpos $endpos) "lent" 0 }
 
 %public field_modifiers:
 | DURABLE; m = field_modifiers { let g, ext = m in (g, Durable :: ext) }
 
 %public contract_ext:
 | CRASHES; e = expr { Crashes (Stmt.mk_spec e) }
-(* An invariant's crash part and its token. *)
-| CRASHES; e = expr; WITH; token = expr { CrashPart { part = Stmt.mk_spec e; token } }
+(* An invariant's crash part, its token, the flag that it is lent, and a proof that the
+   body entails it. *)
+| CRASHES; e = expr; WITH; token = expr; lent = option(crash_part_lent);
+  proof = option(crash_part_proof) {
+    CrashPart { part = Stmt.mk_spec e; token; lent; proof }
+  }
+(* Loans of crash parts that a procedure returns holding, or takes. *)
+| LENDS; e = expr { Lends e }
+| REPAYS; e = expr { Repays e }
+
+crash_part_lent:
+| LENT; e = expr { e }
+
+crash_part_proof:
+| WITH; b = block { ({ stmt_desc = b; stmt_loc = Loc.make $startpos(b) $endpos(b) } : Stmt.t) }
 
 (* `crash with { proof }`: ghost code for the next crash point. *)
 %public stmt_ext:
@@ -33,3 +47,7 @@ open Ext.CrashExtInstance
   }
 (* `crash from inv(args);`: in a crash proof, the crash part of an invariant. *)
 | CRASH; FROM; e = expr; SEMICOLON { [ Stmt.StmtExt (CrashFrom e) ] }
+(* `lend inv(args);` and `repay inv(args);`: lend an open invariant's crash part, or take
+   the loan back. *)
+| LEND; e = expr; SEMICOLON { [ Stmt.StmtExt (Lend e) ] }
+| REPAY; e = expr; SEMICOLON { [ Stmt.StmtExt (Repay e) ] }

@@ -1,0 +1,32 @@
+// Only the holder of a loan repays it.
+include "disk.rav"
+
+import Library.Atomics._
+
+module Lock {
+  import Disk._
+
+  field held: Bool
+  ghost field out: Bool
+  ghost field tok: Bool
+
+  inline pred block() {
+    exists v: Int :: own(loc(0).blk, v)
+  }
+
+  inv lock_inv(l: Ref)
+    crashes block() with l.tok lent l.out
+  {
+    exists b: Bool :: own(l.held, b) && own(l.out, b) && (b ? true : block())
+  }
+
+  proc release(l: Ref)
+    requires lock_inv(l) && block()
+    ensures lock_inv(l)
+  {
+    unfold lock_inv(l);
+    l.held := false;
+    repay lock_inv(l);
+    fold lock_inv(l);
+  }
+}

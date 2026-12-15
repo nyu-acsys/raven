@@ -79,6 +79,11 @@ let keyword_token (keyword : Ast.SourceKeywords.t) : Parser.token =
   | Crash -> CRASH
   | Durable -> DURABLE
   | From -> FROM
+  | Lend -> LEND
+  | Repay -> REPAY
+  | Lends -> LENDS
+  | Repays -> REPAYS
+  | Lent -> LENT
   | EC -> EC
   | Contra -> ECCONTRA
   | Error -> ECERROR

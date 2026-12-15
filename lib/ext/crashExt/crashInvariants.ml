@@ -5,19 +5,51 @@ open Base
 open Ast
 open Util
 
+(** With the lent flag [lent], what the body must entail: the flag, and the part unless it
+    is set. *)
+let unless_lent ~loc (lent : expr) (part : expr) : expr =
+  let value = Type.mk_var_decl ~ghost:true ~loc (Ident.fresh loc "$lent") Type.bool in
+  let set = Expr.from_var_decl value in
+  Expr.mk_binder ~loc ~typ:Type.perm Exists [ value ]
+    (Expr.mk_and ~loc
+       [
+         Expr.mk_app ~loc ~typ:Type.perm Own [ lent; set ];
+         Expr.mk_ite ~loc set (Expr.mk_bool ~loc true) part;
+       ])
+
 (** A lemma whose proof obligation is that the body of the invariant [decl] entails its
     crash part. *)
-let part_lemma (decl : Callable.call_decl) (part : Stmt.spec) (body : expr) :
-    unit Rewriter.t =
+let part_lemma (decl : Callable.call_decl) (part : Stmt.spec) ~(proof : Stmt.t option)
+    (body : expr) : unit Rewriter.t =
   let open Rewriter.Syntax in
   let loc = Expr.to_loc part.spec_form in
   let expand = Elaboration.rewrite_inline_preds_expr (Set.empty (module QualIdent)) in
   let* body = expand body in
   let* spec_form = expand part.spec_form in
-  let formals =
-    List.map decl.call_decl_formals ~f:(fun formal ->
-        { formal with Type.var_implicit = false })
+  let spec_form =
+    Option.value_map (CrashPoints.lent_flag decl) ~default:spec_form ~f:(fun lent ->
+        unless_lent ~loc lent spec_form)
   in
+  (* With a proof, which is not type-checked yet, the formals get their source names. *)
+  let formals =
+    List.map decl.call_decl_formals ~f:(fun (formal : Type.var_decl) ->
+        let var_name =
+          if Option.is_some proof then
+            Ident.make formal.var_name.ident_loc formal.var_name.ident_name 0
+          else formal.var_name
+        in
+        { formal with var_name; var_implicit = false })
+  in
+  let renaming =
+    List.fold2_exn decl.call_decl_formals formals
+      ~init:(Map.empty (module QualIdent))
+      ~f:(fun map formal renamed ->
+        Map.set map
+          ~key:(QualIdent.from_ident formal.var_name)
+          ~data:(Expr.from_var_decl renamed))
+  in
+  let body = Expr.alpha_renaming body renaming in
+  let spec_form = Expr.alpha_renaming spec_form renaming in
   let error =
     [
       Stmt.mk_const_spec_error
@@ -36,7 +68,12 @@ let part_lemma (decl : Callable.call_decl) (part : Stmt.spec) (body : expr) :
       (Module.CallDef
          {
            call_decl = lemma;
-           call_def = ProcDef { proc_body = Some (Stmt.mk_block_stmt ~loc []) };
+           call_def =
+             ProcDef
+               {
+                 proc_body =
+                   Some (Option.value proof ~default:(Stmt.mk_block_stmt ~loc []));
+               };
          })
   in
   ()
@@ -48,7 +85,12 @@ let check_callable (callable : Callable.t) : Callable.t Rewriter.t =
   | None, _ -> Rewriter.return callable
   | Some (part, _), FuncDef { func_body = Some body } ->
       let* () = Durability.check_condition part in
-      let+ () = part_lemma decl part body in
+      let proof =
+        List.find_map decl.call_decl_contract_ext ~f:(function
+          | CrashPoints.CrashPart { proof; _ } -> proof
+          | _ -> None)
+      in
+      let+ () = part_lemma decl part ~proof body in
       callable
   | Some (part, _), _ ->
       Error.unsupported_error (Expr.to_loc part.spec_form)

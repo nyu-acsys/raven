@@ -1,0 +1,19 @@
+// A loan needs an invariant whose crash part may be lent.
+include "disk.rav"
+
+module Lock {
+  import Disk._
+
+  ghost field tok: Bool
+
+  inv log_inv(c: Ref)
+    crashes own(loc(0).blk, 0) with c.tok
+  {
+    own(loc(0).blk, 0)
+  }
+
+  proc borrow(c: Ref)
+    requires log_inv(c)
+    lends log_inv(c)
+  {}
+}

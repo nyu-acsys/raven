@@ -18,8 +18,25 @@ type Callable.call_modifier += Recovery
 type Stmt.stmt_ext += CrashWith of Stmt.t
 
 (** An invariant's crash part, [crashes part with token]: the durable part of its body,
-    which the holder of the exclusive [token], a ghost field location, has at a crash. *)
-type Stmt.contract_ext += CrashPart of { part : Stmt.spec; token : expr }
+    which the holder of the exclusive [token], a ghost field location, has at a crash.
+    With [lent flag], a ghost [Bool] field location, the part may be lent: the body
+    entails it only while [flag] is [false], and a loan's holder covers it otherwise. A
+    [proof] is ghost code that shows the body entails the part. *)
+type Stmt.contract_ext +=
+  | CrashPart of {
+      part : Stmt.spec;
+      token : expr;
+      lent : expr option;
+      proof : Stmt.t option;
+    }
+
+(** [lend I(args)] and [repay I(args)]: a procedure returns holding a loan of the crash
+    part of [I(args)], or takes one. *)
+type Stmt.contract_ext += Lends of expr | Repays of expr
+
+(** [lend I(args);] and [repay I(args);]: lend the crash part of [I(args)], whose body is
+    open, or take a loan back. *)
+type Stmt.stmt_ext += Lend of expr | Repay of expr
 
 (** [crash from inv(args)]: in a crash proof, trades the token of the invariant's crash
     part for the part. *)
@@ -27,7 +44,24 @@ type Stmt.stmt_ext += CrashFrom of expr
 
 let crash_part (decl : Callable.call_decl) : (Stmt.spec * expr) option =
   List.find_map decl.call_decl_contract_ext ~f:(function
-    | CrashPart { part; token } -> Some (part, token)
+    | CrashPart { part; token; _ } -> Some (part, token)
+    | _ -> None)
+
+(** The lent flag of an invariant's crash part, if it may be lent. *)
+let lent_flag (decl : Callable.call_decl) : expr option =
+  List.find_map decl.call_decl_contract_ext ~f:(function
+    | CrashPart { lent; _ } -> lent
+    | _ -> None)
+
+(** The loans a procedure returns holding and those it takes. *)
+let lends (decl : Callable.call_decl) =
+  List.filter_map decl.call_decl_contract_ext ~f:(function
+    | Lends e -> Some e
+    | _ -> None)
+
+let repays (decl : Callable.call_decl) =
+  List.filter_map decl.call_decl_contract_ext ~f:(function
+    | Repays e -> Some e
     | _ -> None)
 
 let crash_from_msg = "crash from is allowed only in a crash proof"
@@ -120,7 +154,7 @@ type context = {
   source_condition : expr;  (** As written, for comparisons with callees'. *)
   condition_loc : location;
   condition_families : QualIdentSet.t;
-  callable : ident;
+  decl : Callable.call_decl;  (** The procedure's declaration. *)
 }
 (** The procedure being checked: its crash condition and the families it names. *)
 
@@ -132,20 +166,71 @@ type state = {
   committed_proof : Stmt.t option;
       (** The proof of a [crash with] right after a call, for the check after a logically
           atomic callee commits. *)
+  loans : loan list option;  (** The loans outstanding; [None] after a return. *)
+  guard_vars : Type.var_decl list;  (** The variables generated for guards. *)
 }
 
-let initial = { dirty = true; region = 0; proof = None; committed_proof = None }
+and loan = {
+  inv : qual_ident;
+  args : expr list;
+  part : expr;
+  guard : expr option;
+  loan_loc : location;
+}
+(** A loan of the crash part of [inv(args)], which its holder covers at every crash; with
+    a [guard], only if that holds. *)
+
+let initial =
+  {
+    dirty = true;
+    region = 0;
+    proof = None;
+    committed_proof = None;
+    loans = Some [];
+    guard_vars = [];
+  }
+
 let touches ctx fams = not (Set.is_empty (Set.inter fams ctx.condition_families))
+let current_loans state = Option.value state.loans ~default:[]
+
+(** Whether a step may change what the checks need: with loans outstanding, any step. *)
+let dirties state touched = touched || not (List.is_empty (current_loans state))
+
+let is_true (e : expr) = match e with App (Bool true, [], _) -> true | _ -> false
+
+(** Whether a check is trivial: no condition and no loans. *)
+let trivial ctx loans = is_true ctx.condition && List.is_empty loans
 
 let check_errors ctx ~loc msg =
-  [
-    Stmt.mk_const_spec_error (error_kind, loc, msg);
-    Stmt.mk_const_spec_error
-      (Error.RelatedLoc, ctx.condition_loc, "This crash condition may not hold");
-  ]
+  Stmt.mk_const_spec_error (error_kind, loc, msg)
+  ::
+  (if is_true ctx.condition then []
+   else
+     [
+       Stmt.mk_const_spec_error
+         (Error.RelatedLoc, ctx.condition_loc, "This crash condition may not hold");
+     ])
 
-let check ctx ~loc msg =
-  Stmt.mk_assert_expr ~loc ~spec_error:(check_errors ctx ~loc msg) ctx.condition
+(** The check of the condition and of the crash parts of the [loans]. *)
+let check ctx ~loans ~loc msg =
+  let errors =
+    check_errors ctx ~loc msg
+    @ List.map loans ~f:(fun loan ->
+        Stmt.mk_const_spec_error
+          (Error.RelatedLoc, loan.loan_loc, "The crash part of this loan may not hold"))
+  in
+  let owed loan =
+    match loan.guard with
+    | None -> loan.part
+    | Some guard -> Expr.mk_ite ~loc guard loan.part (Expr.mk_bool ~loc true)
+  in
+  let condition =
+    match loans with
+    | [] -> ctx.condition
+    | loans when is_true ctx.condition -> Expr.mk_and ~loc (List.map loans ~f:owed)
+    | loans -> Expr.mk_and ~loc (ctx.condition :: List.map loans ~f:owed)
+  in
+  Stmt.mk_assert_expr ~loc ~spec_error:errors condition
 
 let point_msg = "A crash here may violate the crash condition"
 let exit_msg = "A crash on return may violate the crash condition"
@@ -235,14 +320,14 @@ let rec lower_crash_from (stmt : Stmt.t) : Stmt.t Rewriter.t =
   | _ -> Rewriter.return stmt
 
 (** Checks the caller's crash condition in a branch that runs [stmts] and then ends. *)
-let discarded ctx ~loc (stmts : Stmt.t list) msg : Stmt.t Rewriter.t =
+let discarded ctx ~loans ~loc (stmts : Stmt.t list) msg : Stmt.t Rewriter.t =
   let open Rewriter.Syntax in
   (* A proof's assertions get their errors here: the pass that gives them to the body's
      does not reach into a [crash with]. *)
   let* stmts =
     Rewriter.List.map stmts ~f:(fun stmt ->
         let* stmt = lower_crash_from stmt in
-        Elaboration.rewrite_stmt_error_msg ctx.callable stmt)
+        Elaboration.rewrite_stmt_error_msg ctx.decl.call_decl_name stmt)
   in
   let nondet = Type.mk_var_decl ~ghost:true ~loc (Ident.fresh loc "$crash") Type.bool in
   let+ () =
@@ -256,15 +341,18 @@ let discarded ctx ~loc (stmts : Stmt.t list) msg : Stmt.t Rewriter.t =
         (Some (Expr.from_var_decl nondet))
         (Stmt.mk_block_stmt ~loc
            (stmts
-           @ [ check ctx ~loc msg; Stmt.mk_assume_expr ~loc (Expr.mk_bool ~loc false) ]))
+           @ [
+               check ctx ~loans ~loc msg;
+               Stmt.mk_assume_expr ~loc (Expr.mk_bool ~loc false);
+             ]))
         (Stmt.mk_block_stmt ~loc []);
     ]
 
 (** [F ∗ C' ⊢ C]: the frame of a call together with the callee's crash condition entails
     the caller's, checked in a branch that runs [lemma], which gives up the callee's
     precondition and grants its crash condition. *)
-let frame_check ctx ~loc (lemma : qual_ident) (call : Stmt.call_desc) ~args ~implicit
-    ~proof msg : Stmt.t Rewriter.t =
+let frame_check ctx ~loans ~loc (lemma : qual_ident) (call : Stmt.call_desc) ~args
+    ~implicit ~proof msg : Stmt.t Rewriter.t =
   let call_stmt : Stmt.t =
     {
       stmt_desc =
@@ -282,15 +370,20 @@ let frame_check ctx ~loc (lemma : qual_ident) (call : Stmt.call_desc) ~args ~imp
       stmt_loc = loc;
     }
   in
-  discarded ctx ~loc (call_stmt :: Option.to_list proof) msg
+  discarded ctx ~loans ~loc (call_stmt :: Option.to_list proof) msg
 
 (** A crash point: the check, after the pending proof if there is one. *)
 let point ctx state ~loc msg : (Stmt.t * state) Rewriter.t =
   let open Rewriter.Syntax in
+  let loans = current_loans state in
   match state.proof with
-  | None -> Rewriter.return (check ctx ~loc msg, state)
+  | Some proof when trivial ctx loans ->
+      Error.type_error proof.stmt_loc
+        "A crash proof needs a procedure with a crash condition or a loan"
+  | None when trivial ctx loans -> Rewriter.return (Stmt.mk_block_stmt ~loc [], state)
+  | None -> Rewriter.return (check ctx ~loans ~loc msg, state)
   | Some proof ->
-      let+ stmt = discarded ctx ~loc [ proof ] msg in
+      let+ stmt = discarded ctx ~loans ~loc [ proof ] msg in
       (stmt, { state with proof = None })
 
 let unconsumed_proof (proof : Stmt.t) =
@@ -327,10 +420,147 @@ let unsupported_region_call loc =
     "A call to a procedure whose crash behavior matters is not supported yet while an \
      invariant or atomic update is open"
 
+(** The invariant [inv(args)] of a loan, with its declaration. *)
+let loan_invariant ~loc (e : expr) :
+    (qual_ident * expr list * Callable.call_decl) Rewriter.t =
+  let open Rewriter.Syntax in
+  match e with
+  | App (Var inv, args, _) -> (
+      let+ callee = find_callable inv in
+      match callee with
+      | Some { call_decl; _ } when Option.is_some (lent_flag call_decl) ->
+          (inv, args, call_decl)
+      | _ -> Error.internal_error loc "A loan names no invariant whose crash part is lent"
+      )
+  | _ -> Error.internal_error loc "A loan names no invariant whose crash part is lent"
+
+let formals_map (decl : Callable.call_decl) args =
+  List.fold2_exn decl.call_decl_formals args
+    ~init:(Map.empty (module QualIdent))
+    ~f:(fun map formal arg ->
+      Map.set map ~key:(QualIdent.from_ident formal.Type.var_name) ~data:arg)
+
+let make_loan ~loc (e : expr) : loan Rewriter.t =
+  let open Rewriter.Syntax in
+  let* inv, args, decl = loan_invariant ~loc e in
+  let part, _ = Option.value_exn (crash_part decl) in
+  let+ part =
+    Elaboration.rewrite_inline_preds_expr
+      (Set.empty (module QualIdent))
+      (Expr.alpha_renaming part.spec_form (formals_map decl args))
+  in
+  { inv; args; part; guard = None; loan_loc = loc }
+
+let same_loan (l1 : loan) (l2 : loan) =
+  QualIdent.equal l1.inv l2.inv && List.equal Expr.alpha_equal l1.args l2.args
+
+let loan_error ~loc msg = [ Stmt.mk_const_spec_error (error_kind, loc, msg) ]
+
+(** Adds [loan] to [loans]. A guarded loan of the same instance is not outstanding: a
+    crash part is lent at most once. *)
+let add_loan ~loc (loans : loan list) (loan : loan) : loan list =
+  match List.find loans ~f:(same_loan loan) with
+  | Some { guard = None; _ } ->
+      Error.type_error loc
+        (Printf.sprintf
+           !"A loan of %{QualIdent#user} is outstanding here already"
+           loan.inv)
+  | _ -> loan :: List.filter loans ~f:(fun other -> not (same_loan loan other))
+
+(** Takes the loan [e] from [loans]: one of the same invariant, which assertions show is
+    of the same instance unless its arguments are syntactically the same. *)
+let take_loan ~loc (loans : loan list) (e : expr) : (Stmt.t list * loan list) Rewriter.t =
+  let open Rewriter.Syntax in
+  let* wanted = make_loan ~loc e in
+  let candidates =
+    List.filter loans ~f:(fun loan -> QualIdent.equal loan.inv wanted.inv)
+  in
+  let taken =
+    match List.find candidates ~f:(same_loan wanted) with
+    | Some loan -> loan
+    | None -> (
+        match candidates with
+        | [ loan ] -> loan
+        | [] ->
+            Error.type_error loc
+              (Printf.sprintf
+                 !"No loan of %{QualIdent#user} is outstanding here"
+                 wanted.inv)
+        | _ ->
+            Error.type_error loc
+              (Printf.sprintf
+                 !"Several loans of %{QualIdent#user} are outstanding here: \
+                   their                    arguments must be the same as written"
+                 wanted.inv))
+  in
+  let outstanding =
+    Option.map taken.guard ~f:(fun guard ->
+        Stmt.mk_assert_expr ~loc
+          ~spec_error:(loan_error ~loc "This loan may not be outstanding here")
+          guard)
+  in
+  let asserts =
+    Option.to_list outstanding
+    @ List.filter_map (List.zip_exn taken.args wanted.args) ~f:(fun (a, b) ->
+        if Expr.alpha_equal a b then None
+        else
+          Some
+            (Stmt.mk_assert_expr ~loc
+               ~spec_error:
+                 [
+                   Stmt.mk_const_spec_error
+                     (error_kind, loc, "The loan taken here may be of another instance");
+                 ]
+               (Expr.mk_eq ~loc a b)))
+  in
+  Rewriter.return (asserts, List.filter loans ~f:(fun loan -> not (phys_equal loan taken)))
+
+(** The lowering of [lend] or [repay]: the lent flag of the invariant [e], open here, is
+    set or cleared. Lending needs the flag clear; repaying, a loan, which only the flag's
+    being set allows. *)
+let flip_flag ~loc (e : expr) ~from : Stmt.t Rewriter.t =
+  let open Rewriter.Syntax in
+  let+ _, args, decl = loan_invariant ~loc e in
+  let flag =
+    Expr.alpha_renaming (Option.value_exn (lent_flag decl)) (formals_map decl args)
+  in
+  match flag with
+  | App (Read, [ target; (App (Var field, [], _) as field_expr) ], _) ->
+      let clear =
+        Stmt.mk_assert_expr ~loc
+          ~spec_error:
+            (loan_error ~loc "The crash part of this invariant may be lent already")
+          (Expr.mk_app ~loc ~typ:Type.perm Own
+             [ target; field_expr; Expr.mk_bool ~loc false; Expr.mk_real ~loc 1.0 ])
+      in
+      let write = Stmt.mk_field_write ~loc target field (Expr.mk_bool ~loc (not from)) in
+      Stmt.mk_block_stmt ~loc ~kind:Ghost (if from then [ write ] else [ clear; write ])
+  | _ -> Error.internal_error loc "A lent flag is not a field location"
+
+(** The explicit formals of [callee] replaced by the arguments of [call] in [e]. *)
+let subst_call_args ~loc (callee : Callable.call_decl) (call : Stmt.call_desc) e =
+  let explicit, implicit =
+    List.partition_tf callee.call_decl_formals ~f:(fun formal ->
+        not formal.Type.var_implicit)
+  in
+  let vars = Expr.local_vars e in
+  if List.exists implicit ~f:(fun formal -> Set.mem vars formal.var_name) then
+    Error.unsupported_error loc "A loan over an implicit parameter is not supported yet"
+  else
+    match List.zip explicit call.call_args with
+    | Unequal_lengths -> Error.internal_error loc "A call's arguments do not match"
+    | Ok pairs ->
+        Expr.alpha_renaming e
+          (List.fold pairs
+             ~init:(Map.empty (module QualIdent))
+             ~f:(fun map (formal, arg) ->
+               Map.set map ~key:(QualIdent.from_ident formal.Type.var_name) ~data:arg))
+
 (** A physical step: the check before it, and whether the condition's families are dirty
     after it. *)
 let step ctx state ~loc ~touched : (Stmt.t list * state) Rewriter.t =
   let open Rewriter.Syntax in
+  let touched = dirties state touched in
   if state.dirty && state.region = 0 then
     let+ check, state = point ctx state ~loc point_msg in
     ([ check ], { state with dirty = touched })
@@ -339,10 +569,34 @@ let step ctx state ~loc ~touched : (Stmt.t list * state) Rewriter.t =
 (** The checks of a call to a procedure: before it, the frame with the callee's crash
     condition; for a logically atomic callee also after it, when the frame holds the
     atomic postcondition. Afterwards the condition holds again. A spawned thread's crash
-    condition is [true]: what it takes is lost at a crash. *)
+    condition is [true]: what it takes is lost at a crash. The callee covers the loans it
+    takes and those it returns; the frame, the caller's others. *)
 let rewrite_call ctx state ~loc (call : Stmt.call_desc) (callee : Callable.call_decl) :
     (Stmt.t list * Stmt.t list * state) Rewriter.t =
   let open Rewriter.Syntax in
+  let* taken, kept =
+    Rewriter.List.fold_left (repays callee)
+      ~init:([], current_loans state)
+      ~f:(fun (asserts, loans) e ->
+        let+ more, loans = take_loan ~loc loans (subst_call_args ~loc callee call e) in
+        (asserts @ more, loans))
+  in
+  let* given =
+    match lends callee with
+    | _ :: _ when call.call_is_spawn ->
+        Error.type_error loc "A spawned call cannot return a loan"
+    | es ->
+        Rewriter.List.map es ~f:(fun e ->
+            make_loan ~loc (subst_call_args ~loc callee call e))
+  in
+  let loan_call = not (List.is_empty (repays callee) && List.is_empty given) in
+  let finish state =
+    {
+      state with
+      loans =
+        Option.map state.loans ~f:(fun _ -> List.fold given ~init:kept ~f:(add_loan ~loc));
+    }
+  in
   (* As written: its inline predicates are expanded with the lemma it goes into, where its
      formals are in scope. *)
   let callee_condition =
@@ -356,17 +610,34 @@ let rewrite_call ctx state ~loc (call : Stmt.call_desc) (callee : Callable.call_
       (if call.call_is_spawn then callee.call_decl_precond
        else callee.call_decl_precond @ callee.call_decl_postcond)
   in
-  let relevant = (not (List.is_empty callee_condition)) || touches ctx spec_fams in
+  let relevant =
+    (not (List.is_empty callee_condition))
+    || touches ctx spec_fams || loan_call
+    || not (List.is_empty kept)
+  in
   if Callable.is_physical_atomic callee then
-    let+ before, state = step ctx state ~loc ~touched:(touches ctx spec_fams) in
-    (before, [], state)
+    if loan_call then
+      Error.unsupported_error loc "A physically atomic procedure cannot lend or repay"
+    else
+      let+ before, state = step ctx state ~loc ~touched:(touches ctx spec_fams) in
+      (taken @ before, [], finish state)
   else if state.region > 0 then
-    if relevant then unsupported_region_call loc else Rewriter.return ([], [], state)
+    if relevant then unsupported_region_call loc
+    else Rewriter.return (taken, [], finish state)
   else if not relevant then
     let+ before, state = step ctx state ~loc ~touched:false in
-    (before, [], state)
-  else if (not call.call_is_spawn) && same_condition ctx callee call then
-    Rewriter.return ([], [], { state with dirty = false })
+    (taken @ before, [], finish state)
+  else if trivial ctx kept then
+    let+ () =
+      match state.proof with
+      | Some proof -> unconsumed_proof proof
+      | None -> Rewriter.return ()
+    in
+    (taken, [], finish { state with dirty = false })
+  else if
+    (not call.call_is_spawn) && List.is_empty kept && (not loan_call)
+    && same_condition ctx callee call
+  then Rewriter.return ([], [], { state with dirty = false })
   else
     let ensures = callee_condition in
     let* pre_lemma =
@@ -375,12 +646,12 @@ let rewrite_call ctx state ~loc (call : Stmt.call_desc) (callee : Callable.call_
         ~ensures
     in
     let* before =
-      frame_check ctx ~loc pre_lemma call ~args:call.call_args
+      frame_check ctx ~loans:kept ~loc pre_lemma call ~args:call.call_args
         ~implicit:call.call_implicit_args ~proof:state.proof call_msg
     in
-    let state = { state with dirty = false; proof = None } in
+    let state = finish { state with dirty = false; proof = None } in
     if (not (is_atomic_spec callee)) || call.call_is_spawn then
-      Rewriter.return ([ before ], [], state)
+      Rewriter.return (taken @ [ before ], [], state)
     else if List.length call.call_lhs <> List.length callee.call_decl_returns then
       Error.unsupported_error loc
         "A crash check after this call needs all of its results assigned"
@@ -402,11 +673,12 @@ let rewrite_call ctx state ~loc (call : Stmt.call_desc) (callee : Callable.call_
             Expr.from_var_decl var_decl)
       in
       let* after =
-        frame_check ctx ~loc post_lemma call ~args:(call.call_args @ lhs)
+        frame_check ctx ~loans:kept ~loc post_lemma call ~args:(call.call_args @ lhs)
           ~implicit:call.call_implicit_args ~proof:state.committed_proof
           call_committed_msg
       in
-      Rewriter.return ([ before ], [ after ], { state with committed_proof = None })
+      Rewriter.return
+        (taken @ [ before ], [ after ], { state with committed_proof = None })
 
 (** Whether [stmt] contains a physical step: a crash point inside an open region is its
     opening. *)
@@ -534,7 +806,7 @@ let modified_vars (stmt : Stmt.t) : IdentSet.t Rewriter.t =
 
 (** The context of crash conditions [specs], with [stmt] the code they hold throughout,
     which must not assign their variables. *)
-let make_context ~(scope : string) ~callable (specs : Stmt.spec list) (stmt : Stmt.t) :
+let make_context ~(scope : string) ~decl (specs : Stmt.spec list) (stmt : Stmt.t) :
     context Rewriter.t =
   let open Rewriter.Syntax in
   let spec = List.hd_exn specs in
@@ -559,7 +831,7 @@ let make_context ~(scope : string) ~callable (specs : Stmt.spec list) (stmt : St
           source_condition;
           condition_loc = Expr.to_loc spec.spec_form;
           condition_families;
-          callable;
+          decl;
         }
 
 (** A loop's crash condition: its own, whose frame check is at its entry, or the enclosing
@@ -578,7 +850,7 @@ let loop_context ctx state ~loc (loop : Stmt.loop_desc) :
       | None -> Rewriter.return (ctx, []))
   | specs ->
       let body = Stmt.mk_block_stmt ~loc [ loop.loop_prebody; loop.loop_postbody ] in
-      let* inner = make_context ~scope:"loop" ~callable:ctx.callable specs body in
+      let* inner = make_context ~scope:"loop" ~decl:ctx.decl specs body in
       if
         Expr.alpha_equal inner.source_condition ctx.source_condition
         && Option.is_none state.proof
@@ -590,21 +862,142 @@ let loop_context ctx state ~loc (loop : Stmt.loop_desc) :
         in
         let grant = Stmt.mk_inhale_expr ~loc inner.condition in
         let+ entry =
-          discarded ctx ~loc (give_up @ (grant :: Option.to_list state.proof)) loop_msg
+          discarded ctx ~loans:[] ~loc
+            (give_up @ (grant :: Option.to_list state.proof))
+            loop_msg
         in
         (inner, [ entry ])
+
+(** Whether [stmt] lends, repays or calls a procedure that does. *)
+let rec uses_loans (stmt : Stmt.t) : bool Rewriter.t =
+  let open Rewriter.Syntax in
+  match stmt.stmt_desc with
+  | StmtExt (Lend _ | Repay _) -> Rewriter.return true
+  | Block { block_body; _ } -> Rewriter.List.exists block_body ~f:uses_loans
+  | Cond { cond_then; cond_else; _ } ->
+      let* t = uses_loans cond_then in
+      if t then Rewriter.return true else uses_loans cond_else
+  | Loop { loop_prebody; loop_postbody; _ } ->
+      let* t = uses_loans loop_prebody in
+      if t then Rewriter.return true else uses_loans loop_postbody
+  | Basic (Call { call_name; _ }) -> (
+      let+ callee = find_callable call_name in
+      match callee with
+      | Some { call_decl; _ } ->
+          not (List.is_empty (lends call_decl) && List.is_empty (repays call_decl))
+      | None -> false)
+  | _ -> Rewriter.return false
+
+let same_guard g1 g2 = Option.equal Expr.alpha_equal g1 g2
+
+let same_loans l1 l2 =
+  List.length l1 = List.length l2
+  && List.for_all l1 ~f:(fun loan ->
+      List.exists l2 ~f:(fun other ->
+          same_loan loan other && same_guard loan.guard other.guard))
+
+(** The loans after a conditional, and the assignments that end its branches: a loan the
+    branches disagree on is guarded by a fresh variable that they set. *)
+let merge_loans ~loc (state_then : state) (state_else : state) :
+    Stmt.t list * Stmt.t list * loan list option * Type.var_decl list =
+  match (state_then.loans, state_else.loans) with
+  | None, loans | loans, None -> ([], [], loans, state_else.guard_vars)
+  | Some l1, Some l2 ->
+      let only_in loans others =
+        List.filter loans ~f:(fun loan -> not (List.exists others ~f:(same_loan loan)))
+      in
+      let pairs =
+        List.map l1 ~f:(fun loan -> (Some loan, List.find l2 ~f:(same_loan loan)))
+        @ List.map (only_in l2 l1) ~f:(fun loan -> (None, Some loan))
+      in
+      let guard_of = function
+        | None -> Expr.mk_bool ~loc false
+        | Some { guard = None; _ } -> Expr.mk_bool ~loc true
+        | Some { guard = Some guard; _ } -> guard
+      in
+      List.fold pairs ~init:([], [], Some [], state_else.guard_vars)
+        ~f:(fun (set_then, set_else, loans, vars) (in_then, in_else) ->
+          let loan = Option.value_exn (Option.first_some in_then in_else) in
+          let loans = Option.value_exn loans in
+          match (in_then, in_else) with
+          | Some l, Some r when same_guard l.guard r.guard ->
+              (set_then, set_else, Some (l :: loans), vars)
+          | _ ->
+              let var =
+                Type.mk_var_decl ~ghost:true ~loc (Ident.fresh loc "$lent") Type.bool
+              in
+              let set guard =
+                Stmt.mk_assign ~loc [ QualIdent.from_ident var.var_name ] (guard_of guard)
+              in
+              ( set in_then :: set_then,
+                set in_else :: set_else,
+                Some ({ loan with guard = Some (Expr.from_var_decl var) } :: loans),
+                var :: vars ))
+
+(** At a return, the loans outstanding must be those the procedure declares it returns. *)
+let exit_loans ctx ~loc (decl : Callable.call_decl) state : Stmt.t list Rewriter.t =
+  let open Rewriter.Syntax in
+  match state.loans with
+  | None -> Rewriter.return []
+  | Some loans ->
+      let* asserts, rest =
+        Rewriter.List.fold_left (lends decl) ~init:([], loans)
+          ~f:(fun (asserts, loans) e ->
+            let+ more, loans = take_loan ~loc loans e in
+            (asserts @ more, loans))
+      in
+      let returned loan =
+        match loan.guard with
+        | Some guard ->
+            Stmt.mk_assert_expr ~loc
+              ~spec_error:
+                (loan_error ~loc:loan.loan_loc
+                   "This loan may be outstanding on return, which the procedure does not \
+                    declare with lends")
+              (Expr.mk_app ~loc ~typ:Type.bool Not [ guard ])
+        | None ->
+            Error.type_error loan.loan_loc
+              (Printf.sprintf
+                 !"This loan of %{QualIdent#user} is outstanding when %{Ident#user} \
+                   returns, which does not declare it with lends"
+                 loan.inv ctx.decl.call_decl_name)
+      in
+      Rewriter.return (asserts @ List.map rest ~f:returned)
 
 let rec rewrite_stmt ctx state (stmt : Stmt.t) : (Stmt.t * state) Rewriter.t =
   let open Rewriter.Syntax in
   let loc = stmt.stmt_loc in
   match stmt.stmt_desc with
-  | Block { block_kind = Atomic; _ } -> physical_step ctx state stmt ~touched:true
+  | Block ({ block_kind = Atomic; _ } as block) ->
+      let* lending = uses_loans stmt in
+      if not lending then physical_step ctx state stmt ~touched:true
+      else
+        let* before, state = step ctx state ~loc ~touched:true in
+        let+ body, inner =
+          rewrite_stmts ctx { state with region = state.region + 1 } block.block_body
+        in
+        ( Stmt.mk_block_stmt ~loc
+            (before @ [ { stmt with stmt_desc = Block { block with block_body = body } } ]),
+          { inner with region = state.region; dirty = true } )
   | Block block ->
       let+ body, state = rewrite_stmts ctx state block.block_body in
       ({ stmt with stmt_desc = Block { block with block_body = body } }, state)
   | Cond cond ->
       let* cond_then, state_then = rewrite_stmt ctx state cond.cond_then in
-      let* cond_else, state_else = rewrite_stmt ctx state cond.cond_else in
+      let* cond_else, state_else =
+        rewrite_stmt ctx { state with guard_vars = state_then.guard_vars } cond.cond_else
+      in
+      let set_then, set_else, loans, guard_vars =
+        merge_loans ~loc state_then state_else
+      in
+      let extend (branch : Stmt.t) = function
+        | [] -> branch
+        | sets ->
+            Stmt.mk_block_stmt ~loc:branch.stmt_loc
+              [ branch; Stmt.mk_block_stmt ~loc ~kind:Ghost sets ]
+      in
+      let cond_then = extend cond_then set_then in
+      let cond_else = extend cond_else set_else in
       (* A branch consumes its own proofs; one from before stays pending unless both
          branches consume it. *)
       let branch_proof (branch : state) =
@@ -621,12 +1014,24 @@ let rec rewrite_stmt ctx state (stmt : Stmt.t) : (Stmt.t * state) Rewriter.t =
           region = Int.max state_then.region state_else.region;
           proof = Option.first_some proof_then proof_else;
           committed_proof = None;
+          loans;
+          guard_vars;
         } )
   | Loop loop ->
       (* An iteration may start in any state its invariant allows. *)
+      if List.exists (current_loans state) ~f:(fun loan -> Option.is_some loan.guard) then
+        Error.unsupported_error loc
+          "A loop where a loan may be outstanding or not is not supported yet";
       let* inner, entry = loop_context ctx state ~loc loop in
       let* loop_prebody, iteration =
-        rewrite_stmt inner { initial with region = state.region } loop.loop_prebody
+        rewrite_stmt inner
+          {
+            initial with
+            region = state.region;
+            loans = state.loans;
+            guard_vars = state.guard_vars;
+          }
+          loop.loop_prebody
       in
       let* loop_postbody, last = rewrite_stmt inner iteration loop.loop_postbody in
       let+ () =
@@ -634,11 +1039,16 @@ let rec rewrite_stmt ctx state (stmt : Stmt.t) : (Stmt.t * state) Rewriter.t =
         | Some proof -> unconsumed_proof proof
         | None -> Rewriter.return ()
       in
+      begin match (state.loans, last.loans) with
+      | Some before, Some after when not (same_loans before after) ->
+          Error.type_error loc "This loop changes the loans outstanding"
+      | _ -> ()
+      end;
       let stmt =
         { stmt with stmt_desc = Loop { loop with loop_prebody; loop_postbody } }
       in
       ( (if List.is_empty entry then stmt else Stmt.mk_block_stmt ~loc (entry @ [ stmt ])),
-        { state with dirty = true; proof = None } )
+        { state with dirty = true; proof = None; guard_vars = last.guard_vars } )
   | StmtExt (CrashWith proof) -> (
       match state.proof with
       | Some _ ->
@@ -647,18 +1057,34 @@ let rec rewrite_stmt ctx state (stmt : Stmt.t) : (Stmt.t * state) Rewriter.t =
           Rewriter.return
             (Stmt.mk_block_stmt ~loc [], { state with dirty = true; proof = Some proof }))
   | StmtExt (CrashFrom _) -> Error.type_error loc crash_from_msg
+  | StmtExt (Lend e) ->
+      let* loan = make_loan ~loc e in
+      let+ lowered = flip_flag ~loc e ~from:false in
+      ( lowered,
+        {
+          state with
+          dirty = true;
+          loans = Option.map state.loans ~f:(fun loans -> add_loan ~loc loans loan);
+        } )
+  | StmtExt (Repay e) ->
+      let* asserts, loans = take_loan ~loc (current_loans state) e in
+      let+ lowered = flip_flag ~loc e ~from:true in
+      ( Stmt.mk_block_stmt ~loc (asserts @ [ lowered ]),
+        { state with dirty = true; loans = Option.map state.loans ~f:(fun _ -> loans) } )
   | StmtExt _ ->
       Error.unsupported_error loc
         "This statement is not supported yet in a procedure with a crash condition"
   | Basic (BasicStmtExt _) -> physical_step ctx state stmt ~touched:true
   | Basic (Return _) ->
-      let+ before, state =
+      let* before, state =
         if state.dirty && state.region = 0 then
           let+ check, state = point ctx state ~loc exit_msg in
           ([ check ], state)
         else Rewriter.return ([], state)
       in
-      (Stmt.mk_block_stmt ~loc (before @ [ stmt ]), { state with dirty = false })
+      let+ asserts = exit_loans ctx ~loc ctx.decl state in
+      ( Stmt.mk_block_stmt ~loc (before @ asserts @ [ stmt ]),
+        { state with dirty = false; loans = None } )
   | Basic (Call call) -> (
       let* callee = find_callable call.call_name in
       match callee with
@@ -668,16 +1094,17 @@ let rec rewrite_stmt ctx state (stmt : Stmt.t) : (Stmt.t * state) Rewriter.t =
           else (Stmt.mk_block_stmt ~loc (before @ [ stmt ] @ after), state)
       | _ ->
           let+ dirty = ghost_step_touches ctx stmt in
-          (stmt, { state with dirty = state.dirty || dirty }))
+          (stmt, { state with dirty = state.dirty || dirties state dirty }))
   | Basic (FieldWrite { field_write_field; _ }) ->
       let* ghost = is_ghost_field field_write_field in
       let* touched = ghost_step_touches ctx stmt in
-      if ghost then Rewriter.return (stmt, { state with dirty = state.dirty || touched })
+      if ghost then
+        Rewriter.return (stmt, { state with dirty = state.dirty || dirties state touched })
       else physical_step ctx state stmt ~touched
   | Basic (New _) -> physical_step ctx state stmt ~touched:false
   | Basic _ ->
       let+ dirty = ghost_step_touches ctx stmt in
-      (stmt, { state with dirty = state.dirty || dirty })
+      (stmt, { state with dirty = state.dirty || dirties state dirty })
 
 and rewrite_stmts ctx state (stmts : Stmt.t list) : (Stmt.t list * state) Rewriter.t =
   let open Rewriter.Syntax in
@@ -718,7 +1145,90 @@ and rewrite_stmts ctx state (stmts : Stmt.t list) : (Stmt.t list * state) Rewrit
   in
   go [] state stmts
 
-(** Inserts the crash points of a procedure with a crash condition. *)
+(** Whether the field [qi] is the lent flag of an invariant, which is declared in the
+    field's module. *)
+let is_lent_flag (qi : qual_ident) : bool Rewriter.t =
+  let open Rewriter.Syntax in
+  match QualIdent.path qi with
+  | [] -> Rewriter.return false
+  | _ ->
+      let+ m = Rewriter.find_and_reify_module (QualIdent.pop qi) in
+      List.exists m.mod_def ~f:(function
+        | Module.SymbolDef (CallDef { call_decl; _ }) -> (
+            match lent_flag call_decl with
+            | Some (App (Read, [ _; App (Var field, [], _) ], _)) ->
+                QualIdent.equal field qi
+            | _ -> false)
+        | _ -> false)
+
+(** Only [lend] and [repay] change a lent flag, which is allocated [false]. *)
+let rec check_flag_writes (stmt : Stmt.t) : unit Rewriter.t =
+  let open Rewriter.Syntax in
+  let loc = stmt.stmt_loc in
+  match stmt.stmt_desc with
+  | Block { block_body; _ } -> Rewriter.List.iter block_body ~f:check_flag_writes
+  | Cond { cond_then; cond_else; _ } ->
+      let* () = check_flag_writes cond_then in
+      check_flag_writes cond_else
+  | Loop { loop_prebody; loop_postbody; _ } ->
+      let* () = check_flag_writes loop_prebody in
+      check_flag_writes loop_postbody
+  | Basic (FieldWrite { field_write_field; _ }) ->
+      let+ lent = is_lent_flag field_write_field in
+      if lent then Error.type_error loc "A lent flag changes only by lend and repay"
+  | Basic (New { new_args; _ }) ->
+      Rewriter.List.iter new_args ~f:(fun (field, init) ->
+          let+ lent = is_lent_flag field in
+          match init with
+          | Some (App (Bool false, [], _)) -> ()
+          | _ when lent -> Error.type_error loc "A lent flag is allocated false"
+          | _ -> ())
+  | _ -> Rewriter.return ()
+
+(** The context of a procedure without a crash condition that uses loans. *)
+let loan_context ~decl ~loc =
+  let condition = Expr.mk_bool ~loc true in
+  {
+    condition;
+    source_condition = condition;
+    condition_loc = loc;
+    condition_families = Set.empty (module QualIdent);
+    decl;
+  }
+
+(** Walks the body of a procedure, which starts with the loans it takes. *)
+let rewrite_body ctx (body : Stmt.t) : Stmt.t Rewriter.t =
+  let open Rewriter.Syntax in
+  let decl = ctx.decl in
+  let loc = body.stmt_loc in
+  let* entry_loans = Rewriter.List.map (repays decl) ~f:(make_loan ~loc) in
+  let* body, state = rewrite_stmt ctx { initial with loans = Some entry_loans } body in
+  let* exit =
+    if state.dirty then
+      let+ exit, _ = point ctx state ~loc exit_msg in
+      [ exit ]
+    else
+      match state.proof with
+      | Some proof -> unconsumed_proof proof
+      | None -> Rewriter.return []
+  in
+  let* asserts = exit_loans ctx ~loc decl state in
+  let+ decls =
+    Rewriter.List.map (List.rev state.guard_vars) ~f:(fun var_decl ->
+        let var_def = { Stmt.var_decl; var_init = None; var_is_free = NotFree } in
+        let+ () = Rewriter.introduce_symbol (Module.VarDef var_def) in
+        let havoc_var = QualIdent.from_ident var_decl.var_name in
+        Stmt.
+          {
+            stmt_desc = Basic (Havoc { havoc_var; havoc_is_init = true });
+            stmt_loc = loc;
+          })
+  in
+  match (decls, exit @ asserts) with
+  | [], [] -> body
+  | decls, after -> Stmt.mk_block_stmt ~loc (decls @ (body :: after))
+
+(** Inserts the crash points of a procedure with a crash condition or loans. *)
 let rewrite_callable (callable : Callable.t) : Callable.t Rewriter.t =
   let open Rewriter.Syntax in
   let decl = callable.call_decl in
@@ -728,39 +1238,44 @@ let rewrite_callable (callable : Callable.t) : Callable.t Rewriter.t =
     | None, Some loc -> Error.type_error loc crash_from_msg
     | None, None -> Rewriter.return callable
   in
-  match (decl.call_decl_kind, crash_specs decl, callable.call_def) with
-  | Proc, _ :: _, ProcDef { proc_body = Some body } when Callable.is_physical_atomic decl
-    ->
-      let* _ =
-        no_crash_with body "A physically atomic procedure has no inner crash points"
-      in
-      let+ ctx =
-        make_context ~scope:"procedure" ~callable:decl.call_decl_name (crash_specs decl)
-          body
-      in
-      (* One step: its crash points are its entry and exit. *)
-      let loc = body.stmt_loc in
-      let body =
-        Stmt.mk_block_stmt ~loc
-          [ check ctx ~loc point_msg; body; check ctx ~loc exit_msg ]
-      in
-      { callable with call_def = ProcDef { proc_body = Some body } }
-  | Proc, (_ :: _ as specs), ProcDef { proc_body = Some body } ->
-      let* ctx =
-        make_context ~scope:"procedure" ~callable:decl.call_decl_name specs body
-      in
-      let loc = body.stmt_loc in
-      let* body, state = rewrite_stmt ctx initial body in
-      let+ body =
-        if state.dirty then
-          let+ exit, _ = point ctx state ~loc exit_msg in
-          Stmt.mk_block_stmt ~loc [ body; exit ]
-        else
-          match state.proof with
-          | Some proof -> unconsumed_proof proof
-          | None -> Rewriter.return body
-      in
-      { callable with call_def = ProcDef { proc_body = Some body } }
-  | _, _, ProcDef { proc_body = Some body } ->
-      no_crash_with body "A crash proof needs a procedure with a crash condition"
+  let with_body body = { callable with call_def = ProcDef { proc_body = Some body } } in
+  match (decl.call_decl_kind, callable.call_def) with
+  | Proc, ProcDef { proc_body = Some body } ->
+      let* () = check_flag_writes body in
+      let* body_loans = uses_loans body in
+      let loans = body_loans || not (List.is_empty (lends decl @ repays decl)) in
+      begin match crash_specs decl with
+      | _ :: _ when Callable.is_physical_atomic decl ->
+          let* _ =
+            no_crash_with body "A physically atomic procedure has no inner crash points"
+          in
+          if loans then
+            Error.unsupported_error decl.call_decl_loc
+              "A physically atomic procedure cannot lend or repay"
+          else
+            let+ ctx = make_context ~scope:"procedure" ~decl (crash_specs decl) body in
+            (* One step: its crash points are its entry and exit. *)
+            let loc = body.stmt_loc in
+            with_body
+              (Stmt.mk_block_stmt ~loc
+                 [
+                   check ctx ~loans:[] ~loc point_msg;
+                   body;
+                   check ctx ~loans:[] ~loc exit_msg;
+                 ])
+      | _ :: _ as specs ->
+          let* ctx = make_context ~scope:"procedure" ~decl specs body in
+          let+ body = rewrite_body ctx body in
+          with_body body
+      | [] when loans ->
+          let+ body = rewrite_body (loan_context ~decl ~loc:decl.call_decl_loc) body in
+          with_body body
+      | [] ->
+          no_crash_with body
+            "A crash proof needs a procedure with a crash condition or a loan"
+      end
+  | _, ProcDef { proc_body = Some body } ->
+      let* () = check_flag_writes body in
+      no_crash_with body
+        "A crash proof needs a procedure with a crash condition or a loan"
   | _ -> Rewriter.return callable

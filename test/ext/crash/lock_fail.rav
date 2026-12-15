@@ -1,0 +1,91 @@
+// Rejected uses of lent crash parts.
+include "disk.rav"
+
+import Library.Atomics._
+
+module Lock {
+  import Disk._
+
+  field held: Bool
+  ghost field out: Bool
+  ghost field tok: Bool
+
+  inline pred block() {
+    exists v: Int :: own(loc(0).blk, v) && v >= 0
+  }
+
+  inv lock_inv(l: Ref)
+    crashes block() with l.tok lent l.out
+  {
+    exists b: Bool :: own(l.held, b) && own(l.out, b) && (b ? true : block())
+  }
+
+  // The flag is not the lock's state.
+  inv bad_inv(l: Ref)
+    crashes block() with l.tok lent l.out
+  {
+    exists b: Bool :: own(l.held, b) && own(l.out, false) && (b ? true : block())
+  }
+
+  proc acquire(l: Ref)
+    requires lock_inv(l)
+    ensures lock_inv(l) && block()
+    lends lock_inv(l)
+  {
+    unfold lock_inv(l);
+    val res: Bool := cas(l.held, false, true);
+    if (res) {
+      lend lock_inv(l);
+    }
+    fold lock_inv(l);
+    if (!res) {
+      acquire(l);
+    }
+  }
+
+  // Returns the loan it may take.
+  proc try_acquire(l: Ref) returns (res: Bool)
+    requires lock_inv(l)
+    ensures lock_inv(l) && (res ? block() : true)
+  {
+    unfold lock_inv(l);
+    res := cas(l.held, false, true);
+    if (res) {
+      lend lock_inv(l);
+    }
+    fold lock_inv(l);
+  }
+
+  // Lends without the lock.
+  proc lend_free(l: Ref)
+    requires lock_inv(l)
+    ensures lock_inv(l)
+    lends lock_inv(l)
+  {
+    unfold lock_inv(l);
+    lend lock_inv(l);
+    fold lock_inv(l);
+  }
+
+  proc release(l: Ref)
+    requires lock_inv(l) && block()
+    ensures lock_inv(l)
+    repays lock_inv(l)
+  {
+    unfold lock_inv(l);
+    l.held := false;
+    repay lock_inv(l);
+    fold lock_inv(l);
+  }
+
+  // A crash between the writes breaks the lent crash part.
+  proc write(l: Ref)
+    requires lock_inv(l)
+    ensures lock_inv(l)
+  {
+    acquire(l);
+    Disk.write(0, -1);
+    Disk.write(0, 1);
+    release(l);
+  }
+}

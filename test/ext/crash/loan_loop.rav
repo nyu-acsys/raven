@@ -1,0 +1,50 @@
+// A loop keeps the loans outstanding.
+include "disk.rav"
+
+import Library.Atomics._
+
+module Lock {
+  import Disk._
+
+  field held: Bool
+  ghost field out: Bool
+  ghost field tok: Bool
+
+  inline pred block() {
+    exists v: Int :: own(loc(0).blk, v)
+  }
+
+  inv lock_inv(l: Ref)
+    crashes block() with l.tok lent l.out
+  {
+    exists b: Bool :: own(l.held, b) && own(l.out, b) && (b ? true : block())
+  }
+
+  proc acquire(l: Ref)
+    requires lock_inv(l)
+    ensures lock_inv(l) && block()
+    lends lock_inv(l)
+  {
+    unfold lock_inv(l);
+    val res: Bool := cas(l.held, false, true);
+    if (res) {
+      lend lock_inv(l);
+    }
+    fold lock_inv(l);
+    if (!res) {
+      acquire(l);
+    }
+  }
+
+  proc spin(l: Ref, n: Int)
+    requires lock_inv(l)
+  {
+    var i: Int := 0;
+    while (i < n)
+      invariant lock_inv(l)
+    {
+      acquire(l);
+      i := i + 1;
+    }
+  }
+}

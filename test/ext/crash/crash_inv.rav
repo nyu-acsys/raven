@@ -50,4 +50,17 @@ module Log {
     write(c, 1);
     write(c, 2);
   }
+
+  pred stored() {
+    exists v: Int :: own(loc(1).blk, v)
+  }
+
+  // A proof that the body entails the crash part, where the solver cannot see it.
+  inv stored_inv(c: Ref)
+    crashes (exists v: Int :: own(loc(1).blk, v)) with c.tok with {
+      unfold stored();
+    }
+  {
+    stored()
+  }
 }

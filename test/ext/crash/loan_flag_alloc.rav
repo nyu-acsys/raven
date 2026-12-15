@@ -1,0 +1,29 @@
+// A lent flag is allocated clear.
+include "disk.rav"
+
+import Library.Atomics._
+
+module Lock {
+  import Disk._
+
+  field held: Bool
+  ghost field out: Bool
+  ghost field tok: Bool
+
+  inline pred block() {
+    exists v: Int :: own(loc(0).blk, v)
+  }
+
+  inv lock_inv(l: Ref)
+    crashes block() with l.tok lent l.out
+  {
+    exists b: Bool :: own(l.held, b) && own(l.out, b) && (b ? true : block())
+  }
+
+  proc create() returns (l: Ref)
+    requires true
+    ensures own(l.out, true)
+  {
+    l := new(held: true, out: true, tok: true);
+  }
+}

@@ -1,0 +1,15 @@
+// A lent flag is a ghost Bool field location.
+include "disk.rav"
+
+module Lock {
+  import Disk._
+
+  ghost field tok: Bool
+  ghost field out: Int
+
+  inv log_inv(c: Ref)
+    crashes own(loc(0).blk, 0) with c.tok lent c.out
+  {
+    own(loc(0).blk, 0) && own(c.out, 0)
+  }
+}

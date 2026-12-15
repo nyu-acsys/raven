@@ -46,4 +46,15 @@ module Log {
   {
     crash with { crash from log_inv(c); }
   }
+
+  pred stored() {
+    exists v: Int :: own(loc(1).blk, v)
+  }
+
+  // Without a proof, the body does not entail the crash part.
+  inv stored_inv(c: Ref)
+    crashes (exists v: Int :: own(loc(1).blk, v)) with c.tok
+  {
+    stored()
+  }
 }

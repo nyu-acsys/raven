@@ -1,0 +1,84 @@
+// A lock whose resource is durable: the holder covers the lock's crash part, lent to it
+// when it acquires the lock, until it releases the lock.
+include "disk.rav"
+
+import Library.Atomics._
+
+module Lock {
+  import Disk._
+
+  field held: Bool
+  ghost field out: Bool
+  ghost field tok: Bool
+
+  inline pred block() {
+    exists v: Int :: own(loc(0).blk, v)
+  }
+
+  inv lock_inv(l: Ref)
+    crashes block() with l.tok lent l.out
+  {
+    exists b: Bool :: own(l.held, b) && own(l.out, b) && (b ? true : block())
+  }
+
+  recovery proc create() returns (l: Ref)
+    requires block()
+    ensures lock_inv(l) && own(l.tok, true)
+    crashes block()
+  {
+    l := new(held: false, out: false, tok: true);
+    fold lock_inv(l);
+    crash with { crash from lock_inv(l); }
+  }
+
+  proc acquire(l: Ref)
+    requires lock_inv(l)
+    ensures lock_inv(l) && block()
+    lends lock_inv(l)
+  {
+    unfold lock_inv(l);
+    val res: Bool := cas(l.held, false, true);
+    if (res) {
+      lend lock_inv(l);
+    }
+    fold lock_inv(l);
+    if (!res) {
+      acquire(l);
+    }
+  }
+
+  proc release(l: Ref)
+    requires lock_inv(l) && block()
+    ensures lock_inv(l)
+    repays lock_inv(l)
+  {
+    unfold lock_inv(l);
+    l.held := false;
+    repay lock_inv(l);
+    fold lock_inv(l);
+  }
+
+  // Each crash point of the critical section checks the lent crash part.
+  proc write(l: Ref, x: Int)
+    requires lock_inv(l)
+    ensures lock_inv(l)
+  {
+    acquire(l);
+    Disk.write(0, x);
+    Disk.write(0, x + 1);
+    release(l);
+  }
+
+  // The holder of the token keeps the crash part across critical sections.
+  proc write_twice(l: Ref)
+    requires lock_inv(l) && own(l.tok, true)
+    ensures own(l.tok, true)
+    crashes block()
+  {
+    crash with { crash from lock_inv(l); }
+    write(l, 1);
+    crash with { crash from lock_inv(l); }
+    write(l, 2);
+    crash with { crash from lock_inv(l); }
+  }
+}

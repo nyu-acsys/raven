@@ -80,6 +80,11 @@ type t =
   | Crash
   | Durable
   | From
+  | Lend
+  | Repay
+  | Lends
+  | Repays
+  | Lent
   | EC
   | Contra
   | Error
@@ -167,6 +172,11 @@ let entries =
     ("crash", Crash);
     ("durable", Durable);
     ("from", From);
+    ("lend", Lend);
+    ("repay", Repay);
+    ("lends", Lends);
+    ("repays", Repays);
+    ("lent", Lent);
     ("EC", EC);
     ("contra", Contra);
     ("error", Error);

@@ -1,0 +1,31 @@
+// Only lend and repay change a lent flag.
+include "disk.rav"
+
+import Library.Atomics._
+
+module Lock {
+  import Disk._
+
+  field held: Bool
+  ghost field out: Bool
+  ghost field tok: Bool
+
+  inline pred block() {
+    exists v: Int :: own(loc(0).blk, v)
+  }
+
+  inv lock_inv(l: Ref)
+    crashes block() with l.tok lent l.out
+  {
+    exists b: Bool :: own(l.held, b) && own(l.out, b) && (b ? true : block())
+  }
+
+  proc clear(l: Ref)
+    requires lock_inv(l)
+    ensures lock_inv(l)
+  {
+    unfold lock_inv(l);
+    l.out := false;
+    fold lock_inv(l);
+  }
+}
