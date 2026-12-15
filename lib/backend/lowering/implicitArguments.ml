@@ -9,9 +9,8 @@
     held only under a conditional or implication count when no other instance fits.
     Instances are held from the procedure's preconditions, inhales, folds and the
     postconditions of calls, until an exhale, unfold or call precondition consumes them or
-    an assignment changes a variable they mention; they are tracked through blocks and
-    branches, but not into or out of loops and extension statements, like the instances
-    that unfolds open (see [Lowering.track_unfolds]). *)
+    an assignment changes a variable they mention; they are tracked along the paths of the
+    code as [StructuredFlow] walks them. *)
 
 open Base
 open Ast
@@ -290,54 +289,12 @@ let call held (stmt : Stmt.t) (call_desc : Stmt.call_desc) =
 
 let empty_renaming = Map.empty (module QualIdent)
 
-(** The variables [stmt] assigns, if it is a basic statement. *)
-let assigned_vars (stmt : Stmt.t) : Ident.t list =
-  let idents = List.map ~f:QualIdent.unqualify in
-  match stmt.stmt_desc with
-  | Basic (Assign { assign_lhs; _ }) -> idents assign_lhs
-  | Basic (Bind { bind_lhs; _ }) -> idents bind_lhs
-  | Basic (Havoc { havoc_var; _ }) -> idents [ havoc_var ]
-  | Basic (Call { call_lhs; _ }) -> idents call_lhs
-  | Basic (New { new_lhs; _ }) -> idents [ new_lhs ]
-  | Basic (FieldRead { field_read_lhs; _ }) -> idents [ field_read_lhs ]
-  | Basic (AUAction { auaction_kind = OpenAU { lhs; _ } }) ->
-      List.concat_map lhs ~f:(fun e -> Set.to_list (Expr.local_vars e))
-  | _ -> []
-
-let is_false (e : expr) = match e with App (Bool false, [], _) -> true | _ -> false
-
-(** [stmt] with the implicit arguments of its calls supplied, given the instances [held]
-    before it, and those held after it: [None] where no execution continues, after
-    [assume false]. *)
-let rec track (held : held list) (stmt : Stmt.t) : (Stmt.t * held list option) Rewriter.t
-    =
+(** A basic statement with the implicit arguments of its calls supplied, given the
+    instances [held] before it, and those held after it. *)
+let basic (held : held list) (stmt : Stmt.t) : (Stmt.t * held list) Rewriter.t =
   let open Rewriter.Syntax in
   match stmt.stmt_desc with
-  | Block block ->
-      (* Code after [assume false] is checked against nothing held. *)
-      let+ held, body =
-        Rewriter.List.fold_left block.block_body ~init:(Some held, [])
-          ~f:(fun (held, body) s ->
-            let+ s, after = track (Option.value held ~default:[]) s in
-            (Option.bind held ~f:(fun _ -> after), s :: body))
-      in
-      ({ stmt with stmt_desc = Block { block with block_body = List.rev body } }, held)
-  | Cond cond ->
-      let* cond_then, after_then = track held cond.cond_then in
-      let+ cond_else, after_else = track held cond.cond_else in
-      let joined =
-        match (after_then, after_else) with
-        | _ when cond.cond_if_assumes_false -> after_else
-        | None, after | after, None -> after
-        | Some after_then, Some after_else ->
-            Some (List.filter after_then ~f:(fun h -> List.exists after_else ~f:(same h)))
-      in
-      ({ stmt with stmt_desc = Cond { cond with cond_then; cond_else } }, joined)
-  | Basic (Spec ((Assume | Inhale), spec)) when is_false spec.spec_form ->
-      Rewriter.return (stmt, None)
-  | Basic (Call call_desc) ->
-      let+ stmt, held = call held stmt call_desc in
-      (stmt, Some held)
+  | Basic (Call call_desc) -> call held stmt call_desc
   | Basic (Use use_desc) ->
       let* atom =
         atom (Expr.mk_app ~typ:Type.perm (Var use_desc.use_name) use_desc.use_args)
@@ -349,22 +306,25 @@ let rec track (held : held list) (stmt : Stmt.t) : (Stmt.t * held list option) R
         | Unfold, Some instance -> consume [ instance ] held
         | _, None -> held
       in
-      Rewriter.return (stmt, Some held)
+      Rewriter.return (stmt, held)
   | Basic (Spec (Inhale, spec)) ->
       let+ gained = instances ~guarded:true empty_renaming [ spec ] in
-      (stmt, Some (gain gained held))
+      (stmt, gain gained held)
   | Basic (Spec (Exhale, spec)) ->
       let+ consumed = instances empty_renaming [ spec ] in
-      (stmt, Some (consume consumed held))
-  | Basic (Spec (Cut, _)) -> Rewriter.return (stmt, Some [])
-  | Basic _ -> Rewriter.return (stmt, Some (invalidate (assigned_vars stmt) held))
-  | Loop _ | StmtExt _ ->
-      let+ stmt =
-        Rewriter.Stmt.descend stmt ~f:(fun s ->
-            let+ s, _ = track [] s in
-            s)
-      in
-      (stmt, Some [])
+      (stmt, consume consumed held)
+  | Basic (Spec (Cut, _)) -> Rewriter.return (stmt, [])
+  | _ -> Rewriter.return (stmt, invalidate (StructuredFlow.assigned_vars stmt) held)
+
+let analysis : held list StructuredFlow.analysis =
+  {
+    empty = [];
+    basic;
+    join =
+      (fun _ after_then after_else ->
+        List.filter after_then ~f:(fun h -> List.exists after_else ~f:(same h)));
+    boundary = Fn.id;
+  }
 
 (** [callable] with the implicit arguments of its calls supplied where its preconditions
     and the instances held along the way determine them. *)
@@ -374,5 +334,5 @@ let rewrite_callable (callable : Callable.t) : Callable.t Rewriter.t =
     instances ~guarded:true empty_renaming callable.call_decl.call_decl_precond
   in
   Rewriter.Callable.rewrite_stmts callable ~f:(fun body ->
-      let+ body, _ = track held body in
+      let+ body, _ = StructuredFlow.walk analysis held body in
       body)

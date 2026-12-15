@@ -366,7 +366,7 @@ let bind_existentials ~loc ~prefix ~(user_binds : (QualIdent.t, expr, _) Map.t)
           Stmt.mk_assume_expr ~loc (Expr.mk_eq (Expr.from_var_decl vd) user));
   }
 
-let assigned_vars = ImplicitArguments.assigned_vars
+let assigned_vars = StructuredFlow.assigned_vars
 
 (** [expr] with the inline predicates that a module argument defines expanded: a contract
     or body reified for an instance names them only once the instance's arguments replace
@@ -409,60 +409,44 @@ let rec rewrite_cut_stmts (stmt : Stmt.t) : Stmt.t Rewriter.t =
   | _ -> Rewriter.Stmt.descend stmt ~f:rewrite_cut_stmts
 
 (** Replaces a `fold p(x, y)` stmt with `exhale p(); inhale p.body`, and an unfold
-    conversely. *)
+    conversely, given the instances open before it, along the paths of the code as
+    [StructuredFlow] walks them; an assignment to a variable an instance mentions ends it.
+*)
 let rec rewrite_fold_unfold_stmts (stmt : Stmt.t) : Stmt.t Rewriter.t =
   let open Rewriter.Syntax in
-  let+ stmt, _ = track_unfolds [] stmt in
+  let+ stmt, _ = StructuredFlow.walk unfold_analysis [] stmt in
   stmt
 
-(** [stmt] with its folds and unfolds lowered, given the instances [unfolded] open before
-    it, and those open after it: through blocks and branches, but not into or out of loops
-    and extension statements; an assignment to a variable an instance mentions ends it. *)
+and unfold_analysis : unfolded list StructuredFlow.analysis =
+  {
+    empty = [];
+    basic = track_unfolds;
+    (* Instances open after both arms, with the same bindings. *)
+    join =
+      (fun _ after_then after_else ->
+        List.filter after_then ~f:(fun u ->
+            List.exists after_else ~f:(fun v ->
+                List.equal String.equal u.instances v.instances
+                && List.equal
+                     (fun (x, e, _) (y, f, _) ->
+                       Ident.(x = y) && String.equal (Expr.to_string e) (Expr.to_string f))
+                     u.bound v.bound)));
+    boundary = Fn.id;
+  }
+
+(** The basic statement [stmt] lowered, given the instances [unfolded] open before it, and
+    those open after it. *)
 and track_unfolds (unfolded : unfolded list) (stmt : Stmt.t) :
     (Stmt.t * unfolded list) Rewriter.t =
-  let open Rewriter.Syntax in
   match stmt.stmt_desc with
   | Basic (Use use_desc) -> rewrite_use unfolded stmt use_desc
-  | Block block ->
-      let+ unfolded, body =
-        Rewriter.List.fold_left block.block_body ~init:(unfolded, [])
-          ~f:(fun (unfolded, body) s ->
-            let+ s, unfolded = track_unfolds unfolded s in
-            (unfolded, s :: body))
-      in
-      ({ stmt with stmt_desc = Block { block with block_body = List.rev body } }, unfolded)
-  | Cond cond ->
-      let* cond_then, after_then = track_unfolds unfolded cond.cond_then in
-      let+ cond_else, after_else = track_unfolds unfolded cond.cond_else in
-      (* Instances open after both arms, with the same bindings, or after the else arm
-         if the then arm does not continue. *)
-      let joined =
-        if cond.cond_if_assumes_false then after_else
-        else
-          List.filter after_then ~f:(fun u ->
-              List.exists after_else ~f:(fun v ->
-                  List.equal String.equal u.instances v.instances
-                  && List.equal
-                       (fun (x, e, _) (y, f, _) ->
-                         Ident.(x = y)
-                         && String.equal (Expr.to_string e) (Expr.to_string f))
-                       u.bound v.bound))
-      in
-      ({ stmt with stmt_desc = Cond { cond with cond_then; cond_else } }, joined)
-  | Basic _ ->
+  | _ ->
       let assigned = assigned_vars stmt in
       Rewriter.return
         ( stmt,
           List.filter_map unfolded ~f:(fun u ->
               if List.exists assigned ~f:(fun x -> Set.mem u.mentions x) then None
               else Some (add_copy stmt u)) )
-  | Loop _ | StmtExt _ ->
-      let+ stmt =
-        Rewriter.Stmt.descend stmt ~f:(fun s ->
-            let+ s, _ = track_unfolds [] s in
-            s)
-      in
-      (stmt, [])
 
 (** The lowering of the fold or unfold [stmt] of [use_desc], given the instances
     [unfolded] open before it, and those open after it. *)

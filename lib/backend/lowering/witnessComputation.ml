@@ -1867,25 +1867,17 @@ let rec resource_atoms ?(bound = []) ?(guards = []) (expr : expr) :
   | App (Impl, [ c; a ], _) -> resource_atoms ~bound ~guards:(c :: guards) a
   | App (_, es, _) -> List.concat_map es ~f:(resource_atoms ~bound ~guards)
 
-let is_false (expr : expr) =
-  match expr with App (Bool false, [], _) -> true | _ -> false
-
-(** The resources held after [stmt], a basic statement, given those [held] before it, or
-    [None] where it is unreachable: an inhale adds its resources, an assignment ends those
-    that mention the assigned variables and copies those that mention a variable it
-    copies. *)
-let track_held (stmt : Stmt.t) (held : held list option) : held list option =
-  match (held, stmt.stmt_desc) with
-  | None, _ -> None
-  | Some _, Basic (Spec ((Assume | Inhale), spec)) when is_false spec.spec_form -> None
-  | Some held, Basic (Spec (Inhale, spec)) ->
-      Some
-        (List.filter_map (resource_atoms spec.spec_form) ~f:(fun (atom, guards, bound) ->
-             Option.some_if (List.is_empty bound)
-               { atom; guards; held_loc = stmt.stmt_loc })
-        @ held)
-  | Some held, _ ->
-      let assigned = ImplicitArguments.assigned_vars stmt in
+(** The resources held after [stmt], a basic statement, given those [held] before it: an
+    inhale adds its resources, an assignment ends those that mention the assigned
+    variables and copies those that mention a variable it copies. *)
+let track_held (stmt : Stmt.t) (held : held list) : held list =
+  match stmt.stmt_desc with
+  | Basic (Spec (Inhale, spec)) ->
+      List.filter_map (resource_atoms spec.spec_form) ~f:(fun (atom, guards, bound) ->
+          Option.some_if (List.is_empty bound) { atom; guards; held_loc = stmt.stmt_loc })
+      @ held
+  | _ ->
+      let assigned = StructuredFlow.assigned_vars stmt in
       let mentions_any vars h =
         List.exists (h.atom :: h.guards) ~f:(fun e ->
             List.exists vars ~f:(Set.mem (Expr.local_vars e)))
@@ -1918,29 +1910,24 @@ let track_held (stmt : Stmt.t) (held : held list option) : held list option =
                 guards = List.map h.guards ~f:(fun g -> Expr.alpha_renaming g copies);
               })
       in
-      Some (copied @ List.filter held ~f:(fun h -> not (mentions_any assigned h)))
+      copied @ List.filter held ~f:(fun h -> not (mentions_any assigned h))
 
 (** The resources held after a branch on [test] whose arms leave [a] and [b] held: those
     of each arm, guarded by its condition, or, without a condition, those of both. *)
-let join_held (test : expr option) (a : held list option) (b : held list option) :
-    held list option =
-  match (a, b) with
-  | None, held | held, None -> held
-  | Some a, Some b ->
-      let same h h' =
-        Expr.alpha_equal h.atom h'.atom && List.equal Expr.alpha_equal h.guards h'.guards
-      in
-      let common = List.filter a ~f:(fun h -> List.exists b ~f:(same h)) in
-      let only arm other guard =
-        List.filter_map arm ~f:(fun h ->
-            Option.some_if
-              (not (List.exists other ~f:(same h)))
-              { h with guards = guard :: h.guards })
-      in
-      Some
-        (match test with
-        | None -> common
-        | Some test -> only a b test @ only b a (Expr.mk_not test) @ common)
+let join_held (test : expr option) (a : held list) (b : held list) : held list =
+  let same h h' =
+    Expr.alpha_equal h.atom h'.atom && List.equal Expr.alpha_equal h.guards h'.guards
+  in
+  let common = List.filter a ~f:(fun h -> List.exists b ~f:(same h)) in
+  let only arm other guard =
+    List.filter_map arm ~f:(fun h ->
+        Option.some_if
+          (not (List.exists other ~f:(same h)))
+          { h with guards = guard :: h.guards })
+  in
+  match test with
+  | None -> common
+  | Some test -> only a b test @ only b a (Expr.mk_not test) @ common
 
 (** Witnesses of the existentials [vds] in the arguments of [atom] from the resource
     [held], with the conditions under which it is the same instance: that its other
@@ -2021,10 +2008,10 @@ let held_fallbacks ~printers (held : held list) (expr : expr) : fallback list =
           }
           :: fallbacks)
 
-(** [stmt], an exhale or assertion, with the witnesses of its existentials computed, where
-    [follows_assert] is the assertion right before it, if any, and [held] the resources
-    held before it, and its parts rewritten by [rewrite_stmt] otherwise. *)
-let rewrite_one ~follows_assert ~held ~rewrite_stmt (stmt : Stmt.t) : Stmt.t Rewriter.t =
+(** [stmt], a basic statement, with the witnesses of its existentials computed if it is an
+    exhale or assertion, where [follows_assert] is the assertion right before it, if any,
+    and [held] the resources held before it. *)
+let rewrite_one ~follows_assert ~held (stmt : Stmt.t) : Stmt.t Rewriter.t =
   let open Rewriter.Syntax in
   let loc = Stmt.to_loc stmt in
   match stmt.stmt_desc with
@@ -2164,7 +2151,12 @@ let rewrite_one ~follows_assert ~held ~rewrite_stmt (stmt : Stmt.t) : Stmt.t Rew
       in
 
       Rewriter.return (Stmt.mk_block_stmt ~loc (wtns_specs_stmts @ [ assert_stmt ]))
-  | _ -> Rewriter.Stmt.descend stmt ~f:rewrite_stmt
+  | _ -> Rewriter.return stmt
+
+type state = {
+  held : held list;  (** The resources held. *)
+  previous_assert : expr option;  (** The assertion right before, if any. *)
+}
 
 (** [stmt] with the witnesses of the existentials of its exhales and assertions computed.
     An exhale that matches up with the assertion right before it leaves the existentials
@@ -2173,36 +2165,29 @@ let rewrite_one ~follows_assert ~held ~rewrite_stmt (stmt : Stmt.t) : Stmt.t Rew
     computed witness also fall back to the arguments of resources held before them. *)
 let rewrite_stmt (stmt : Stmt.t) : Stmt.t Rewriter.t =
   let open Rewriter.Syntax in
-  let previous_assert = ref None in
-  let held = ref (Some []) in
-  let rec rewrite_stmt stmt =
-    (* The state follows the order in which the statements are rewritten. *)
-    let* () = Rewriter.return () in
-    let follows_assert = !previous_assert in
-    match stmt.Stmt.stmt_desc with
-    | Cond cond ->
-        previous_assert := None;
-        let before = !held in
-        let* cond_then = rewrite_stmt cond.cond_then in
-        let after_then = !held in
-        held := before;
-        previous_assert := None;
-        let+ cond_else = rewrite_stmt cond.cond_else in
-        held := join_held cond.cond_test after_then !held;
-        previous_assert := None;
-        { stmt with stmt_desc = Cond { cond with cond_then; cond_else } }
-    | _ ->
-        let held_before = Option.value !held ~default:[] in
-        begin match stmt.stmt_desc with
-        | Basic _ -> held := track_held stmt !held
-        | Loop _ | StmtExt _ -> held := Some []
-        | _ -> ()
-        end;
-        begin match stmt.Stmt.stmt_desc with
-        | Basic (Spec (Assert, spec)) -> previous_assert := Some spec.spec_form
-        | Basic _ -> previous_assert := None
-        | _ -> ()
-        end;
-        rewrite_one ~follows_assert ~held:held_before ~rewrite_stmt stmt
+  let basic state stmt =
+    let+ stmt' =
+      rewrite_one ~follows_assert:state.previous_assert ~held:state.held stmt
+    in
+    let previous_assert =
+      match stmt.Stmt.stmt_desc with
+      | Basic (Spec (Assert, spec)) -> Some spec.spec_form
+      | _ -> None
+    in
+    (stmt', { held = track_held stmt state.held; previous_assert })
   in
-  rewrite_stmt stmt
+  let analysis : state StructuredFlow.analysis =
+    {
+      empty = { held = []; previous_assert = None };
+      basic;
+      join =
+        (fun cond after_then after_else ->
+          {
+            held = join_held cond.cond_test after_then.held after_else.held;
+            previous_assert = None;
+          });
+      boundary = (fun state -> { state with previous_assert = None });
+    }
+  in
+  let+ stmt, _ = StructuredFlow.walk analysis analysis.empty stmt in
+  stmt
