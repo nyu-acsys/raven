@@ -27,7 +27,7 @@ module AssertWithExt (Cont : Ext) = struct
     | AssertWith of { spec : Stmt.spec; proof : Stmt.t; requires : Stmt.spec option }
 
   (* AstDef *)
-  (* type_ext_to_name/expr_ext_to_string/pr_basic_stmt_ext/contract_ext_to_string/
+  (* type_ext_to_name/expr_ext_to_string/pr_basic_stmt_ext/pr_contract_ext/
      basic_stmt_ext_*: no type_ext/expr_ext/BasicStmtExt/contract_ext constructors
      here (this extension only adds a top-level StmtExt), so Cont's default is used. *)
 

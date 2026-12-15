@@ -55,6 +55,77 @@ module CrashExt (Cont : Ext) = struct
     | _ -> Cont.type_check_call_modifier call_decl modifier
 
   type Module.field_ext += Durable = CrashPoints.Durable
+  type Expr.expr_ext += CrashKey = CrashPoints.CrashKey
+
+  let expr_ext_to_string = function
+    | CrashKey -> "crash part at a key"
+    | expr_ext -> Cont.expr_ext_to_string expr_ext
+
+  let pr_expr_ext ~names ~pr ppf (expr_ext : Expr.expr_ext) args =
+    match (expr_ext, args) with
+    | CrashKey, [ instance; key ] -> Stdlib.Format.fprintf ppf "%a[%a]" pr instance pr key
+    | _ -> Cont.pr_expr_ext ~names ~pr ppf expr_ext args
+
+  let expr_ext_is_recognized = function
+    | CrashKey -> true
+    | expr_ext -> Cont.expr_ext_is_recognized expr_ext
+
+  (* The key type of the crash part of [instance], an invariant's application, if it is
+     keyed. *)
+  let crash_key_type (instance : expr) : type_expr option Rewriter.t =
+    let open Rewriter.Syntax in
+    let* callee =
+      match instance with
+      | App (Var qi, _, _) -> CrashPoints.find_callable qi
+      | _ -> Rewriter.return None
+    in
+    match callee with
+    | Some { call_decl = { call_decl_kind = Invariant; _ } as decl; _ } ->
+        begin match CrashPoints.crash_part decl with
+        | Some (_, token) ->
+            let+ keyed = CrashPoints.keyed_token token in
+            Option.map keyed ~f:snd
+        | None -> Rewriter.return None
+        end
+    | _ -> Rewriter.return None
+
+  (* [I(args)[k]] of an invariant whose crash part is keyed. *)
+  let claim_expr (constr : Expr.constr) (expr_list : expr list)
+      (expr_attr : Expr.expr_attr) =
+    let open Rewriter.Syntax in
+    let* own =
+      match expr_list with
+      | [ instance; _ ] when is_lookup_constr constr ->
+          let+ key_type = crash_key_type instance in
+          Option.map key_type ~f:(fun _ -> (CrashKey, expr_list))
+      | _ -> Rewriter.return None
+    in
+    combine_claims expr_attr.expr_loc own (Cont.claim_expr constr expr_list expr_attr)
+
+  let type_check_expr (expr_ext : Expr.expr_ext) (expr_list : expr list)
+      (expr_attr : Expr.expr_attr) (expected_typ : type_expr)
+      (functs : type_check_expr_functs) =
+    let open Rewriter.Syntax in
+    match (expr_ext, expr_list) with
+    | CrashKey, [ instance; key ] ->
+        let* key_type = crash_key_type instance in
+        let key_type =
+          Option.value_or_thunk key_type ~default:(fun () ->
+              Error.internal_error expr_attr.expr_loc
+                "A claimed crash key has no key type")
+        in
+        let* key = functs.check_expr key (Type.set_ghost true key_type) in
+        let perm = Type.set_ghost true Type.perm in
+        functs.set_checked_type
+          (App (ExprExt CrashKey, [ instance; key ], expr_attr))
+          perm perm expected_typ
+    | _ -> Cont.type_check_expr expr_ext expr_list expr_attr expected_typ functs
+
+  let rewrite_expr_ext (expr_ext : Expr.expr_ext) (expr_list : expr list)
+      (expr_attr : Expr.expr_attr) =
+    match expr_ext with
+    | CrashKey -> Error.type_error expr_attr.expr_loc CrashPoints.crash_key_msg
+    | _ -> Cont.rewrite_expr_ext expr_ext expr_list expr_attr
 
   type Stmt.stmt_ext +=
     | CrashWith = CrashPoints.CrashWith
@@ -174,10 +245,14 @@ module CrashExt (Cont : Ext) = struct
     check_location
       ~error:
         "A crash part's token must be a location of a ghost field that is not a resource \
-         algebra" ~valid:(fun _ field_type ->
+         algebra, or of type Library.DisjSet[K]" ~valid:(fun _ field_type ->
         let open Rewriter.Syntax in
-        let+ is_ra = ProgUtils.is_ra_type field_type in
-        not is_ra)
+        let value_type = Type.field_val field_type in
+        let* is_ra = ProgUtils.is_ra_type value_type in
+        let+ keyed =
+          CrashPoints.keyed_token (Expr.set_type (Expr.mk_bool true) value_type)
+        in
+        (not is_ra) || Option.is_some keyed)
 
   (* A lent flag's field is declared with the invariant: the crash pass finds it there. *)
   let check_lent_flag =
@@ -292,19 +367,22 @@ module CrashExt (Cont : Ext) = struct
     | Durable -> Rewriter.return Durable
     | _ -> Cont.type_check_field_ext field field_ext
 
-  let contract_ext_to_string (contract_ext : Stmt.contract_ext) : string =
+  let pr_contract_ext (printers : Stmt.ext_printers) ppf
+      (contract_ext : Stmt.contract_ext) =
+    let open Stdlib.Format in
+    let pr = printers.pr_expr in
     match contract_ext with
-    | Crashes spec -> "crashes " ^ Expr.to_string spec.Stmt.spec_form
-    | CrashPart { part; token; lent; proof = _ } ->
-        "crashes "
-        ^ Expr.to_string part.Stmt.spec_form
-        ^ " with " ^ Expr.to_string token
-        ^ Option.value_map lent ~default:"" ~f:(fun lent ->
-            " lent " ^ Expr.to_string lent)
-    | Lends r -> "lends " ^ CrashPoints.loan_ref_to_string r
-    | Repays r -> "repays " ^ CrashPoints.loan_ref_to_string r
-    | CrashProof proof -> "crashes with " ^ Stmt.to_string proof
-    | _ -> Cont.contract_ext_to_string contract_ext
+    | Crashes spec -> fprintf ppf "@[<2>crashes %a@]" pr spec.Stmt.spec_form
+    | CrashPart { part; token; lent; proof } ->
+        fprintf ppf "@[<2>crashes %a@ with %a%a%a@]" pr part.Stmt.spec_form pr token
+          (fun ppf -> Option.iter ~f:(fprintf ppf "@ lent %a" pr))
+          lent
+          (fun ppf -> Option.iter ~f:(fprintf ppf "@ with %a" printers.pr_stmt))
+          proof
+    | Lends r -> fprintf ppf "@[<2>lends %a@]" (pr_loan_ref printers) r
+    | Repays r -> fprintf ppf "@[<2>repays %a@]" (pr_loan_ref printers) r
+    | CrashProof proof -> fprintf ppf "@[<2>crashes with %a@]" printers.pr_stmt proof
+    | _ -> Cont.pr_contract_ext printers ppf contract_ext
 
   let contract_ext_is_recognized = function
     | Crashes _ | CrashPart _ | Lends _ | Repays _ | CrashProof _ -> true
@@ -358,6 +436,19 @@ module CrashExt (Cont : Ext) = struct
             disam_tbl
         in
         let* token = check_token token disam_tbl type_check_stmt_functs in
+        let* keyed = CrashPoints.keyed_token token in
+        begin match (keyed, spec_form) with
+        | None, _ -> ()
+        | Some (_, key_type), Binder (Forall, [ key ], _, _, _)
+          when Type.equal
+                 (Type.set_ghost false key.var_type)
+                 (Type.set_ghost false key_type) ->
+            ()
+        | Some _, _ ->
+            Error.type_error (Expr.to_loc spec_form)
+              "A crash part with a keyed token must be a quantifier over one key of the \
+               token's key type"
+        end;
         let+ lent =
           Rewriter.Option.map lent ~f:(fun lent ->
               check_lent_flag lent disam_tbl type_check_stmt_functs)

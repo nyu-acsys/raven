@@ -380,14 +380,16 @@ module DecreasesExt (Cont : Ext) = struct
      stmt_ext_is_recognized: no type_ext/expr_ext/stmt_ext constructors here (this
      extension only adds a contract_ext), so Cont's default is used for all of them. *)
 
-  let contract_ext_to_string (contract_ext : Stmt.contract_ext) : string =
+  let pr_contract_ext (printers : Stmt.ext_printers) ppf
+      (contract_ext : Stmt.contract_ext) =
+    let pr_spec ppf (s : Stmt.spec) = printers.pr_expr ppf s.spec_form in
     match contract_ext with
     | Decreases specs ->
-        "decreases "
-        ^ String.concat ~sep:", "
-            (List.map specs ~f:(fun s -> Expr.to_string s.Stmt.spec_form))
-    | PredicateDecreases spec -> "decreases " ^ Expr.to_string spec.Stmt.spec_form
-    | _ -> Cont.contract_ext_to_string contract_ext
+        Stdlib.Format.fprintf ppf "@[<2>decreases %a@]" (Print.pr_list_comma pr_spec)
+          specs
+    | PredicateDecreases spec ->
+        Stdlib.Format.fprintf ppf "@[<2>decreases %a@]" pr_spec spec
+    | _ -> Cont.pr_contract_ext printers ppf contract_ext
 
   let contract_ext_is_recognized contract_ext =
     match contract_ext with

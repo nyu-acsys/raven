@@ -285,7 +285,8 @@ and ext_hooks = {
   expr_ext_literal_accepts_type : Expr.expr_ext -> Type.t -> bool t;
   pr_basic_stmt_ext :
     Stmt.ext_printers -> Stdlib.Format.formatter -> Stmt.stmt_ext -> expr list -> unit;
-  contract_ext_to_string : Stmt.contract_ext -> string;
+  pr_contract_ext :
+    Stmt.ext_printers -> Stdlib.Format.formatter -> Stmt.contract_ext -> unit;
   field_ext_to_string : Module.field_ext -> string;
   call_modifier_to_string : Callable.call_modifier -> string;
   call_modifier_is_recognized : Callable.call_modifier -> bool;
@@ -518,7 +519,7 @@ let default_ext_hooks : ext_hooks =
     expr_ext_is_literal = (fun _ -> false);
     expr_ext_literal_accepts_type = (fun _ _ state -> (state, true));
     pr_basic_stmt_ext = Stmt.default_pr_basic_stmt_ext;
-    contract_ext_to_string = Stmt.default_contract_ext_to_string;
+    pr_contract_ext = Stmt.default_pr_contract_ext;
     field_ext_to_string = Module.default_field_ext_to_string;
     call_modifier_to_string = Callable.default_call_modifier_to_string;
     call_modifier_is_recognized = (fun _ -> false);
@@ -670,20 +671,20 @@ let printers_of_ext_hooks ?(names = SourceNames.default) (h : ext_hooks) : print
     Stmt.make_printers_with_names ~names ~pr_type_ext:h.pr_type_ext
       ~type_ext_to_name:h.type_ext_to_name ~expr_ext_to_string:h.expr_ext_to_string
       ~pr_expr_ext:h.pr_expr_ext ~pr_basic_stmt_ext:h.pr_basic_stmt_ext
-      ~pr_stmt_ext:h.pr_stmt_ext ~contract_ext_to_string:h.contract_ext_to_string
+      ~pr_stmt_ext:h.pr_stmt_ext ~pr_contract_ext:h.pr_contract_ext
   in
   let _, _, pr_callable =
     Callable.make_printers_with_names ~names ~pr_type_ext:h.pr_type_ext
       ~type_ext_to_name:h.type_ext_to_name ~expr_ext_to_string:h.expr_ext_to_string
       ~pr_expr_ext:h.pr_expr_ext ~pr_basic_stmt_ext:h.pr_basic_stmt_ext
-      ~pr_stmt_ext:h.pr_stmt_ext ~contract_ext_to_string:h.contract_ext_to_string
+      ~pr_stmt_ext:h.pr_stmt_ext ~pr_contract_ext:h.pr_contract_ext
       ~call_modifier_to_string:h.call_modifier_to_string
   in
   let pr_module, _, pr_module_instrs, _ =
     Module.make_printers_with_names ~names ~pr_type_ext:h.pr_type_ext
       ~type_ext_to_name:h.type_ext_to_name ~expr_ext_to_string:h.expr_ext_to_string
       ~pr_expr_ext:h.pr_expr_ext ~pr_basic_stmt_ext:h.pr_basic_stmt_ext
-      ~pr_stmt_ext:h.pr_stmt_ext ~contract_ext_to_string:h.contract_ext_to_string
+      ~pr_stmt_ext:h.pr_stmt_ext ~pr_contract_ext:h.pr_contract_ext
       ~field_ext_to_string:h.field_ext_to_string
       ~call_modifier_to_string:h.call_modifier_to_string
   in
@@ -691,7 +692,7 @@ let printers_of_ext_hooks ?(names = SourceNames.default) (h : ext_hooks) : print
     Symbol.make_printers_with_names ~names ~pr_type_ext:h.pr_type_ext
       ~type_ext_to_name:h.type_ext_to_name ~expr_ext_to_string:h.expr_ext_to_string
       ~pr_expr_ext:h.pr_expr_ext ~pr_basic_stmt_ext:h.pr_basic_stmt_ext
-      ~pr_stmt_ext:h.pr_stmt_ext ~contract_ext_to_string:h.contract_ext_to_string
+      ~pr_stmt_ext:h.pr_stmt_ext ~pr_contract_ext:h.pr_contract_ext
       ~field_ext_to_string:h.field_ext_to_string
       ~call_modifier_to_string:h.call_modifier_to_string
   in

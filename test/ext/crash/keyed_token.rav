@@ -1,0 +1,46 @@
+// A keyed token: the crash part of an invariant over many blocks goes key by key to the
+// holders of the keys' fragments of a Library.DisjSet[K] field.
+include "disk.rav"
+
+module Blocks {
+  import Disk._
+
+  module Keys = Library.DisjSet[Int]
+
+  ghost field toks: Keys
+
+  inline pred block(b: Int) {
+    exists v: Int :: own(loc(b).blk, v)
+  }
+
+  inv blocks_inv(c: Ref)
+    crashes forall b: Int :: {loc(b)} 0 <= b && b < 4 ==> block(b) with c.toks
+  {
+    forall b: Int :: {loc(b)} 0 <= b && b < 4 ==> block(b)
+  }
+
+  // A write of block b crashes with block b from the invariant, by the key b.
+  proc write(c: Ref, b: Int, v: Int)
+    requires blocks_inv(c) && own(c.toks, Keys.set({b})) && 0 <= b && b < 4
+    ensures own(c.toks, Keys.set({b}))
+    crashes block(b)
+    crashes with { crash from blocks_inv(c)[b]; }
+  {
+    unfold blocks_inv(c);
+    Disk.write(b, v);
+    fold blocks_inv(c);
+  }
+
+  // Two keys give two parts; at a call, the callee has the key it takes.
+  proc write2(c: Ref, v: Int)
+    requires blocks_inv(c) && own(c.toks, Keys.set({0, 1}))
+    ensures own(c.toks, Keys.set({0, 1}))
+    crashes block(0) && block(1)
+    crashes with { crash from blocks_inv(c)[0] && blocks_inv(c)[1]; }
+  {
+    crash with { crash from blocks_inv(c)[1]; }
+    write(c, 0, v);
+    crash with { crash from blocks_inv(c)[0]; }
+    write(c, 1, v);
+  }
+}

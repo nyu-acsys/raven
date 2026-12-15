@@ -76,7 +76,8 @@ module type Ext = sig
   val pr_basic_stmt_ext :
     Stmt.ext_printers -> Stdlib.Format.formatter -> Stmt.stmt_ext -> expr list -> unit
 
-  val contract_ext_to_string : Stmt.contract_ext -> string
+  val pr_contract_ext :
+    Stmt.ext_printers -> Stdlib.Format.formatter -> Stmt.contract_ext -> unit
 
   val field_ext_to_string : Module.field_ext -> string
   (** The modifier as written, e.g. [durable]. *)
@@ -382,6 +383,22 @@ module type Ext = sig
 
   val lib_sources : (lib_unit * (string * string)) list
 end
+
+(** Whether [constr] is a lookup [_[_]] offered to [claim_expr]. *)
+let is_lookup_constr = function
+  | Expr.MapLookUp -> true
+  | Expr.Var name ->
+      QualIdent.is_local name
+      && String.equal (Ident.name (QualIdent.unqualify name)) "_[_]"
+  | _ -> false
+
+(** Whether [constr] is an update [_[_:=_]] offered to [claim_expr]. *)
+let is_update_constr = function
+  | Expr.MapUpdate -> true
+  | Expr.Var name ->
+      QualIdent.is_local name
+      && String.equal (Ident.name (QualIdent.unqualify name)) "_[_:=_]"
+  | _ -> false
 
 (** Combines an extension's own answer to [claim_expr] or [claim_basic_stmt] with that of
     its continuation [cont], reporting a construct that both claim. *)

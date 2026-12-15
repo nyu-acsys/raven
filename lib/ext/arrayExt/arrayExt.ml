@@ -123,20 +123,6 @@ module ArrayExt (Cont : Ext) = struct
 
   (* Typing *)
 
-  let is_lookup_constr = function
-    | Expr.MapLookUp -> true
-    | Expr.Var name ->
-        QualIdent.is_local name
-        && String.equal (Ident.name (QualIdent.unqualify name)) "_[_]"
-    | _ -> false
-
-  let is_update_constr = function
-    | Expr.MapUpdate -> true
-    | Expr.Var name ->
-        QualIdent.is_local name
-        && String.equal (Ident.name (QualIdent.unqualify name)) "_[_:=_]"
-    | _ -> false
-
   let claim_expr (constr : Expr.constr) (expr_list : expr list)
       (expr_attr : Expr.expr_attr) =
     let open Rewriter.Syntax in

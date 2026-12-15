@@ -30,7 +30,7 @@ module DefaultExt = struct
     Error.internal_error Loc.dummy
       "unhandled statement extension (no active extension recognizes this statement)"
 
-  let contract_ext_to_string (contract_ext : Stmt.contract_ext) : string =
+  let pr_contract_ext _ ppf (contract_ext : Stmt.contract_ext) =
     Error.internal_error Loc.dummy
       "unhandled contract extension (no active extension recognizes this contract clause)"
 

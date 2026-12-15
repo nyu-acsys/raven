@@ -441,7 +441,7 @@ module ProphecyExt (Cont : Ext) = struct
     `type_check_stmt_functs` is again a set of functions of the type checker that are useful for type-checking statements.
   *)
   (* type_check_contract_ext/check_contract_ext_group_compatible/
-     contract_ext_to_string: no contract_ext constructors here, so Cont's default is
+     pr_contract_ext: no contract_ext constructors here, so Cont's default is
      used. *)
 
   let rec type_check_basic_stmt call_decl (stmt_ext : Stmt.stmt_ext)

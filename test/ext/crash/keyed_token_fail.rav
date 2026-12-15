@@ -1,0 +1,41 @@
+// A keyed token gives the part at its own key, once.
+include "disk.rav"
+
+module Blocks {
+  import Disk._
+
+  module Keys = Library.DisjSet[Int]
+
+  ghost field toks: Keys
+
+  inline pred block(b: Int) {
+    exists v: Int :: own(loc(b).blk, v)
+  }
+
+  inv blocks_inv(c: Ref)
+    crashes forall b: Int :: {loc(b)} 0 <= b && b < 4 ==> block(b) with c.toks
+  {
+    forall b: Int :: {loc(b)} 0 <= b && b < 4 ==> block(b)
+  }
+
+  // The token of key b gives no part at key b + 1.
+  proc write_other(c: Ref, b: Int, v: Int)
+    requires blocks_inv(c) && own(c.toks, Keys.set({b})) && 0 <= b && b < 3
+    ensures own(c.toks, Keys.set({b}))
+    crashes block(b + 1)
+    crashes with { crash from blocks_inv(c)[b + 1]; }
+  {
+    unfold blocks_inv(c);
+    Disk.write(b, v);
+    fold blocks_inv(c);
+  }
+
+  // Nor twice the part at its key.
+  proc twice(c: Ref, b: Int)
+    requires blocks_inv(c) && own(c.toks, Keys.set({b})) && 0 <= b && b < 4
+    ensures own(c.toks, Keys.set({b}))
+    crashes block(b)
+  {
+    crash with { crash from blocks_inv(c)[b] && blocks_inv(c)[b]; }
+  }
+}

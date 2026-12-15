@@ -66,7 +66,7 @@ module SampleExt (Cont : Ext) = struct
 
   (* Typing *)
   (* type_check_type_expr/type_check_expr/type_check_contract_ext/
-     check_contract_ext_group_compatible/contract_ext_to_string: no type_ext/expr_ext/
+     check_contract_ext_group_compatible/pr_contract_ext: no type_ext/expr_ext/
      contract_ext constructors here, so Cont's default is used. *)
 
   let type_check_basic_stmt call_decl (stmt_ext : Stmt.stmt_ext) (expr_list : expr list)

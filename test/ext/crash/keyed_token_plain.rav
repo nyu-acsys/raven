@@ -1,0 +1,28 @@
+// crash from of an invariant whose crash part is keyed needs the key.
+include "disk.rav"
+
+module Blocks {
+  import Disk._
+
+  module Keys = Library.DisjSet[Int]
+
+  ghost field toks: Keys
+
+  inline pred block(b: Int) {
+    exists v: Int :: own(loc(b).blk, v)
+  }
+
+  inv blocks_inv(c: Ref)
+    crashes forall b: Int :: {loc(b)} 0 <= b && b < 4 ==> block(b) with c.toks
+  {
+    forall b: Int :: {loc(b)} 0 <= b && b < 4 ==> block(b)
+  }
+
+  proc p(c: Ref)
+    requires blocks_inv(c) && own(c.toks, Keys.set({0}))
+    ensures own(c.toks, Keys.set({0}))
+    crashes true
+  {
+    crash with { crash from blocks_inv(c); }
+  }
+}

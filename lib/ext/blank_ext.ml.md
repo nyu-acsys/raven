@@ -85,9 +85,9 @@ module ExtName (Cont : Ext) = struct
     match stmt_ext with
     | _ -> Cont.stmt_ext_atomicity stmt_ext
 
-  let contract_ext_to_string contract_ext =
+  let pr_contract_ext printers ppf contract_ext =
     match contract_ext with
-    | _ -> Cont.contract_ext_to_string contract_ext
+    | _ -> Cont.pr_contract_ext printers ppf contract_ext
 
   let type_ext_is_recognized type_ext =
     match type_ext with

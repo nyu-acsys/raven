@@ -2340,12 +2340,13 @@ module Stmt = struct
   let default_pr_stmt_ext : ext_printers -> Formatter.t -> stmt_ext -> unit =
    fun _ ppf _ -> Stdlib.Format.fprintf ppf "@[ext]"
 
-  let default_contract_ext_to_string : contract_ext -> string = fun _ -> "[ext]"
+  let default_pr_contract_ext : ext_printers -> Formatter.t -> contract_ext -> unit =
+   fun _ ppf _ -> Stdlib.Format.fprintf ppf "@[ext]"
 
   (** Builds the mutually-recursive statement printer family, parameterized by how to
       render [TypeExt]/[ExprExt]/[StmtExt]/[contract_ext] leaves. *)
   let make_printers_with_names ~names ~pr_type_ext ~type_ext_to_name ~expr_ext_to_string
-      ~pr_expr_ext ~pr_basic_stmt_ext ~pr_stmt_ext ~contract_ext_to_string =
+      ~pr_expr_ext ~pr_basic_stmt_ext ~pr_stmt_ext ~pr_contract_ext =
     let module Ident = struct
       include Ident
 
@@ -2533,8 +2534,7 @@ module Stmt = struct
             | [] -> ()
             | exts ->
                 fprintf ppf "@\n%a"
-                  (Print.pr_list_sep "@\n" (fun ppf ce ->
-                       fprintf ppf "%s" (contract_ext_to_string ce)))
+                  (Print.pr_list_sep "@\n" (pr_contract_ext (ext_printers ())))
                   exts
           in
           fprintf ppf "%awhile (%a)@ @,@[<2>@ @ %a%a@]@\n%a"
@@ -2610,18 +2610,16 @@ module Stmt = struct
     (pr_var_def, pr_spec_list, pr_basic_stmt, pr, pr_block, to_string, print)
 
   let make_printers ~pr_type_ext ~type_ext_to_name ~expr_ext_to_string ~pr_expr_ext
-      ~pr_basic_stmt_ext ~pr_stmt_ext ~contract_ext_to_string =
+      ~pr_basic_stmt_ext ~pr_stmt_ext ~pr_contract_ext =
     make_printers_with_names ~names:SourceNames.default ~pr_type_ext ~type_ext_to_name
-      ~expr_ext_to_string ~pr_expr_ext ~pr_basic_stmt_ext ~pr_stmt_ext
-      ~contract_ext_to_string
+      ~expr_ext_to_string ~pr_expr_ext ~pr_basic_stmt_ext ~pr_stmt_ext ~pr_contract_ext
 
   let pr_var_def, pr_spec_list, pr_basic_stmt, pr, pr_block, to_string, print =
     make_printers ~pr_type_ext:Type.default_pr_type_ext
       ~type_ext_to_name:Type.default_type_ext_to_name
       ~expr_ext_to_string:Expr.default_expr_ext_to_string
       ~pr_expr_ext:Expr.default_pr_expr_ext ~pr_basic_stmt_ext:default_pr_basic_stmt_ext
-      ~pr_stmt_ext:default_pr_stmt_ext
-      ~contract_ext_to_string:default_contract_ext_to_string
+      ~pr_stmt_ext:default_pr_stmt_ext ~pr_contract_ext:default_pr_contract_ext
 
   (** Constructors *)
 
@@ -3366,7 +3364,7 @@ module Callable = struct
       [StmtExt] leaves (see [Type.make_printers]/[Expr.make_printers]/
       [Stmt.make_printers], which this composes). *)
   let make_printers_with_names ~names ~pr_type_ext ~type_ext_to_name ~expr_ext_to_string
-      ~pr_expr_ext ~pr_basic_stmt_ext ~pr_stmt_ext ~contract_ext_to_string
+      ~pr_expr_ext ~pr_basic_stmt_ext ~pr_stmt_ext ~pr_contract_ext
       ~call_modifier_to_string =
     let module Ident = struct
       include Ident
@@ -3390,10 +3388,9 @@ module Callable = struct
       let pr_var_decl = expr_pr_var_decl
       let pr_var_decl_list = expr_pr_var_decl_list
     end in
-    let _, stmt_pr_spec_list, _, stmt_pr, _, _, _ =
+    let _, stmt_pr_spec_list, stmt_pr_basic_stmt, stmt_pr, _, _, _ =
       Stmt.make_printers_with_names ~names ~pr_type_ext ~type_ext_to_name
-        ~expr_ext_to_string ~pr_expr_ext ~pr_basic_stmt_ext ~pr_stmt_ext
-        ~contract_ext_to_string
+        ~expr_ext_to_string ~pr_expr_ext ~pr_basic_stmt_ext ~pr_stmt_ext ~pr_contract_ext
     in
     let module Stmt = struct
       include Stmt
@@ -3401,22 +3398,30 @@ module Callable = struct
       let pr = stmt_pr
       let pr_spec_list = stmt_pr_spec_list
     end in
+    let ext_printers : Stmt.ext_printers =
+      {
+        names;
+        pr_type = Type.pr;
+        pr_expr = Expr.pr;
+        pr_stmt = Stmt.pr;
+        pr_basic_stmt = stmt_pr_basic_stmt;
+      }
+    in
     let pr_call_decl_specs ppf call_decl =
       let open Stdlib.Format in
       let pr_specs stype ppf = function
         | [] -> ()
         | specs -> fprintf ppf "@\n%a" (Stmt.pr_spec_list stype) specs
       in
-      let pr_contract_ext ppf = function
+      let pr_contract_exts ppf = function
         | [] -> ()
         | exts ->
             fprintf ppf "@\n%a"
-              (Print.pr_list_sep "@\n" (fun ppf ce ->
-                   fprintf ppf "%s" (contract_ext_to_string ce)))
+              (Print.pr_list_sep "@\n" (pr_contract_ext ext_printers))
               exts
       in
       fprintf ppf "%a%a%a" (pr_specs "requires") call_decl.call_decl_precond
-        (pr_specs "ensures") call_decl.call_decl_postcond pr_contract_ext
+        (pr_specs "ensures") call_decl.call_decl_postcond pr_contract_exts
         call_decl.call_decl_contract_ext
     in
     let pr_call_decl has_body ppf call_decl =
@@ -3518,10 +3523,10 @@ module Callable = struct
     (pr_call_decl_specs, pr_call_decl, pr)
 
   let make_printers ~pr_type_ext ~type_ext_to_name ~expr_ext_to_string ~pr_expr_ext
-      ~pr_basic_stmt_ext ~pr_stmt_ext ~contract_ext_to_string ~call_modifier_to_string =
+      ~pr_basic_stmt_ext ~pr_stmt_ext ~pr_contract_ext ~call_modifier_to_string =
     make_printers_with_names ~names:SourceNames.default ~pr_type_ext ~type_ext_to_name
-      ~expr_ext_to_string ~pr_expr_ext ~pr_basic_stmt_ext ~pr_stmt_ext
-      ~contract_ext_to_string ~call_modifier_to_string
+      ~expr_ext_to_string ~pr_expr_ext ~pr_basic_stmt_ext ~pr_stmt_ext ~pr_contract_ext
+      ~call_modifier_to_string
 
   let pr_call_decl_specs, pr_call_decl, pr =
     make_printers ~pr_type_ext:Type.default_pr_type_ext
@@ -3529,8 +3534,7 @@ module Callable = struct
       ~expr_ext_to_string:Expr.default_expr_ext_to_string
       ~pr_expr_ext:Expr.default_pr_expr_ext
       ~pr_basic_stmt_ext:Stmt.default_pr_basic_stmt_ext
-      ~pr_stmt_ext:Stmt.default_pr_stmt_ext
-      ~contract_ext_to_string:Stmt.default_contract_ext_to_string
+      ~pr_stmt_ext:Stmt.default_pr_stmt_ext ~pr_contract_ext:Stmt.default_pr_contract_ext
       ~call_modifier_to_string:default_call_modifier_to_string
 
   (** Auxiliary functions *)
@@ -4429,8 +4433,8 @@ module Module = struct
       [StmtExt] leaves (see [Type.make_printers]/[Expr.make_printers]/
       [Stmt.make_printers]/[Callable.make_printers], which this composes). *)
   let make_printers_with_names ~names ~pr_type_ext ~type_ext_to_name ~expr_ext_to_string
-      ~pr_expr_ext ~pr_basic_stmt_ext ~pr_stmt_ext ~contract_ext_to_string
-      ~field_ext_to_string ~call_modifier_to_string =
+      ~pr_expr_ext ~pr_basic_stmt_ext ~pr_stmt_ext ~pr_contract_ext ~field_ext_to_string
+      ~call_modifier_to_string =
     let module Ident = struct
       include Ident
 
@@ -4453,8 +4457,7 @@ module Module = struct
     end in
     let stmt_pr_var_def, _, _, _, _, _, _ =
       Stmt.make_printers_with_names ~names ~pr_type_ext ~type_ext_to_name
-        ~expr_ext_to_string ~pr_expr_ext ~pr_basic_stmt_ext ~pr_stmt_ext
-        ~contract_ext_to_string
+        ~expr_ext_to_string ~pr_expr_ext ~pr_basic_stmt_ext ~pr_stmt_ext ~pr_contract_ext
     in
     let module Stmt = struct
       include Stmt
@@ -4463,8 +4466,8 @@ module Module = struct
     end in
     let _, _, callable_pr =
       Callable.make_printers_with_names ~names ~pr_type_ext ~type_ext_to_name
-        ~expr_ext_to_string ~pr_expr_ext ~pr_basic_stmt_ext ~pr_stmt_ext
-        ~contract_ext_to_string ~call_modifier_to_string
+        ~expr_ext_to_string ~pr_expr_ext ~pr_basic_stmt_ext ~pr_stmt_ext ~pr_contract_ext
+        ~call_modifier_to_string
     in
     let module Callable = struct
       include Callable
@@ -4665,11 +4668,11 @@ module Module = struct
     (pr, pr_instr, pr_instr_list, pr_symbol)
 
   let make_printers ~pr_type_ext ~type_ext_to_name ~expr_ext_to_string ~pr_expr_ext
-      ~pr_basic_stmt_ext ~pr_stmt_ext ~contract_ext_to_string ~field_ext_to_string
+      ~pr_basic_stmt_ext ~pr_stmt_ext ~pr_contract_ext ~field_ext_to_string
       ~call_modifier_to_string =
     make_printers_with_names ~names:SourceNames.default ~pr_type_ext ~type_ext_to_name
-      ~expr_ext_to_string ~pr_expr_ext ~pr_basic_stmt_ext ~pr_stmt_ext
-      ~contract_ext_to_string ~field_ext_to_string ~call_modifier_to_string
+      ~expr_ext_to_string ~pr_expr_ext ~pr_basic_stmt_ext ~pr_stmt_ext ~pr_contract_ext
+      ~field_ext_to_string ~call_modifier_to_string
 
   let pr, pr_instr, pr_instr_list, pr_symbol =
     make_printers ~pr_type_ext:Type.default_pr_type_ext
@@ -4677,8 +4680,7 @@ module Module = struct
       ~expr_ext_to_string:Expr.default_expr_ext_to_string
       ~pr_expr_ext:Expr.default_pr_expr_ext
       ~pr_basic_stmt_ext:Stmt.default_pr_basic_stmt_ext
-      ~pr_stmt_ext:Stmt.default_pr_stmt_ext
-      ~contract_ext_to_string:Stmt.default_contract_ext_to_string
+      ~pr_stmt_ext:Stmt.default_pr_stmt_ext ~pr_contract_ext:Stmt.default_pr_contract_ext
       ~field_ext_to_string:default_field_ext_to_string
       ~call_modifier_to_string:Callable.default_call_modifier_to_string
 
@@ -4908,22 +4910,22 @@ module Symbol = struct
   let set_free = Module.set_symbol_free
 
   let make_printers_with_names ~names ~pr_type_ext ~type_ext_to_name ~expr_ext_to_string
-      ~pr_expr_ext ~pr_basic_stmt_ext ~pr_stmt_ext ~contract_ext_to_string
-      ~field_ext_to_string ~call_modifier_to_string =
+      ~pr_expr_ext ~pr_basic_stmt_ext ~pr_stmt_ext ~pr_contract_ext ~field_ext_to_string
+      ~call_modifier_to_string =
     let _, _, _, pr_symbol =
       Module.make_printers_with_names ~names ~pr_type_ext ~type_ext_to_name
-        ~expr_ext_to_string ~pr_expr_ext ~pr_basic_stmt_ext ~pr_stmt_ext
-        ~contract_ext_to_string ~field_ext_to_string ~call_modifier_to_string
+        ~expr_ext_to_string ~pr_expr_ext ~pr_basic_stmt_ext ~pr_stmt_ext ~pr_contract_ext
+        ~field_ext_to_string ~call_modifier_to_string
     in
     let to_string m = Print.string_of_format pr_symbol m in
     (pr_symbol, to_string)
 
   let make_printers ~pr_type_ext ~type_ext_to_name ~expr_ext_to_string ~pr_expr_ext
-      ~pr_basic_stmt_ext ~pr_stmt_ext ~contract_ext_to_string ~field_ext_to_string
+      ~pr_basic_stmt_ext ~pr_stmt_ext ~pr_contract_ext ~field_ext_to_string
       ~call_modifier_to_string =
     make_printers_with_names ~names:SourceNames.default ~pr_type_ext ~type_ext_to_name
-      ~expr_ext_to_string ~pr_expr_ext ~pr_basic_stmt_ext ~pr_stmt_ext
-      ~contract_ext_to_string ~field_ext_to_string ~call_modifier_to_string
+      ~expr_ext_to_string ~pr_expr_ext ~pr_basic_stmt_ext ~pr_stmt_ext ~pr_contract_ext
+      ~field_ext_to_string ~call_modifier_to_string
 
   let pr, to_string =
     make_printers ~pr_type_ext:Type.default_pr_type_ext
@@ -4931,8 +4933,7 @@ module Symbol = struct
       ~expr_ext_to_string:Expr.default_expr_ext_to_string
       ~pr_expr_ext:Expr.default_pr_expr_ext
       ~pr_basic_stmt_ext:Stmt.default_pr_basic_stmt_ext
-      ~pr_stmt_ext:Stmt.default_pr_stmt_ext
-      ~contract_ext_to_string:Stmt.default_contract_ext_to_string
+      ~pr_stmt_ext:Stmt.default_pr_stmt_ext ~pr_contract_ext:Stmt.default_pr_contract_ext
       ~field_ext_to_string:Module.default_field_ext_to_string
       ~call_modifier_to_string:Callable.default_call_modifier_to_string
 end

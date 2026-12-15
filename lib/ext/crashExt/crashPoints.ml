@@ -29,12 +29,14 @@ type Stmt.stmt_ext += CrashWith of Stmt.t
 type Stmt.contract_ext += CrashProof of Stmt.t
 
 (** An invariant's crash part, [crashes part with token]: the durable part of its body,
-    which the holder of the exclusive [token], a ghost field location, has at a crash.
-    With [lent flag], a ghost [Bool] field location, the part may be lent: the body
-    entails it only while [flag] is [false], and a loan's holder covers it otherwise. A
-    flag of type [Map[K, Bool]] lends the part key by key: the part is then
-    [forall k :: D(k)], and the body entails [D(k)] while [flag[k]] is [false]. A [proof]
-    is ghost code that shows the body entails the part. *)
+    which the holder of the exclusive [token], a ghost field location, has at a crash. A
+    token of type [Library.DisjSet[K]] is keyed: the part is then [forall k :: D(k)], and
+    the holder of the fragment [set({k})] has [D(k)]. With [lent flag], a ghost [Bool]
+    field location, the part may be lent: the body entails it only while [flag] is
+    [false], and a loan's holder covers it otherwise. A flag of type [Map[K, Bool]] lends
+    the part key by key: the part is then [forall k :: D(k)], and the body entails [D(k)]
+    while [flag[k]] is [false]. A [proof] is ghost code that shows the body entails the
+    part. *)
 type Stmt.contract_ext +=
   | CrashPart of {
       part : Stmt.spec;
@@ -66,13 +68,13 @@ let loan_ref_of_expr (e : expr) : loan_ref =
       { instance; key = Some key }
   | _ -> { instance = e; key = None }
 
-let loan_ref_to_string { instance; key } =
-  Expr.to_string instance
-  ^ Option.value_map key ~default:"" ~f:(fun k -> "[" ^ Expr.to_string k ^ "]")
-
 (** [crash from A]: in a crash proof, trades the tokens of the crash parts of the
     invariants in the assertion [A] for the parts. *)
 type Stmt.stmt_ext += CrashFrom of expr
+
+(** [I(args)[k]] in a [crash from], operands [I(args)] and [k]: the invariant's keyed
+    crash part at [k]. *)
+type Expr.expr_ext += CrashKey
 
 let crash_part (decl : Callable.call_decl) : (Stmt.spec * expr) option =
   List.find_map decl.call_decl_contract_ext ~f:(function
@@ -102,6 +104,7 @@ let repays (decl : Callable.call_decl) =
     | _ -> None)
 
 let crash_from_msg = "crash from is allowed only in a crash proof"
+let crash_key_msg = "A crash part at a key, I(args)[k], is allowed only in crash from"
 
 (** A field whose state survives a crash. *)
 type Module.field_ext += Durable
@@ -198,15 +201,15 @@ type context = {
 
 (** The default proof at the crash point at [loc]: its statements there, and its
     assertions related to it. *)
+let default_point loc =
+  Stmt.mk_const_spec_error
+    (Error.RelatedLoc, loc, "The default crash proof runs at this crash point")
+
 let rec default_at ~loc (stmt : Stmt.t) : Stmt.t Rewriter.t =
   let stmt = { stmt with stmt_loc = loc } in
   match stmt.stmt_desc with
   | Basic (Spec (kind, spec)) ->
-      let related =
-        Stmt.mk_const_spec_error
-          (Error.RelatedLoc, loc, "The default crash proof runs at this crash point")
-      in
-      let spec = { spec with spec_error = spec.spec_error @ [ related ] } in
+      let spec = { spec with spec_error = spec.spec_error @ [ default_point loc ] } in
       Rewriter.return { stmt with stmt_desc = Basic (Spec (kind, spec)) }
   | _ -> Rewriter.Stmt.descend ~f:(default_at ~loc) stmt
 
@@ -322,6 +325,52 @@ let check_lemma ~loc ~(callee : Callable.call_decl) ~formals ~requires ~ensures 
   Rewriter.introduce_typecheck_symbol' ~loc
     (Module.CallDef { call_decl = decl; call_def = ProcDef { proc_body = None } })
 
+let disj_set = QualIdent.from_list [ Predefs.lib_ident; Ident.make Loc.dummy "DisjSet" 0 ]
+
+(** For a keyed [token], of a type of an instance of [Library.DisjSet]: the constructor
+    [set] of the instance, and the key type. *)
+let keyed_token (token : expr) : (qual_ident * type_expr) option Rewriter.t =
+  let open Rewriter.Syntax in
+  let loc = Expr.to_loc token in
+  let reified qi =
+    let* resolved = Rewriter.resolve_and_find_opt ~read_only:true qi in
+    Rewriter.Option.map resolved ~f:(fun (qi, symbol) ->
+        let+ reified = Rewriter.Symbol.reify symbol in
+        (qi, symbol, reified))
+  in
+  match Expr.to_type token |> Type.set_ghost false with
+  | App (Var qi, [], _) when not (List.is_empty (QualIdent.path qi)) -> (
+      let* inst = reified (QualIdent.pop qi) in
+      match inst with
+      | Some (_, symbol, _)
+        when QualIdent.equal (Rewriter.Symbol.orig_qid symbol) disj_set -> (
+          let* constr =
+            reified (QualIdent.append (QualIdent.pop qi) (Ident.make loc "set" 0))
+          in
+          match constr with
+          | Some (constr, _, Module.ConstrDef { constr_args = [ arg ]; _ }) -> (
+              let+ arg_type = !Rewriter.expand_type_expr_ref arg.var_type in
+              match Type.set_ghost false arg_type with
+              | App (Map, [ key_type; _ ], _) -> Some (constr, key_type)
+              | _ -> None)
+          | _ -> Rewriter.return None)
+      | _ -> Rewriter.return None)
+  | _ -> Rewriter.return None
+
+(** The fragment [set({key})] of the keyed [token] with the constructor [constr]. *)
+let token_at ~loc (token : expr) (constr, key_type) (key : expr) : expr =
+  let k = Type.mk_var_decl ~ghost:true ~loc (Ident.fresh loc "$key") key_type in
+  let singleton =
+    Expr.mk_binder ~loc
+      ~typ:(Type.mk_set loc key_type |> Type.set_ghost true)
+      Compr [ k ]
+      (Expr.mk_eq ~loc (Expr.from_var_decl k) key)
+  in
+  Expr.mk_app ~loc ~typ:Type.perm Own
+    [
+      token; Expr.mk_app ~loc ~typ:(Expr.to_type token) (DataConstr constr) [ singleton ];
+    ]
+
 (** The full ownership of [token], a field location. *)
 let token_assertion ~loc (token : expr) : expr =
   let value =
@@ -410,11 +459,19 @@ let flatten ~loc (outer : Type.var_decl list) (body : expr) : expr option =
       Expr.Binder (Forall, vars, trigs, App (Impl, [ cond; p ], attr), battr)
   | _ -> None
 
-(** The crash part of an instance [qi(args)] that the code holds the [loans] of, which
-    their holder has: the part away from the lent keys, and the conditions under which the
-    instance is the loans'. *)
-let unlent_part ~loc ~(path : crash_from_path) (loans : loan list) (qi : qual_ident)
-    (args : expr list) (part : expr) : expr * (int * expr) list =
+(** [D(key)] of the keyed crash part [forall k :: D(k)]. *)
+let part_at ~loc (part : expr) (key : expr) : expr =
+  match part with
+  | Binder (Forall, [ vd ], _, body, _) ->
+      Expr.alpha_renaming body
+        (Map.singleton (module QualIdent) (QualIdent.from_ident vd.var_name) key)
+  | _ -> Error.internal_error loc "A keyed crash part is no quantifier over the key"
+
+(** The crash part of an instance [qi(args)], or with [at] its part at that key, that the
+    code holds the [loans] of, which their holder has: the part away from the lent keys,
+    and the conditions under which the instance is the loans'. *)
+let unlent_part ~loc ~(path : crash_from_path) ?(at : expr option) (loans : loan list)
+    (qi : qual_ident) (args : expr list) (part : expr) : expr * (int * expr) list =
   let matching =
     List.filter_mapi loans ~f:(fun i (loan : loan) ->
         if QualIdent.equal loan.inv qi then
@@ -459,11 +516,21 @@ let unlent_part ~loc ~(path : crash_from_path) (loans : loan list) (qi : qual_id
     | _ ->
         Error.internal_error loc "A crash part lent by key is no quantifier over the key"
   in
+  let part = Option.value_map at ~default:part ~f:(part_at ~loc part) in
   let part =
     match whole with
     | [] -> part
     | whole ->
         unless (Expr.mk_or ~loc (List.map whole ~f:(fun (_, _, same) -> same))) part
+  in
+  (* At a key, only a loan at that key is settled. *)
+  let matching =
+    match at with
+    | None -> matching
+    | Some at ->
+        List.filter_map matching ~f:(fun (i, (loan : loan), same) ->
+            Option.map loan.key ~f:(fun key ->
+                (i, loan, Expr.mk_and ~loc [ same; Expr.mk_eq ~loc key at ])))
   in
   let settles =
     if not path.certain then []
@@ -475,6 +542,50 @@ let unlent_part ~loc ~(path : crash_from_path) (loans : loan list) (qi : qual_id
           | vars -> (i, Expr.mk_binder ~loc Exists vars cond))
   in
   (part, settles)
+
+(** [crash from] of the instance [inst], [qi(args)], of the invariant [decl], or with
+    [key] of its keyed part at [key]. *)
+let instance_parts ~loc ~loans ~path ?key decl qi args (inst : expr) :
+    crash_from Rewriter.t =
+  let open Rewriter.Syntax in
+  let part, token = Option.value_exn (crash_part decl) in
+  let subst =
+    List.fold2_exn decl.call_decl_formals args
+      ~init:(Map.empty (module QualIdent))
+      ~f:(fun map formal arg ->
+        Map.set map ~key:(QualIdent.from_ident formal.Type.var_name) ~data:arg)
+  in
+  let token = Expr.alpha_renaming token subst in
+  let* keyed = keyed_token token in
+  let token =
+    match (keyed, key) with
+    | None, None -> token_assertion ~loc token
+    | Some keyed, Some key -> token_at ~loc token keyed key
+    | Some _, None ->
+        Error.type_error loc
+          "crash from of an invariant whose crash part is keyed needs the key: I(args)[k]"
+    | None, Some _ -> Error.internal_error loc "A crash key of a part that is not keyed"
+  in
+  let bound =
+    List.map path.vars ~f:(fun var -> var.Type.var_name) |> Set.of_list (module Ident)
+  in
+  let mentions_bound arg =
+    Set.exists (Expr.symbols arg) ~f:(fun qi ->
+        QualIdent.is_local qi && Set.mem bound (QualIdent.unqualify qi))
+  in
+  (* An instance that depends on a bound variable opens every instance. *)
+  let prefix = if List.exists args ~f:mentions_bound then [] else args in
+  let granted, settles =
+    unlent_part ~loc ~path ?at:key loans qi args
+      (Expr.alpha_renaming part.spec_form subst)
+  in
+  Rewriter.return
+    {
+      given = Expr.mk_and ~loc [ inst; token ];
+      granted;
+      opened = [ Callable.invariant_mask_entry qi prefix ];
+      settles;
+    }
 
 (** Splits the assertion [e] of a [crash from] in code that holds the [loans]. Its
     invariants occur positively: a condition is pure. A loan of an instance it gives up is
@@ -495,37 +606,15 @@ let rec split_crash_from ~(loans : loan list) ~(path : crash_from_path) (e : exp
     }
   in
   let* invariant =
-    match e with App (Var qi, _, _) -> crash_invariant qi | _ -> Rewriter.return None
+    match e with
+    | App (Var qi, _, _) | App (ExprExt CrashKey, [ App (Var qi, _, _); _ ], _) ->
+        crash_invariant qi
+    | _ -> Rewriter.return None
   in
   match (invariant, e) with
-  | Some decl, App (Var qi, args, _) ->
-      let part, token = Option.value_exn (crash_part decl) in
-      let subst =
-        List.fold2_exn decl.call_decl_formals args
-          ~init:(Map.empty (module QualIdent))
-          ~f:(fun map formal arg ->
-            Map.set map ~key:(QualIdent.from_ident formal.Type.var_name) ~data:arg)
-      in
-      let token = token_assertion ~loc (Expr.alpha_renaming token subst) in
-      let bound =
-        List.map path.vars ~f:(fun var -> var.Type.var_name) |> Set.of_list (module Ident)
-      in
-      let mentions_bound arg =
-        Set.exists (Expr.symbols arg) ~f:(fun qi ->
-            QualIdent.is_local qi && Set.mem bound (QualIdent.unqualify qi))
-      in
-      (* An instance that depends on a bound variable opens every instance. *)
-      let prefix = if List.exists args ~f:mentions_bound then [] else args in
-      let granted, settles =
-        unlent_part ~loc ~path loans qi args (Expr.alpha_renaming part.spec_form subst)
-      in
-      Rewriter.return
-        {
-          given = Expr.mk_and ~loc [ e; token ];
-          granted;
-          opened = [ Callable.invariant_mask_entry qi prefix ];
-          settles;
-        }
+  | Some decl, App (Var qi, args, _) -> instance_parts ~loc ~loans ~path decl qi args e
+  | Some decl, App (ExprExt CrashKey, [ (App (Var qi, args, _) as inst); key ], _) ->
+      instance_parts ~loc ~loans ~path ~key decl qi args inst
   | _, App (((And | Or) as op), es, attr) ->
       let path = { path with certain = (path.certain && Poly.(op = And)) } in
       let+ parts = Rewriter.List.map es ~f:(split ~path) in
@@ -598,12 +687,15 @@ let free_locals (e : expr) : Type.var_decl list =
 (** A lemma that opens the invariants of [crash from e], gives up them and the tokens of
     their crash parts, and grants the parts. As an opening, its calls are checked against
     the mask: the code, or a caller, cannot have the invariants open. *)
-let crash_from_lemma ~loc ~loans (e : expr) :
+let crash_from_lemma ~loc ~loans ?point (e : expr) :
     (qual_ident * expr list * (int * expr) list) Rewriter.t =
   let open Rewriter.Syntax in
   let* { given; granted; opened; settles } = crash_from_parts ~loans e in
   let formals = free_locals (Expr.mk_and ~loc [ given; granted ]) in
-  let error msg = [ Stmt.mk_const_spec_error (error_kind, loc, msg) ] in
+  let error msg =
+    Stmt.mk_const_spec_error (error_kind, loc, msg)
+    :: Option.value_map point ~default:[] ~f:(fun point -> [ default_point point ])
+  in
   let requires =
     [
       Stmt.mk_spec
@@ -630,14 +722,14 @@ let crash_from_lemma ~loc ~loans (e : expr) :
 
 (** Replaces each [crash from] in a crash proof by a call of its lemma, and records the
     loans it settles in the variables [settled], one for each of the [loans]. *)
-let rec lower_crash_from ~loans ~(settled : Type.var_decl list) (stmt : Stmt.t) :
+let rec lower_crash_from ~loans ~(settled : Type.var_decl list) ?point (stmt : Stmt.t) :
     Stmt.t Rewriter.t =
   let open Rewriter.Syntax in
-  let lower_crash_from = lower_crash_from ~loans ~settled in
+  let lower_crash_from = lower_crash_from ~loans ~settled ?point in
   let loc = stmt.stmt_loc in
   match stmt.stmt_desc with
   | StmtExt (CrashFrom e) ->
-      let+ lemma, args, settles = crash_from_lemma ~loc ~loans e in
+      let+ lemma, args, settles = crash_from_lemma ~loc ~loans ?point e in
       let settle (i, cond) =
         let var = List.nth_exn settled i in
         Stmt.mk_assign ~loc
@@ -670,14 +762,14 @@ let discarded ctx ~loans ~loc ?(proof : proof option) (stmts : Stmt.t list) msg 
   let* settled = Rewriter.List.map loans ~f:(fun _ -> fresh_bool "$settled") in
   (* A proof's assertions get their errors here: the pass that gives them to the body's
      does not reach into a [crash with]. A default proof's are related to the point. *)
-  let lower stmt =
-    let* stmt = lower_crash_from ~loans ~settled stmt in
+  let lower ?point stmt =
+    let* stmt = lower_crash_from ~loans ~settled ?point stmt in
     Elaboration.rewrite_stmt_error_msg ctx.decl.call_decl_name stmt
   in
   let* stmts = Rewriter.List.map stmts ~f:lower in
   let* proof =
     Rewriter.Option.map proof ~f:(fun { proof_stmt; default_at = at } ->
-        let* proof_stmt = lower proof_stmt in
+        let* proof_stmt = lower ?point:at proof_stmt in
         match at with
         | None -> Rewriter.return proof_stmt
         | Some loc -> default_at ~loc proof_stmt)
