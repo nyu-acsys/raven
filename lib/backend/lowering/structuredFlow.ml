@@ -1,8 +1,7 @@
 (** A forward walk over structured code that tracks what holds along its paths, shared by
-    the lowering passes that track held resources: implicit-argument inference, the
-    lowering of unfolds, and witness computation. Each brings its own state: what a basic
-    statement does to it, and how two branches join. The walk decides the rest alike for
-    all of them:
+    the lowering passes that track held resources: the lowering of unfolds and witness
+    computation. Each brings its own state: what a basic statement does to it, and how two
+    branches join. The walk decides the rest alike for all of them:
     - after [assume false] or [inhale false] no execution continues, so a join takes the
       other branch alone, and the code after it is walked from the empty state;
     - a branch that [cond_if_assumes_false] marks does not continue either;

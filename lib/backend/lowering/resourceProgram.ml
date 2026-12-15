@@ -1657,7 +1657,6 @@ let prepare (m : Module.t) : t Rewriter.t =
   Logs.debug (fun m1 ->
       m1 "Lowering.lower: Starting rewrite_fold_unfold_stmts on module %a" Ident.pr
         m.mod_decl.mod_decl_name);
-  let* m = Rewriter.Module.rewrite_callables ~f:ImplicitArguments.rewrite_callable m in
   let* m = Rewriter.Module.rewrite_stmts ~f:rewrite_cut_stmts m in
   let* m = Rewriter.Module.rewrite_stmts ~f:rewrite_fold_unfold_stmts m in
 

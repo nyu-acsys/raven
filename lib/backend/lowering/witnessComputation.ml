@@ -2008,17 +2008,29 @@ let held_fallbacks ~printers (held : held list) (expr : expr) : fallback list =
           }
           :: fallbacks)
 
-(** [expr] with its predicate instances replaced by [true]. *)
-let rec without_predicates (expr : expr) : expr Rewriter.t =
+(** The variables of [expr] outside the implicit arguments of predicate instances, which
+    the heap encoding fixes. *)
+let rec pinnable_vars (expr : expr) : (Ident.t, Ident.comparator_witness) Set.t Rewriter.t
+    =
   let open Rewriter.Syntax in
+  let union exprs =
+    let+ sets = Rewriter.List.map exprs ~f:pinnable_vars in
+    Set.union_list (module Ident) sets
+  in
   match expr with
-  | App (Var qual_ident, _ :: _, _) -> (
+  | App (Var qual_ident, (_ :: _ as args), _) -> (
       let* symbol = Rewriter.find qual_ident in
       match Rewriter.Symbol.orig_symbol symbol with
-      | CallDef { call_decl = { call_decl_kind = Pred | Invariant; _ }; _ } ->
-          Rewriter.return (Expr.mk_bool ~loc:(Expr.to_loc expr) true)
-      | _ -> Rewriter.Expr.descend expr ~f:without_predicates)
-  | _ -> Rewriter.Expr.descend expr ~f:without_predicates
+      | CallDef
+          { call_decl = { call_decl_kind = Pred | Invariant; call_decl_formals; _ }; _ }
+        ->
+          union (List.take args (List.length call_decl_formals))
+      | _ -> union args)
+  | App (_, [], _) -> Rewriter.return (Expr.local_vars expr)
+  | App (_, args, _) -> union args
+  | Binder (_, vds, _, body, _) ->
+      let+ vars = pinnable_vars body in
+      List.fold vds ~init:vars ~f:(fun vars vd -> Set.remove vars vd.var_name)
 
 (** The variables of the existentials in [expr]. *)
 let rec existentials (expr : expr) =
@@ -2147,14 +2159,18 @@ let rec rewrite_one ~follows_assert ~held (stmt : Stmt.t) : Stmt.t Rewriter.t =
 
       Rewriter.return (Stmt.mk_block_stmt ~loc (wtns_specs_stmts @ [ exhale_stmt ]))
   | Basic (Spec (Assert, spec)) ->
-      let+ stmt, _ = rewrite_assert ~held stmt spec in
+      let+ stmt, _, _ = rewrite_assert ~held stmt spec in
       stmt
-  | Basic (Bind bind_desc) -> rewrite_bind ~held stmt bind_desc
+  | Basic (Bind bind_desc) ->
+      let+ stmt, _ = rewrite_bind ~held stmt bind_desc in
+      stmt
   | _ -> Rewriter.return stmt
 
 (** The assertion [stmt] of [spec] with the witnesses of its existentials computed, given
-    the resources [held] before it, and its assertion with the existentials eliminated. *)
-and rewrite_assert ~held (stmt : Stmt.t) (spec : Stmt.spec) : (Stmt.t * expr) Rewriter.t =
+    the resources [held] before it, its assertion with the existentials eliminated, and
+    the definitions of the witnesses. *)
+and rewrite_assert ~held (stmt : Stmt.t) (spec : Stmt.spec) :
+    (Stmt.t * expr * expr list) Rewriter.t =
   let open Rewriter.Syntax in
   let loc = Stmt.to_loc stmt in
   let assert_expr = spec.spec_form in
@@ -2168,18 +2184,19 @@ and rewrite_assert ~held (stmt : Stmt.t) (spec : Stmt.spec) : (Stmt.t * expr) Re
         Stmt.mk_assume_expr ~loc spec_expr
           ~cmnt:"Witness binding `assume`, for existentials during assert.")
   in
-  (Stmt.mk_block_stmt ~loc (wtns_specs_stmts @ [ assert_stmt ]), elim_expr)
+  (Stmt.mk_block_stmt ~loc (wtns_specs_stmts @ [ assert_stmt ]), elim_expr, wtns_specs)
 
 (** The bind [stmt] of [bind_desc] lowered: the assertion that values satisfy its
     right-hand side, with witnesses computed, then the bound variables take the asserted
     values where the elimination of the assertion's existentials shows them, and arbitrary
     values that satisfy it otherwise. Choosing their values is sound since bound
     variables, implicit arguments included, are ghost. *)
-and rewrite_bind ~held (stmt : Stmt.t) (bind_desc : Stmt.bind_desc) : Stmt.t Rewriter.t =
+and rewrite_bind ~held (stmt : Stmt.t) (bind_desc : Stmt.bind_desc) :
+    (Stmt.t * (QualIdent.t * expr) list) Rewriter.t =
   let open Rewriter.Syntax in
   let loc = Stmt.to_loc stmt in
   let* bind = ResourceRewrites.lower_bind stmt bind_desc in
-  let* assert_stmt, elim_expr =
+  let* assert_stmt, elim_expr, definitions =
     match bind.bind_assert.stmt_desc with
     | Basic (Spec (Assert, spec)) -> rewrite_assert ~held bind.bind_assert spec
     | _ -> Error.internal_error loc "A bind lowers to an assertion"
@@ -2192,12 +2209,10 @@ and rewrite_bind ~held (stmt : Stmt.t) (bind_desc : Stmt.bind_desc) : Stmt.t Rew
           (existentials spec_form)
     | _ -> None
   in
-  (* The heap encoding already fixes the arguments of a predicate instance. *)
-  let* outside_predicates =
+  let* pinnable =
     match bind.bind_assert.stmt_desc with
     | Basic (Spec (Assert, { spec_form = Binder (Exists, _, _, body, _); _ })) ->
-        let+ body = without_predicates body in
-        Expr.local_vars body
+        pinnable_vars body
     | _ -> Rewriter.return (Set.empty (module Ident))
   in
   (* A value that mentions a bound variable would read its new value. *)
@@ -2209,22 +2224,65 @@ and rewrite_bind ~held (stmt : Stmt.t) (bind_desc : Stmt.bind_desc) : Stmt.t Rew
   in
   let pins =
     List.filter_map bind.bind_targets ~f:(fun ResourceRewrites.{ target; existential } ->
-        Option.some_if (Set.mem outside_predicates existential.var_name) ()
+        Option.some_if (Set.mem pinnable existential.var_name) ()
         |> Option.bind ~f:(fun () -> values)
         |> Option.bind ~f:(fun values -> Map.find values existential.var_name)
         |> Option.bind ~f:(fun (_, value) ->
-            Option.some_if
-              (not (mentions_bound value))
-              (Stmt.mk_assume_expr ~loc ~cmnt:"The value the bind statement asserted."
-                 (Expr.mk_eq ~loc target value))))
+            Option.some_if (not (mentions_bound value)) (target, value)))
+  in
+  let pin_stmts =
+    List.map pins ~f:(fun (target, value) ->
+        Stmt.mk_assume_expr ~loc ~cmnt:"The value the bind statement asserted."
+          (Expr.mk_eq ~loc target value))
+  in
+  (* The pinned values, with the witnesses outside quantifiers spelled out. *)
+  let defined =
+    List.fold definitions
+      ~init:(Map.empty (module QualIdent))
+      ~f:(fun defined definition ->
+        match definition with
+        | App (Eq, [ App (Var placeholder, [], _); value ], _) ->
+            Map.set defined ~key:placeholder ~data:value
+        | _ -> defined)
   in
   let+ assume_stmt = ResourceRewrites.rewriter_skolemize_assume_stmts bind.bind_assume in
-  Stmt.mk_block_stmt ~loc ((assert_stmt :: bind.bind_havocs) @ pins @ [ assume_stmt ])
+  ( Stmt.mk_block_stmt ~loc
+      ((assert_stmt :: bind.bind_havocs) @ pin_stmts @ [ assume_stmt ]),
+    List.map pins ~f:(fun (target, value) ->
+        (Expr.to_qual_ident target, Expr.alpha_renaming value defined)) )
 
 type state = {
   held : held list;  (** The resources held. *)
+  pinned : (QualIdent.t * expr) list;  (** The values binds gave their variables. *)
   previous_assert : expr option;  (** The assertion right before, if any. *)
 }
+
+(** [held] without one instance of each resource that [stmt] exhales unconditionally,
+    named with the values in [pinned]. *)
+let consume_held pinned (stmt : Stmt.t) (held : held list) : held list =
+  match stmt.stmt_desc with
+  | Basic (Spec (Exhale, spec)) ->
+      let values = Map.of_alist_reduce (module QualIdent) pinned ~f:(fun v _ -> v) in
+      List.fold (resource_atoms spec.spec_form) ~init:held
+        ~f:(fun held (atom, guards, bound) ->
+          if not (List.is_empty guards && List.is_empty bound) then held
+          else
+            let atom = Expr.alpha_renaming atom values in
+            let rec drop = function
+              | [] -> []
+              | h :: rest -> if Expr.alpha_equal h.atom atom then rest else h :: drop rest
+            in
+            drop held)
+  | _ -> held
+
+(** [pinned] without the values that [stmt] changes, and with those it pins. *)
+let track_pinned pins (stmt : Stmt.t) pinned =
+  let assigned = StructuredFlow.assigned_vars stmt in
+  let changed (x, value) =
+    List.exists assigned ~f:(fun a ->
+        Ident.equal a (QualIdent.unqualify x) || Set.mem (Expr.local_vars value) a)
+  in
+  pins @ List.filter pinned ~f:(fun p -> not (changed p))
 
 (** [stmt] with the witnesses of the existentials of its exhales and assertions computed.
     An exhale that matches up with the assertion right before it leaves the existentials
@@ -2234,24 +2292,39 @@ type state = {
 let rewrite_stmt (stmt : Stmt.t) : Stmt.t Rewriter.t =
   let open Rewriter.Syntax in
   let basic state stmt =
-    let+ stmt' =
-      rewrite_one ~follows_assert:state.previous_assert ~held:state.held stmt
+    let+ stmt', pins =
+      match stmt.Stmt.stmt_desc with
+      | Basic (Bind bind_desc) -> rewrite_bind ~held:state.held stmt bind_desc
+      | _ ->
+          let+ stmt' =
+            rewrite_one ~follows_assert:state.previous_assert ~held:state.held stmt
+          in
+          (stmt', [])
     in
     let previous_assert =
       match stmt.Stmt.stmt_desc with
       | Basic (Spec (Assert, spec)) -> Some spec.spec_form
       | _ -> None
     in
-    (stmt', { held = track_held stmt state.held; previous_assert })
+    ( stmt',
+      {
+        held = track_held stmt (consume_held state.pinned stmt state.held);
+        pinned = track_pinned pins stmt state.pinned;
+        previous_assert;
+      } )
   in
   let analysis : state StructuredFlow.analysis =
     {
-      empty = { held = []; previous_assert = None };
+      empty = { held = []; pinned = []; previous_assert = None };
       basic;
       join =
         (fun cond after_then after_else ->
           {
             held = join_held cond.cond_test after_then.held after_else.held;
+            pinned =
+              List.filter after_then.pinned ~f:(fun (x, v) ->
+                  List.exists after_else.pinned ~f:(fun (y, w) ->
+                      QualIdent.equal x y && Expr.alpha_equal v w));
             previous_assert = None;
           });
       boundary = (fun state -> { state with previous_assert = None });

@@ -18,6 +18,7 @@ All notable changes to this project will be documented in this file.
 - Witnesses are computed for map existentials read only entry by entry under one quantifier, like quantified field ownership.
 - Witnesses from held predicate instances prefer an instance whose other arguments match exactly.
 - Ghost binds and omitted implicit arguments take the witness computed for them, such as a held fragment's value.
+- Witnesses no longer come from held resources that were already given up, such as to a call's precondition.
 
 ### Fixed
 
