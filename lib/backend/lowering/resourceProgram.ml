@@ -1764,11 +1764,6 @@ let prepare (m : Module.t) : t Rewriter.t =
   let* m = Rewriter.Module.rewrite_stmts ~f:ResourceRewrites.rewrite_fpu m in
 
   Logs.debug (fun m1 ->
-      m1 "Lowering.lower: Starting rewrite_binds on module %a" Ident.pr
-        m.mod_decl.mod_decl_name);
-  let* m = Rewriter.Module.rewrite_stmts ~f:ResourceRewrites.rewrite_binds m in
-
-  Logs.debug (fun m1 ->
       m1 "Lowering.lower: Starting rewriter_skolemize_assume_stmts on module %a" Ident.pr
         m.mod_decl.mod_decl_name);
   let* m =

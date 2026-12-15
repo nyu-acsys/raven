@@ -203,9 +203,9 @@ module WalLog {
   // logical state, which keeps the dtx transactions on disk. Those include the durable
   // ones the client knows of. Once Circ.recover returns, the circular log's crash
   // invariant is the crash part of its invariant, whose token goes to the caller.
-  recovery proc recover(ghost k: Int, implicit ghost n: Int,
-               implicit ghost ends: Map[Int, Int], implicit ghost as: Map[Int, Int],
-               implicit ghost vs: Map[Int, Int])
+  recovery proc recover(implicit ghost n: Int, implicit ghost ends: Map[Int, Int],
+               implicit ghost as: Map[Int, Int], implicit ghost vs: Map[Int, Int],
+               implicit ghost k: Int)
     returns (w: Ref, c: Ref, ghost d: Int)
     requires wal_crash() && Circ.circ_crash() && log_state(n, ends, as, vs) && durable_lb(k)
     ensures wal_rep(w) && Circ.circ_inv(c) && own(c.Circ.ctok, true)

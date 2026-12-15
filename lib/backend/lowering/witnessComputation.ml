@@ -2008,10 +2008,29 @@ let held_fallbacks ~printers (held : held list) (expr : expr) : fallback list =
           }
           :: fallbacks)
 
+(** [expr] with its predicate instances replaced by [true]. *)
+let rec without_predicates (expr : expr) : expr Rewriter.t =
+  let open Rewriter.Syntax in
+  match expr with
+  | App (Var qual_ident, _ :: _, _) -> (
+      let* symbol = Rewriter.find qual_ident in
+      match Rewriter.Symbol.orig_symbol symbol with
+      | CallDef { call_decl = { call_decl_kind = Pred | Invariant; _ }; _ } ->
+          Rewriter.return (Expr.mk_bool ~loc:(Expr.to_loc expr) true)
+      | _ -> Rewriter.Expr.descend expr ~f:without_predicates)
+  | _ -> Rewriter.Expr.descend expr ~f:without_predicates
+
+(** The variables of the existentials in [expr]. *)
+let rec existentials (expr : expr) =
+  match expr with
+  | Binder (Exists, vds, _, e, _) -> vds @ existentials e
+  | Binder (_, _, _, e, _) -> existentials e
+  | App (_, es, _) -> List.concat_map es ~f:existentials
+
 (** [stmt], a basic statement, with the witnesses of its existentials computed if it is an
     exhale or assertion, where [follows_assert] is the assertion right before it, if any,
     and [held] the resources held before it. *)
-let rewrite_one ~follows_assert ~held (stmt : Stmt.t) : Stmt.t Rewriter.t =
+let rec rewrite_one ~follows_assert ~held (stmt : Stmt.t) : Stmt.t Rewriter.t =
   let open Rewriter.Syntax in
   let loc = Stmt.to_loc stmt in
   match stmt.stmt_desc with
@@ -2070,12 +2089,6 @@ let rewrite_one ~follows_assert ~held (stmt : Stmt.t) : Stmt.t Rewriter.t =
          those of the assertion, as the heap translation finds for those not abstracted. *)
       let* printers = Rewriter.current_printers in
       let exhale_expr =
-        let rec existentials (expr : expr) =
-          match expr with
-          | Binder (Exists, vds, _, e, _) -> vds @ existentials e
-          | Binder (_, _, _, e, _) -> existentials e
-          | App (_, es, _) -> List.concat_map es ~f:existentials
-        in
         match
           Option.bind follows_assert ~f:(fun assertion ->
               ExpressionMatching.match_up_expr ~printers exhale_expr assertion
@@ -2134,24 +2147,79 @@ let rewrite_one ~follows_assert ~held (stmt : Stmt.t) : Stmt.t Rewriter.t =
 
       Rewriter.return (Stmt.mk_block_stmt ~loc (wtns_specs_stmts @ [ exhale_stmt ]))
   | Basic (Spec (Assert, spec)) ->
-      let assert_expr = spec.spec_form in
-      let* printers = Rewriter.current_printers in
-      let fallbacks = held_fallbacks ~printers held assert_expr in
-      let* elim_expr, wtns_specs, notes =
-        find_witnesses_elim_exists ~fallbacks assert_expr
-      in
-
-      let spec = with_witness_notes notes { spec with spec_form = elim_expr } in
-      let assert_stmt = { stmt with stmt_desc = Basic (Spec (Assert, spec)) } in
-
-      let wtns_specs_stmts =
-        List.map wtns_specs ~f:(fun spec_expr ->
-            Stmt.mk_assume_expr ~loc spec_expr
-              ~cmnt:"Witness binding `assume`, for existentials during assert.")
-      in
-
-      Rewriter.return (Stmt.mk_block_stmt ~loc (wtns_specs_stmts @ [ assert_stmt ]))
+      let+ stmt, _ = rewrite_assert ~held stmt spec in
+      stmt
+  | Basic (Bind bind_desc) -> rewrite_bind ~held stmt bind_desc
   | _ -> Rewriter.return stmt
+
+(** The assertion [stmt] of [spec] with the witnesses of its existentials computed, given
+    the resources [held] before it, and its assertion with the existentials eliminated. *)
+and rewrite_assert ~held (stmt : Stmt.t) (spec : Stmt.spec) : (Stmt.t * expr) Rewriter.t =
+  let open Rewriter.Syntax in
+  let loc = Stmt.to_loc stmt in
+  let assert_expr = spec.spec_form in
+  let* printers = Rewriter.current_printers in
+  let fallbacks = held_fallbacks ~printers held assert_expr in
+  let+ elim_expr, wtns_specs, notes = find_witnesses_elim_exists ~fallbacks assert_expr in
+  let spec = with_witness_notes notes { spec with spec_form = elim_expr } in
+  let assert_stmt = { stmt with stmt_desc = Basic (Spec (Assert, spec)) } in
+  let wtns_specs_stmts =
+    List.map wtns_specs ~f:(fun spec_expr ->
+        Stmt.mk_assume_expr ~loc spec_expr
+          ~cmnt:"Witness binding `assume`, for existentials during assert.")
+  in
+  (Stmt.mk_block_stmt ~loc (wtns_specs_stmts @ [ assert_stmt ]), elim_expr)
+
+(** The bind [stmt] of [bind_desc] lowered: the assertion that values satisfy its
+    right-hand side, with witnesses computed, then the bound variables take the asserted
+    values where the elimination of the assertion's existentials shows them, and arbitrary
+    values that satisfy it otherwise. Choosing their values is sound since bound
+    variables, implicit arguments included, are ghost. *)
+and rewrite_bind ~held (stmt : Stmt.t) (bind_desc : Stmt.bind_desc) : Stmt.t Rewriter.t =
+  let open Rewriter.Syntax in
+  let loc = Stmt.to_loc stmt in
+  let* bind = ResourceRewrites.lower_bind stmt bind_desc in
+  let* assert_stmt, elim_expr =
+    match bind.bind_assert.stmt_desc with
+    | Basic (Spec (Assert, spec)) -> rewrite_assert ~held bind.bind_assert spec
+    | _ -> Error.internal_error loc "A bind lowers to an assertion"
+  in
+  let* printers = Rewriter.current_printers in
+  let values =
+    match bind.bind_assert.stmt_desc with
+    | Basic (Spec (Assert, { spec_form; _ })) ->
+        ExpressionMatching.match_up_expr ~partial:true ~printers spec_form elim_expr
+          (existentials spec_form)
+    | _ -> None
+  in
+  (* The heap encoding already fixes the arguments of a predicate instance. *)
+  let* outside_predicates =
+    match bind.bind_assert.stmt_desc with
+    | Basic (Spec (Assert, { spec_form = Binder (Exists, _, _, body, _); _ })) ->
+        let+ body = without_predicates body in
+        Expr.local_vars body
+    | _ -> Rewriter.return (Set.empty (module Ident))
+  in
+  (* A value that mentions a bound variable would read its new value. *)
+  let mentions_bound value =
+    let vars = Expr.local_vars value in
+    List.exists bind.bind_targets ~f:(fun { target; existential; _ } ->
+        Set.mem vars existential.var_name
+        || Set.mem vars (QualIdent.unqualify (Expr.to_qual_ident target)))
+  in
+  let pins =
+    List.filter_map bind.bind_targets ~f:(fun ResourceRewrites.{ target; existential } ->
+        Option.some_if (Set.mem outside_predicates existential.var_name) ()
+        |> Option.bind ~f:(fun () -> values)
+        |> Option.bind ~f:(fun values -> Map.find values existential.var_name)
+        |> Option.bind ~f:(fun (_, value) ->
+            Option.some_if
+              (not (mentions_bound value))
+              (Stmt.mk_assume_expr ~loc ~cmnt:"The value the bind statement asserted."
+                 (Expr.mk_eq ~loc target value))))
+  in
+  let+ assume_stmt = ResourceRewrites.rewriter_skolemize_assume_stmts bind.bind_assume in
+  Stmt.mk_block_stmt ~loc ((assert_stmt :: bind.bind_havocs) @ pins @ [ assume_stmt ])
 
 type state = {
   held : held list;  (** The resources held. *)

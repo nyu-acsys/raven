@@ -6,8 +6,8 @@ open Util
 
 type expr_match = { var_decl : var_decl; expr : expr option }
 
-let match_up_expr ~(printers : Rewriter.printers) (expr1 : expr) (expr2 : expr)
-    (vars : var_decl list) : (var_decl * expr) ident_map option =
+let match_up_expr ?(partial = false) ~(printers : Rewriter.printers) (expr1 : expr)
+    (expr2 : expr) (vars : var_decl list) : (var_decl * expr) ident_map option =
   (* expr1 is the expr with vars; expr2 is the one to be matched against. An existential
      of expr1 binding vars is matched by its body; any other only by an existential of
      expr2. *)
@@ -91,12 +91,15 @@ let match_up_expr ~(printers : Rewriter.printers) (expr1 : expr) (expr2 : expr)
               (var_decl.var_name, { var_decl; expr = None }))))
   in
 
+  (* With [partial], the variables the expressions agree on without fixing them are left
+     out. *)
   match var_map_optn with
   | Some var_map ->
       Some
-        (Map.map var_map ~f:(fun { var_decl; expr } ->
+        (Map.filter_map var_map ~f:(fun { var_decl; expr } ->
              match expr with
-             | Some e -> (var_decl, e)
+             | Some e -> Some (var_decl, e)
+             | None when partial -> None
              | None ->
                  Error.internal_error (Expr.to_loc expr1)
                    "expected all variables to be matched up"))

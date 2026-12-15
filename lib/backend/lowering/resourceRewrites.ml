@@ -69,75 +69,67 @@ let rec rewrite_fpu (stmt : Stmt.t) : Stmt.t Rewriter.t =
       Rewriter.return new_stmt
   | _ -> Rewriter.Stmt.descend stmt ~f:rewrite_fpu
 
-let rec rewrite_binds (stmt : Stmt.t) : Stmt.t Rewriter.t =
-  match stmt.stmt_desc with
-  | Basic (Bind bind_desc) ->
-      let open Rewriter.Syntax in
-      let* bind_lhs =
-        Rewriter.List.map bind_desc.bind_lhs ~f:(fun qual_ident ->
-            let* qual_ident, symbol = Rewriter.resolve_and_find qual_ident in
-            let+ typ = Rewriter.Symbol.reify_type (QualIdent.to_loc qual_ident) symbol in
-            Expr.mk_var ~typ qual_ident)
-      in
+type bind_target = {
+  target : expr;  (** A variable bound. *)
+  existential : var_decl;  (** The assertion's existential for it. *)
+}
 
-      let* () =
-        Rewriter.Logs.debug (fun printers m ->
-            m "ResourceRewrites.rewrite_binds: bind_lhs = %a; bind_rhs = %a"
-              printers.pr_expr_list bind_lhs printers.pr_expr bind_desc.bind_rhs.spec_form)
-      in
+type lowered_bind = {
+  bind_targets : bind_target list;
+  bind_assert : Stmt.t;  (** That some values satisfy the right-hand side. *)
+  bind_havocs : Stmt.t list;
+  bind_assume : Stmt.t;  (** That the variables' new values satisfy it. *)
+}
 
-      let exis_vars =
-        List.map bind_lhs ~f:(fun e ->
-            let ident_name = "$bind_" ^ QualIdent.to_string (Expr.to_qual_ident e) in
-
-            Type.mk_var_decl ~loc:stmt.stmt_loc ~ghost:true
-              (Ident.fresh stmt.stmt_loc ident_name)
-              (Expr.to_type e))
-      in
-
-      let alpha_renaming_map =
-        List.fold2_exn bind_lhs exis_vars
-          ~init:(Map.empty (module QualIdent))
-          ~f:(fun renam_map e1 e2 ->
-            Map.add_exn renam_map ~key:(Expr.to_qual_ident e1)
-              ~data:(Expr.from_var_decl e2))
-      in
-
-      let spec_error =
-        match bind_desc.bind_rhs.spec_error with
-        | [] ->
-            let error =
-              ( Error.Verification Error.Bind,
-                Expr.to_loc bind_desc.bind_rhs.spec_form,
-                "The right-hand side of this bind statement may not hold" )
-            in
-            [ Stmt.mk_const_spec_error error ]
-        | errors -> errors
-      in
-      let assert_stmt =
-        Stmt.mk_assert_expr ~loc:stmt.stmt_loc
-          ~cmnt:("Bind stmt: " ^ Stmt.to_string stmt)
-          ~spec_error
+(** The parts that the bind [stmt] of [bind_desc] lowers to, in this order. *)
+let lower_bind (stmt : Stmt.t) (bind_desc : Stmt.bind_desc) : lowered_bind Rewriter.t =
+  let open Rewriter.Syntax in
+  let* bind_lhs =
+    Rewriter.List.map bind_desc.bind_lhs ~f:(fun qual_ident ->
+        let* qual_ident, symbol = Rewriter.resolve_and_find qual_ident in
+        let+ typ = Rewriter.Symbol.reify_type (QualIdent.to_loc qual_ident) symbol in
+        Expr.mk_var ~typ qual_ident)
+  in
+  let exis_vars =
+    List.map bind_lhs ~f:(fun e ->
+        let ident_name = "$bind_" ^ QualIdent.to_string (Expr.to_qual_ident e) in
+        Type.mk_var_decl ~loc:stmt.stmt_loc ~ghost:true
+          (Ident.fresh stmt.stmt_loc ident_name)
+          (Expr.to_type e))
+  in
+  let alpha_renaming_map =
+    List.fold2_exn bind_lhs exis_vars
+      ~init:(Map.empty (module QualIdent))
+      ~f:(fun renam_map e1 e2 ->
+        Map.add_exn renam_map ~key:(Expr.to_qual_ident e1) ~data:(Expr.from_var_decl e2))
+  in
+  let spec_error =
+    match bind_desc.bind_rhs.spec_error with
+    | [] ->
+        let error =
+          ( Error.Verification Error.Bind,
+            Expr.to_loc bind_desc.bind_rhs.spec_form,
+            "The right-hand side of this bind statement may not hold" )
+        in
+        [ Stmt.mk_const_spec_error error ]
+    | errors -> errors
+  in
+  let cmnt = "Bind stmt: " ^ Stmt.to_string stmt in
+  Rewriter.return
+    {
+      bind_targets =
+        List.map2_exn bind_lhs exis_vars ~f:(fun target existential ->
+            { target; existential });
+      bind_assert =
+        Stmt.mk_assert_expr ~loc:stmt.stmt_loc ~cmnt ~spec_error
           (Expr.mk_binder Exists ~loc:stmt.stmt_loc exis_vars
-             (Expr.alpha_renaming bind_desc.bind_rhs.spec_form alpha_renaming_map))
-      in
-
-      let assume_stmt =
-        Stmt.mk_assume_expr ~loc:stmt.stmt_loc
-          ~cmnt:("Bind stmt: " ^ Stmt.to_string stmt)
-          bind_desc.bind_rhs.spec_form
-      in
-
-      let havoc_stmts =
+             (Expr.alpha_renaming bind_desc.bind_rhs.spec_form alpha_renaming_map));
+      bind_havocs =
         List.map bind_lhs ~f:(fun destination ->
-            Stmt.mk_havoc ~loc:stmt.stmt_loc (Expr.to_qual_ident destination))
-      in
-      let new_stmt =
-        Stmt.mk_block_stmt ~loc:stmt.stmt_loc
-          ((assert_stmt :: havoc_stmts) @ [ assume_stmt ])
-      in
-      Rewriter.return new_stmt
-  | _ -> Rewriter.Stmt.descend stmt ~f:rewrite_binds
+            Stmt.mk_havoc ~loc:stmt.stmt_loc (Expr.to_qual_ident destination));
+      bind_assume =
+        Stmt.mk_assume_expr ~loc:stmt.stmt_loc ~cmnt bind_desc.bind_rhs.spec_form;
+    }
 
 let rec skolemize_inhale_expr (universal_quants : universal_quants)
     (subst : expr qual_ident_map) (expr : expr) : expr Rewriter.t =

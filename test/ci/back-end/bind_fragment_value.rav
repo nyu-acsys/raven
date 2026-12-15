@@ -1,0 +1,30 @@
+// A bind and an omitted implicit argument whose values only the held fragment
+// determines: own(r.f, frag(j)) holds for every j up to k, so each takes the value
+// that the witness computation finds, k.
+module M {
+  module AM = Library.Auth[Library.MaxNat]
+  import AM.frag
+
+  ghost field f: AM
+
+  free proc lb(r: Ref, implicit ghost k: Int) returns (ghost d: Int)
+    requires own(r.f, frag(k))
+    ensures own(r.f, frag(k)) && k <= d
+
+  proc bind(r: Ref, ghost k: Int)
+    requires own(r.f, frag(k))
+    ensures own(r.f, frag(k))
+  {
+    ghost var j: Int;
+    j :| own(r.f, frag(j));
+    assert j == k;
+  }
+
+  proc call(r: Ref, ghost k: Int)
+    requires own(r.f, frag(k))
+    ensures own(r.f, frag(k))
+  {
+    ghost var d: Int := lb(r);
+    assert k <= d;
+  }
+}

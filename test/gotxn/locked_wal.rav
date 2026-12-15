@@ -102,7 +102,7 @@ module LockedWal {
       (exists m: Int :: log_state(m, ends, as, vs)) && durable_lb(k)
     opens Circ.circ_inv(_)
   {
-    w, c, d := recover(k);
+    w, c, d := recover();
     crash with { crash from Circ.circ_inv(c); }
     l := create(w);
     crash with { crash from lock_inv(l, w); crash from Circ.circ_inv(c); }
