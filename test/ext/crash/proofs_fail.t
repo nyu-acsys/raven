@@ -47,4 +47,8 @@
   73 |     crashes blocks()
                    ^^^^^^^^
   Related Location: This predicate may not hold.
+  [Error] File "./proofs_fail.rav", line 88, columns 24-29:
+  88 |     crash with { assert false; fold blocks(); }
+                               ^^^^^
+  Verification Error: This assertion may be violated.
   [1]

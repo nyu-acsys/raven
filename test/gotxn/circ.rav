@@ -65,7 +65,7 @@ module Circ {
 
   // The slots of the positions [s, e) hold the updates.
   inline pred logged(s: Int, e: Int, xs: Map[Int, Int], r: Map[Int, Int]) {
-    forall p: Int :: s <= p && p < e ==> r[slot(p)] == xs[p]
+    forall p: Int :: {r[slot(p)]} s <= p && p < e ==> r[slot(p)] == xs[p]
   }
 
   // The crash invariant.

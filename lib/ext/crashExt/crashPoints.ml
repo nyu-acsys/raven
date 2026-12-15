@@ -120,6 +120,7 @@ type context = {
   source_condition : expr;  (** As written, for comparisons with callees'. *)
   condition_loc : location;
   condition_families : QualIdentSet.t;
+  callable : ident;
 }
 (** The procedure being checked: its crash condition and the families it names. *)
 
@@ -236,7 +237,13 @@ let rec lower_crash_from (stmt : Stmt.t) : Stmt.t Rewriter.t =
 (** Checks the caller's crash condition in a branch that runs [stmts] and then ends. *)
 let discarded ctx ~loc (stmts : Stmt.t list) msg : Stmt.t Rewriter.t =
   let open Rewriter.Syntax in
-  let* stmts = Rewriter.List.map stmts ~f:lower_crash_from in
+  (* A proof's assertions get their errors here: the pass that gives them to the body's
+     does not reach into a [crash with]. *)
+  let* stmts =
+    Rewriter.List.map stmts ~f:(fun stmt ->
+        let* stmt = lower_crash_from stmt in
+        Elaboration.rewrite_stmt_error_msg ctx.callable stmt)
+  in
   let nondet = Type.mk_var_decl ~ghost:true ~loc (Ident.fresh loc "$crash") Type.bool in
   let+ () =
     Rewriter.introduce_symbol
@@ -527,7 +534,7 @@ let modified_vars (stmt : Stmt.t) : IdentSet.t Rewriter.t =
 
 (** The context of crash conditions [specs], with [stmt] the code they hold throughout,
     which must not assign their variables. *)
-let make_context ~(scope : string) (specs : Stmt.spec list) (stmt : Stmt.t) :
+let make_context ~(scope : string) ~callable (specs : Stmt.spec list) (stmt : Stmt.t) :
     context Rewriter.t =
   let open Rewriter.Syntax in
   let spec = List.hd_exn specs in
@@ -552,6 +559,7 @@ let make_context ~(scope : string) (specs : Stmt.spec list) (stmt : Stmt.t) :
           source_condition;
           condition_loc = Expr.to_loc spec.spec_form;
           condition_families;
+          callable;
         }
 
 (** A loop's crash condition: its own, whose frame check is at its entry, or the enclosing
@@ -570,7 +578,7 @@ let loop_context ctx state ~loc (loop : Stmt.loop_desc) :
       | None -> Rewriter.return (ctx, []))
   | specs ->
       let body = Stmt.mk_block_stmt ~loc [ loop.loop_prebody; loop.loop_postbody ] in
-      let* inner = make_context ~scope:"loop" specs body in
+      let* inner = make_context ~scope:"loop" ~callable:ctx.callable specs body in
       if
         Expr.alpha_equal inner.source_condition ctx.source_condition
         && Option.is_none state.proof
@@ -726,7 +734,10 @@ let rewrite_callable (callable : Callable.t) : Callable.t Rewriter.t =
       let* _ =
         no_crash_with body "A physically atomic procedure has no inner crash points"
       in
-      let+ ctx = make_context ~scope:"procedure" (crash_specs decl) body in
+      let+ ctx =
+        make_context ~scope:"procedure" ~callable:decl.call_decl_name (crash_specs decl)
+          body
+      in
       (* One step: its crash points are its entry and exit. *)
       let loc = body.stmt_loc in
       let body =
@@ -735,7 +746,9 @@ let rewrite_callable (callable : Callable.t) : Callable.t Rewriter.t =
       in
       { callable with call_def = ProcDef { proc_body = Some body } }
   | Proc, (_ :: _ as specs), ProcDef { proc_body = Some body } ->
-      let* ctx = make_context ~scope:"procedure" specs body in
+      let* ctx =
+        make_context ~scope:"procedure" ~callable:decl.call_decl_name specs body
+      in
       let loc = body.stmt_loc in
       let* body, state = rewrite_stmt ctx initial body in
       let+ body =

@@ -77,4 +77,16 @@ module ProofsFail {
     set(7);
     fold blocks();
   }
+
+  // A failing assertion in a proof.
+  proc assertion()
+    requires blocks()
+    ensures blocks()
+    crashes blocks()
+  {
+    unfold blocks();
+    crash with { assert false; fold blocks(); }
+    val v: Int := Disk.read(0);
+    fold blocks();
+  }
 }
