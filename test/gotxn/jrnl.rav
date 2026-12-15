@@ -7,8 +7,9 @@
 //
 // Lifting moves the durable half itself into the operation, so an object cannot be
 // lifted twice, and the durable points-to names no volatile ghost state: a crash
-// condition built from them holds as is after a crash, without exchangers. The
-// checks the crash extension would generate are written out as in prototypes/wal.rav.
+// condition built from them holds as is after a crash, without exchangers. An
+// operation's steps keep its durable footprint at a crash; commit's crash condition
+// is the footprint with either the old or the new values.
 //
 // Assumed, besides the disk model: the atomic multiwrite and the allocation of view
 // cells, modeled as Library.Array models arrays.
@@ -106,6 +107,7 @@ module Jrnl {
             implicit ghost v: Int)
     requires durable_pred(op, vs, ds, m0) && dpt(a, v) && !(a in ds)
     ensures durable_pred(op, vs, ds ++ {a}, m0[a := v]) && view(vs, a, v)
+    crashes durables(ds, m0) && dpt(a, v)
   {
     unfold op_rep(op, vs, ds, m0);
     val c: Views.T := op.views;
@@ -119,6 +121,7 @@ module Jrnl {
     returns (r: Int)
     requires durable_pred(op, vs, ds, m0) && a in ds && view(vs, a, v)
     ensures durable_pred(op, vs, ds, m0) && view(vs, a, v) && r == v
+    crashes durables(ds, m0)
   {
     unfold op_rep(op, vs, ds, m0);
     val dd: Set[Int] := op.dirty;
@@ -136,6 +139,7 @@ module Jrnl {
                  implicit ghost m0: Map[Int, Int], implicit ghost v: Int)
     requires durable_pred(op, vs, ds, m0) && a in ds && view(vs, a, v)
     ensures durable_pred(op, vs, ds, m0) && view(vs, a, x)
+    crashes durables(ds, m0)
   {
     unfold op_rep(op, vs, ds, m0);
     val b: Map[Int, Int] := op.buf;
@@ -148,13 +152,13 @@ module Jrnl {
   }
 
   // Installs the views m1 atomically.
-  // crashes durables(ds, m0) || durables(ds, m1)
   proc commit(op: Ref, implicit ghost vs: Views.T, implicit ghost ds: Set[Int],
               implicit ghost m0: Map[Int, Int],
               implicit ghost m1: Map[Int, Int])
     requires jrnl_inv() && durable_pred(op, vs, ds, m0)
     requires forall a: Int :: a in ds ==> view(vs, a, m1[a])
     ensures durables(ds, m1)
+    crashes exists c: Bool :: durables(ds, c ? m1 : m0)
   {
     unfold op_rep(op, vs, ds, m0);
     val b: Map[Int, Int] := op.buf;
@@ -165,8 +169,10 @@ module Jrnl {
         assert own(cell(vs, a).ov, m1[a], 0.5);
       }
     }
-    // Crash points before the write: the old values.
-    assert durables(ds, m0);
+    // Crashes before the write keep the old values, after it the new ones.
+    crash with {
+      assert exists c: Bool :: durables(ds, c ? m1 : m0) with { c := false; }
+    }
     ghost var d: Map[Int, Int];
     unfold jrnl_inv()[d := d];
     unfold jdisk(d);
@@ -174,8 +180,9 @@ module Jrnl {
     ghost val d1: Map[Int, Int] := { a: Int :: a in dd ? b[a] : d[a] };
     fold jdisk(d1);
     fold jrnl_inv()[d := d1];
-    // Crash points after it: the new values.
-    assert durables(ds, m1);
+    crash with {
+      assert exists c: Bool :: durables(ds, c ? m1 : m0) with { c := true; }
+    }
   }
 
   // A ghost step: the durable footprint goes back unchanged.
@@ -183,6 +190,7 @@ module Jrnl {
              implicit ghost m0: Map[Int, Int])
     requires durable_pred(op, vs, ds, m0)
     ensures durables(ds, m0)
+    crashes durables(ds, m0)
   {
     unfold op_rep(op, vs, ds, m0);
   }
@@ -192,19 +200,18 @@ module Jrnl {
 module Transfer {
   import Jrnl._
 
-  // crashes (dpt(a, va) && dpt(b, vb)) || (dpt(a, va - x) && dpt(b, vb + x))
   proc transfer(a: Int, b: Int, x: Int, implicit ghost va: Int, implicit ghost vb: Int)
     returns (ok: Bool)
     requires jrnl_inv() && a != b && dpt(a, va) && dpt(b, vb)
     ensures ok ? dpt(a, va - x) && dpt(b, vb + x) : dpt(a, va) && dpt(b, vb)
+    crashes exists ua: Int, ub: Int :: dpt(a, ua) && dpt(b, ub) &&
+      (ua == va && ub == vb || ua == va - x && ub == vb + x)
   {
     var op: Ref;
     var vs: Views.T;
     op, vs := begin();
     lift(op, a);
     lift(op, b);
-    // Crash points with lifted objects: their durable footprint.
-    assert dpt(a, va) && dpt(b, vb);
     val ra: Int := read(op, a);
     if (ra < x) {
       abort(op);
