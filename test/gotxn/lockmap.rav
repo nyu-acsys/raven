@@ -126,7 +126,7 @@ module LockMap[R: AddrResource] {
   proc acquire(shards: Map[Int, Ref], a: Int)
     requires is_lockmap(shards) && covered(a)
     ensures res(a)
-    lends shard_inv(shards[a % nshards], a % nshards)[a]
+    lends forall k: Int :: k == a ==> shard_inv(shards[k % nshards], k % nshards)[k]
   {
     val s: Int := a % nshards;
     val sh: Ref := shards[s];
@@ -149,7 +149,7 @@ module LockMap[R: AddrResource] {
 
   proc release(shards: Map[Int, Ref], a: Int)
     requires is_lockmap(shards) && covered(a) && res(a)
-    repays shard_inv(shards[a % nshards], a % nshards)[a]
+    repays forall k: Int :: k == a ==> shard_inv(shards[k % nshards], k % nshards)[k]
   {
     val s: Int := a % nshards;
     val sh: Ref := shards[s];
