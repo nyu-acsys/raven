@@ -198,7 +198,7 @@ module Circ {
                implicit ghost s1: Int, implicit ghost e: Int,
                implicit ghost as: Map[Int, Int], implicit ghost vs: Map[Int, Int])
     requires circ_inv(c) && start_is(c, s) && end_lb(c, e0) && s <= ns && ns <= e0
-    ensures start_is(c, ns)
+    ensures start_is(c, ns) && start_lb(c, ns)
     atomic requires circ_state(s1, e, as, vs)
     atomic ensures circ_state(ns, e, as, vs)
   {
