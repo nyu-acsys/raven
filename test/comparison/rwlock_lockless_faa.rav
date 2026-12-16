@@ -16,7 +16,7 @@ interface RWLockLocklessFAA[SharedPred: ShareablePredicate] {
         exists z: Int :: 
             own(l.ctr, z)
         && (z > 0 ? (tokenCounter(l, z)) : 
-            (z == 0 ? (noTokens(l, 1.0) && SharedPred.p_chunk(l, 1.0)) : 
+            (z == 0 ? (noTokens(l, 1.0) && Tk.Ch.chunk(l, 1.0)) : 
             (z == -1) && noTokens(l, 0.5)))
     }
 
@@ -25,9 +25,9 @@ interface RWLockLocklessFAA[SharedPred: ShareablePredicate] {
         requires SharedPred.p()
         ensures is_rwlock(l)
     {
-        l := new(ctr: 0, Tk.v: TokenRA.noToken(1.0));
-        SharedPred.allocate(l);
-
+        val s: Ref := SharedPred.allocate();
+        l := new(ctr: 0, Tk.v: TokenRA.noToken(1.0), Tk.Ch.sp: Tk.Ch.AgreeRef.agree(s));
+        
         fold is_rwlock(l);
     }
 
@@ -87,7 +87,7 @@ interface RWLockLocklessFAA[SharedPred: ShareablePredicate] {
 
     proc acquire_writer(l: Ref)
         requires is_rwlock(l)
-        ensures SharedPred.p_chunk(l, 1.0) && noTokens(l, 0.5)
+        ensures Tk.Ch.chunk(l, 1.0) && noTokens(l, 0.5)
     {
         unfold is_rwlock(l);
         var b: Bool := cas(l.ctr, 0, -1);
@@ -105,7 +105,7 @@ interface RWLockLocklessFAA[SharedPred: ShareablePredicate] {
 
     proc release_writer(l: Ref)
         requires is_rwlock(l)
-        requires SharedPred.p_chunk(l, 1.0) && noTokens(l, 0.5)
+        requires Tk.Ch.chunk(l, 1.0) && noTokens(l, 0.5)
         ensures true
     {
         ghost var z: Int;
@@ -114,8 +114,10 @@ interface RWLockLocklessFAA[SharedPred: ShareablePredicate] {
             if (z > 0) {
                 Tk.tokenCounter_noTokens_interact(l, z, 0.5);
             } else if (z == 0) {
-                SharedPred.merge(l, 1.0, 1.0);
-                SharedPred.invalid(l, 2.0);
+                ghost var s: Ref;
+                s :| own(l.Tk.Ch.sp, Tk.Ch.AgreeRef.agree(s));
+                SharedPred.merge(s, 1.0, 1.0);
+                SharedPred.invalid(s, 2.0);
             }
         !}
         assert z == -1;

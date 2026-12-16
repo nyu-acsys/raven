@@ -113,6 +113,8 @@ module Barrier[N: NumThreads, A: AbstractPredicates] {
         && own(l.tickets, tickets_geq(abs(z) + 1))
         && own(l.frac, z, 0.5)
         && resource(r)
+        // The tokens' shared predicates live at r.
+        && own(r.Tk1.Ch.sp, Tk1.Ch.AgreeRef.agree(r)) && own(r.Tk2.Ch.sp, Tk2.Ch.AgreeRef.agree(r))
         && (z == 0 ? z_eq_zero(l, r) : 
             (abs(z) == threads ? z_eq_threads(l, r, z) :
             (0 < z ? z < threads && z_lt_threads(l, r, z) :
@@ -124,6 +126,7 @@ module Barrier[N: NumThreads, A: AbstractPredicates] {
     proc make_barrier(r: Ref)
         returns (l: Ref)
         requires resource(r) && P1.p_chunk(r, 1.0) && Tk1.noTokens(r, 1.0) && Tk2.noTokens(r, 1.0)
+        requires own(r.Tk1.Ch.sp, Tk1.Ch.AgreeRef.agree(r)) && own(r.Tk2.Ch.sp, Tk2.Ch.AgreeRef.agree(r))
         ensures is_barrier(l, r) && Tk1.token_iter(r, threads)
     {
         {! threads_gt_zero(); !}

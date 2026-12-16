@@ -60,7 +60,7 @@ interface RWTicketLockBounded[SharedPred: ShareablePredicate] {
         && own(l.ctr_ra, ctr_ra_auth(d, i))
         && (i > d ? (z <= bound && tokenCounter(l, z)) : 
             ((z == 0) && noTokens(l, 0.5) &&
-            (b ? Lk.locked(lk_ref) : noTokens(l, 0.5) && SharedPred.p_chunk(l, 1.0))))
+            (b ? Lk.locked(lk_ref) : noTokens(l, 0.5) && Tk.Ch.chunk(l, 1.0))))
     }
 
     inline pred is_rwlock(l: Ref; lk_ref: Ref) {
@@ -76,17 +76,17 @@ interface RWTicketLockBounded[SharedPred: ShareablePredicate] {
         requires SharedPred.p()
         ensures exists lk_ref: Ref :: is_rwlock(l, lk_ref)
     {
+        val s: Ref := SharedPred.allocate();
         l := new(
             ctr: 0, 
             lk: null, 
-            Tk.v: TokenRA.noToken(1.0), 
+            Tk.v: TokenRA.noToken(1.0), Tk.Ch.sp: Tk.Ch.AgreeRef.agree(s), 
             ctr_ra: CtrRA.auth_frag(
                 ProdRA.prod(0, ExclInt.excl(0)), 
                 ProdRA.prod(0, ExclInt.excl(0))
             )
         );
-        SharedPred.allocate(l);
-        fold LkResource.resource(l)[i := 0];
+                fold LkResource.resource(l)[i := 0];
         var lk_ref := Lk.create(l);
         l.lk := lk_ref;
 
@@ -201,7 +201,7 @@ interface RWTicketLockBounded[SharedPred: ShareablePredicate] {
 
     proc wait_for_readers(l: Ref, implicit ghost lk_ref: Ref, implicit ghost i: Int)
         requires readers_inv(l, lk_ref) && Lk.locked(lk_ref) && own(l.ctr_ra, ctr_ra_frag(0, i))
-        ensures noTokens(l, 0.5) && SharedPred.p_chunk(l, 1.0) && own(l.ctr_ra, ctr_ra_frag(i, i))
+        ensures noTokens(l, 0.5) && Tk.Ch.chunk(l, 1.0) && own(l.ctr_ra, ctr_ra_frag(i, i))
     {
         ghost var d1: Int; ghost var i1: Int; ghost var b1: Bool;
         unfold readers_inv(l, lk_ref)[d1 := d, i1 := i, b1 := b];
@@ -229,7 +229,7 @@ interface RWTicketLockBounded[SharedPred: ShareablePredicate] {
     proc acquire_writer(l: Ref, implicit ghost lk_ref': Ref)
         requires is_rwlock(l, lk_ref')
         ensures exists i: Int :: own(l.ctr_ra, ctr_ra_frag(i, i))
-        ensures noTokens(l, 0.5) && SharedPred.p_chunk(l, 1.0) 
+        ensures noTokens(l, 0.5) && Tk.Ch.chunk(l, 1.0) 
     {
         var lk_ref := l.lk;
 
@@ -248,7 +248,7 @@ interface RWTicketLockBounded[SharedPred: ShareablePredicate] {
 
     proc release_writer(l: Ref, implicit ghost lk_ref': Ref, implicit ghost i: Int)
         requires is_rwlock(l, lk_ref')
-        requires own(l.ctr_ra, ctr_ra_frag(i, i)) && noTokens(l, 0.5) && SharedPred.p_chunk(l, 1.0)
+        requires own(l.ctr_ra, ctr_ra_frag(i, i)) && noTokens(l, 0.5) && Tk.Ch.chunk(l, 1.0)
         ensures true
     {
         var lk_ref := l.lk;
@@ -261,8 +261,10 @@ interface RWTicketLockBounded[SharedPred: ShareablePredicate] {
                 Tk.tokenCounter_noTokens_interact(l, z1, 0.5);
             } else {
                 if (!b1) {
-                    SharedPred.merge(l, 1.0, 1.0);
-                    SharedPred.invalid(l, 2.0);
+                    ghost var s: Ref;
+                    s :| own(l.Tk.Ch.sp, Tk.Ch.AgreeRef.agree(s));
+                    SharedPred.merge(s, 1.0, 1.0);
+                    SharedPred.invalid(s, 2.0);
                 }
             }
         !}

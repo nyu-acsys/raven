@@ -7,6 +7,10 @@ interface ARC[SharePred: ShareablePredicate] {
     field c: Int
     ghost field v: ArcRA
 
+    // x's chunks of the shared predicate.
+    module Ch = SharedChunks[SharePred]
+    import Ch._
+
     pred p()
 
     pred noTokens(x: Ref) {
@@ -14,11 +18,11 @@ interface ARC[SharePred: ShareablePredicate] {
     }
 
     pred tokenCounter(x: Ref, n: Int) {
-        exists q: Real :: q < 1.0 && SharePred.p_chunk(x, 1.0-q) && own(x.v, ArcRA.tokens(n, q, 0, 0.0))
+        exists q: Real :: q < 1.0 && chunk(x, 1.0-q) && own(x.v, ArcRA.tokens(n, q, 0, 0.0))
     }
 
     pred token(x: Ref) {
-        exists q: Real :: SharePred.p_chunk(x, q) && own(x.v, ArcRA.tokens(0, 0.0, 1, q)) 
+        exists q: Real :: chunk(x, q) && own(x.v, ArcRA.tokens(0, 0.0, 1, q)) 
     }
 
     inv arcInv(x: Ref) {
@@ -41,7 +45,7 @@ interface ARC[SharePred: ShareablePredicate] {
         ghost var q: Real;
         
         unfold tokenCounter(x, n);
-        q :| q < 1.0 && SharePred.p_chunk(x, 1.0-q) && own(x.v, ArcRA.tokens(n, q, 0, 0.0));
+        q :| q < 1.0 && chunk(x, 1.0-q) && own(x.v, ArcRA.tokens(n, q, 0, 0.0));
         ghost var q1: Real := ((1.0-q)/2.0);
         ghost var a: ArcRA := ArcRA.tokens(n, q, 0, 0.0);
         ghost var b: ArcRA := ArcRA.tokens(n+1, q + q1, 1, q1);
@@ -51,15 +55,17 @@ interface ARC[SharePred: ShareablePredicate] {
             ArcRA.tokens(n+1, q + q1, 1, q1)
         );
 
-        SharePred.split(x, 1.0-q);
+        ghost var s: Ref;
+        s :| own(x.sp, AgreeRef.agree(s));
+        SharePred.split(s, 1.0-q);
         
-        assert SharePred.p_chunk(x, q1) && own(x.v, ArcRA.tokens(0, 0.0, 1, q1));
-        fold token(x);
+        assert chunk(x, q1) && own(x.v, ArcRA.tokens(0, 0.0, 1, q1));
+        fold token(x)[q := q1];
         
         assert ArcRA.frame(ArcRA.tokens(n+1, q + q1, 1, q1), ArcRA.tokens(0, 0.0, 1, q1)) == ArcRA.tokens(n+1, q + q1, 0, 0.0);
 
-        assert q+q1 < 1.0 && SharePred.p_chunk(x, 1.0-(q+q1)) && own(x.v, ArcRA.tokens(n+1, q + q1, 0, 0.0));
-        fold tokenCounter(x, n + 1);        
+        assert q+q1 < 1.0 && chunk(x, 1.0-(q+q1)) && own(x.v, ArcRA.tokens(n+1, q + q1, 0, 0.0));
+        fold tokenCounter(x, n + 1)[q := q + q1];
     }
     
     lemma token_mutate_decr(x: Ref, n: Int)
@@ -69,20 +75,22 @@ interface ARC[SharePred: ShareablePredicate] {
         ghost var q: Real;
         ghost var q1: Real;
         unfold tokenCounter(x, n);
-        q :| q < 1.0 && SharePred.p_chunk(x, 1.0-q) && own(x.v, ArcRA.tokens(n, q, 0, 0.0));
+        q :| q < 1.0 && chunk(x, 1.0-q) && own(x.v, ArcRA.tokens(n, q, 0, 0.0));
 
         unfold token(x);
-        q1 :| SharePred.p_chunk(x, q1) && own(x.v, ArcRA.tokens(0, 0.0, 1, q1));
+        q1 :| chunk(x, q1) && own(x.v, ArcRA.tokens(0, 0.0, 1, q1));
 
         fpu(x, v, 
             ArcRA.tokens(n, q, 1, q1), 
             ArcRA.tokens(n-1, q - q1, 0, 0.0)
         );
 
-        SharePred.merge(x, 1.0-q, q1);
+        ghost var s: Ref;
+        s :| own(x.sp, AgreeRef.agree(s));
+        SharePred.merge(s, 1.0-q, q1);
 
-        assert q-q1 < 1.0 && SharePred.p_chunk(x, 1.0-(q-q1)) && own(x.v, ArcRA.tokens(n-1, q-q1, 0, 0.0));
-        fold tokenCounter(x, n-1);        
+        assert q-q1 < 1.0 && chunk(x, 1.0-(q-q1)) && own(x.v, ArcRA.tokens(n-1, q-q1, 0, 0.0));
+        fold tokenCounter(x, n-1)[q := q - q1];
     }
     
     lemma token_mutate_delete_last(x: Ref)
@@ -93,10 +101,10 @@ interface ARC[SharePred: ShareablePredicate] {
         ghost var q1: Real;
 
         unfold tokenCounter(x, 1);
-        q :| q < 1.0 && SharePred.p_chunk(x, 1.0-q) && own(x.v, ArcRA.tokens(1, q, 0, 0.0));
+        q :| q < 1.0 && chunk(x, 1.0-q) && own(x.v, ArcRA.tokens(1, q, 0, 0.0));
 
         unfold token(x);
-        q1 :| SharePred.p_chunk(x, q1) && own(x.v, ArcRA.tokens(0, 0.0, 1, q1));
+        q1 :| chunk(x, q1) && own(x.v, ArcRA.tokens(0, 0.0, 1, q1));
 
         fpu(x, v, 
             ArcRA.tokens(1, q, 1, q1), 
@@ -115,16 +123,16 @@ interface ARC[SharePred: ShareablePredicate] {
     {
         var x: Ref;
         
-        x := new(c: 1, v: ArcRA.tokens(1, 0.5, 1, 0.5));
-        SharePred.allocate(x);
+        val s: Ref := SharePred.allocate();
+        x := new(c: 1, v: ArcRA.tokens(1, 0.5, 1, 0.5), Ch.sp: AgreeRef.agree(s));
 
-        SharePred.split(x, 1.0);
+        SharePred.split(s, 1.0);
 
-        assert SharePred.p_chunk(x, 0.5) && own(x.v, ArcRA.tokens(0, 0.0, 1, 0.5));
-        fold token(x);
+        assert chunk(x, 0.5) && own(x.v, ArcRA.tokens(0, 0.0, 1, 0.5));
+        fold token(x)[q := 0.5];
 
-        assert 0.5 < 1.0 && SharePred.p_chunk(x, 1.0-0.5) && own(x.v, ArcRA.tokens(1, 0.5, 0, 0.0));
-        fold tokenCounter(x, 1);
+        assert 0.5 < 1.0 && chunk(x, 1.0-0.5) && own(x.v, ArcRA.tokens(1, 0.5, 0, 0.0));
+        fold tokenCounter(x, 1)[q := 0.5];
         fold arcInv(x);
         return x;
     }

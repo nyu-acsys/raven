@@ -57,7 +57,7 @@ module BarrierClient[N: NumThreads] {
             exists n1: Int, n2: Int :: own(x.gh, frag_l(f, n1, n2))
         }
 
-        proc allocate(x: Ref)
+        proc allocate() returns (x: Ref)
             requires p()
             ensures p_chunk(x, 1.0)
         {
@@ -118,7 +118,7 @@ module BarrierClient[N: NumThreads] {
             exists n1: Int, n2: Int :: own(x.gh, frag_r(f, n1, n2))
         }
 
-        proc allocate(x: Ref)
+        proc allocate() returns (x: Ref)
             requires p()
             ensures p_chunk(x, 1.0)
         {
@@ -351,8 +351,13 @@ module BarrierClient[N: NumThreads] {
         }
     }
 
+    // The tokens' shared predicates live at l.
+    inline pred chunks_at(l: Ref) {
+        own(l.BR.Tk1.Ch.sp, BR.Tk1.Ch.AgreeRef.agree(l)) && own(l.BR.Tk2.Ch.sp, BR.Tk2.Ch.AgreeRef.agree(l))
+    }
+
     proc client_thread(l: Ref, lb: Ref)
-        requires counter_inv(l) && BR.is_barrier(lb, l)
+        requires counter_inv(l) && BR.is_barrier(lb, l) && chunks_at(l)
         requires BR.Tk1.token(l)
         ensures BR.Tk2.token(l)
     {
@@ -380,7 +385,7 @@ module BarrierClient[N: NumThreads] {
     }
 
     proc client_run(l: Ref, lb: Ref, n: Int)
-        requires counter_inv(l) && BR.is_barrier(lb, l)
+        requires counter_inv(l) && BR.is_barrier(lb, l) && chunks_at(l)
         requires n >= 0 && BR.Tk1.token_iter(l, n)
         ensures true
     {
@@ -401,7 +406,9 @@ module BarrierClient[N: NumThreads] {
             ctr: 0, 
             gh: CLRA.comp(auth_l(0, 0), frag_l(1.0, 0, 0)),
             BR.Tk1.v: TokenRA.noToken(1.0),
-            BR.Tk2.v: TokenRA.noToken(1.0)
+            BR.Tk2.v: TokenRA.noToken(1.0),
+            BR.Tk1.Ch.sp: BR.Tk1.Ch.AgreeRef.agree(l),
+            BR.Tk2.Ch.sp: BR.Tk2.Ch.AgreeRef.agree(l)
         );
         fold counter_inv(l)[n1 := 0, n2 := 0, b := true];
 

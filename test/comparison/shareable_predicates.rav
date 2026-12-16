@@ -3,7 +3,8 @@ interface ShareablePredicate {
 
     pred p_chunk(x: Ref, f: Real)
 
-    proc allocate(x: Ref)
+    // The chunks live at a fresh reference.
+    proc allocate() returns (x: Ref)
         requires p()
         ensures p_chunk(x, 1.0)
 
@@ -28,4 +29,15 @@ interface ShareablePredicate {
         requires p_chunk(x, f)
         requires f > 1.0
         ensures false
+}
+
+// The chunks of a shared predicate that belong to an object x: the predicate's reference,
+// which allocate returned, is recorded at x by agreement.
+module SharedChunks[P: ShareablePredicate] {
+    module AgreeRef = Library.Agree[Ref]
+    ghost field sp: AgreeRef
+
+    inline pred chunk(x: Ref, f: Real) {
+        exists s: Ref :: own(x.sp, AgreeRef.agree(s)) && P.p_chunk(s, f)
+    }
 }

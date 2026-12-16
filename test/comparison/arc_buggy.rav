@@ -9,16 +9,20 @@ interface ARC {
 
     module SharePred: ShareablePredicate
 
+    // x's chunks of the shared predicate.
+    module Ch = SharedChunks[SharePred]
+    import Ch._
+
     inline pred noTokens(x: Ref) {
         own(x.v, ArcRA.noToken)
     }
 
     pred tokenCounter(x: Ref, n: Int) {
-        exists q: Real :: q < 1.0 && SharePred.p_chunk(x, 1.0-q) && own(x.v, ArcRA.tokens(n, q, 0, 0.0))
+        exists q: Real :: q < 1.0 && chunk(x, 1.0-q) && own(x.v, ArcRA.tokens(n, q, 0, 0.0))
     }
 
     pred token(x: Ref) {
-        exists q: Real :: SharePred.p_chunk(x, q) && own(x.v, ArcRA.tokens(0, 0.0, 1, q)) 
+        exists q: Real :: chunk(x, q) && own(x.v, ArcRA.tokens(0, 0.0, 1, q)) 
     }
 
     inv arcInv(x: Ref) {
@@ -47,7 +51,9 @@ interface ARC {
             ArcRA.tokens(n+1, q+q1, 1, q1)
         );
 
-        SharePred.split(x, 1.0-q);
+        ghost var s: Ref;
+        s :| own(x.sp, AgreeRef.agree(s));
+        SharePred.split(s, 1.0-q);
         
         fold token(x)[q := q1];
         fold tokenCounter(x, n + 1)[q := q+q1];
@@ -66,7 +72,9 @@ interface ARC {
             ArcRA.tokens(n-1, q - q1, 0, 0.0)
         );
 
-        SharePred.merge(x, 1.0-q, q1);
+        ghost var s: Ref;
+        s :| own(x.sp, AgreeRef.agree(s));
+        SharePred.merge(s, 1.0-q, q1);
         fold tokenCounter(x, n-1)[q := q-q1];
     }
     
@@ -84,8 +92,10 @@ interface ARC {
             ArcRA.noToken
         );
 
-        SharePred.merge(x, 1.0-q, q1);
-        SharePred.destroyShareable(x);
+        ghost var s: Ref;
+        s :| own(x.sp, AgreeRef.agree(s));
+        SharePred.merge(s, 1.0-q, q1);
+        SharePred.destroyShareable(s);
     }
 
     proc mk_arc() 
@@ -95,9 +105,9 @@ interface ARC {
     {
         var x: Ref;
         
-        x := new(c: 1, v: ArcRA.tokens(1, 0.5, 1, 0.5));
-        SharePred.allocate(x);
-        SharePred.split(x, 1.0);
+        val s: Ref := SharePred.allocate();
+        x := new(c: 1, v: ArcRA.tokens(1, 0.5, 1, 0.5), Ch.sp: AgreeRef.agree(s));
+        SharePred.split(s, 1.0);
 
         fold token(x)[q := 0.5];
         fold tokenCounter(x, 1)[q := 0.5];

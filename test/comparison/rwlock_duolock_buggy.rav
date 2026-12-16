@@ -17,7 +17,7 @@ module RWLockDuoLock[SharedPred: ShareablePredicate] {
     rep type T = Ref
 
     pred resource(r: T) {
-      SharedPred.p_chunk(r, 1.0)
+      Tk.Ch.chunk(r, 1.0)
     }
   }
 
@@ -54,8 +54,8 @@ module RWLockDuoLock[SharedPred: ShareablePredicate] {
     requires SharedPred.p()
     ensures is_rwlock(l)
   {
-    l := new(ctr: 0, lkA_fld: null, lkB_fld: null, Tk.v: TokenRA.noToken(1.0));
-    SharedPred.allocate(l);
+    val s: Ref := SharedPred.allocate();
+    l := new(ctr: 0, lkA_fld: null, lkB_fld: null, Tk.v: TokenRA.noToken(1.0), Tk.Ch.sp: Tk.Ch.AgreeRef.agree(s));
     fold LkAResource.resource(l);
     var lkA_ref := LkA.create(l);
     
@@ -125,7 +125,7 @@ module RWLockDuoLock[SharedPred: ShareablePredicate] {
 
   proc upgrade_reader(l: Ref, implicit ghost lkA_ref': Ref, implicit ghost lkB_ref': Ref)
     requires is_rwlock(l, lkA_ref', lkB_ref') && token(l)
-    ensures SharedPred.p_chunk(l, 1.0) && LkA.locked(lkA_ref')
+    ensures Tk.Ch.chunk(l, 1.0) && LkA.locked(lkA_ref')
   {
     var lkA_ref: Ref := l.lkA_fld;
     var lkB_ref: Ref := l.lkB_fld;
@@ -159,7 +159,7 @@ module RWLockDuoLock[SharedPred: ShareablePredicate] {
 
   proc acquire_writer(l: Ref, implicit ghost lkA_ref': Ref, implicit ghost lkB_ref': Ref)
     requires is_rwlock(l, lkA_ref', lkB_ref')
-    ensures SharedPred.p_chunk(l, 1.0) && LkA.locked(lkA_ref')
+    ensures Tk.Ch.chunk(l, 1.0) && LkA.locked(lkA_ref')
   {
     var lkA_ref: Ref := l.lkA_fld;
     var lkB_ref: Ref := l.lkB_fld;
@@ -169,7 +169,7 @@ module RWLockDuoLock[SharedPred: ShareablePredicate] {
   }
 
   proc release_writer(l: Ref, implicit ghost lkA_ref': Ref, implicit ghost lkB_ref': Ref)
-    requires is_rwlock(l, lkA_ref', lkB_ref') && LkA.locked(lkA_ref') && SharedPred.p_chunk(l, 1.0)
+    requires is_rwlock(l, lkA_ref', lkB_ref') && LkA.locked(lkA_ref') && Tk.Ch.chunk(l, 1.0)
     ensures true
   {
     var lkA_ref: Ref := l.lkA_fld;
