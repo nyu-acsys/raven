@@ -1,0 +1,31 @@
+// A crash condition of a functor parameter's abstract predicate: the step that consumes
+// the parameter's precondition may change it, so the crash point after the step is
+// checked, and the default proof fails there.
+interface Cl {
+  durable pred pre(x: Int)
+  pred post(x: Int)
+  durable pred cr(x: Int)
+
+  lemma pre_crash(x: Int)
+    requires pre(x)
+    ensures cr(x)
+
+  lemma step(x: Int)
+    requires pre(x)
+    ensures post(x)
+}
+
+module L[C: Cl] {
+  proc noop() { }
+
+  proc op(x: Int)
+    requires C.pre(x)
+    ensures C.post(x)
+    crashes C.cr(x)
+    crashes with { C.pre_crash(x); }
+  {
+    noop();
+    C.step(x);
+    noop();
+  }
+}

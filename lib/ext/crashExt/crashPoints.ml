@@ -144,8 +144,12 @@ let find_callable (qi : qual_ident) : Callable.t option Rewriter.t =
       let+ symbol = Rewriter.Symbol.reify symbol in
       match symbol with Module.CallDef callable -> Some callable | _ -> None)
 
+(** The family of the abstract predicates: a lemma may turn one into any resources. *)
+let abstract_family = QualIdent.from_ident (Ident.make Loc.dummy "$abstract" 0)
+
 (** The resource families an assertion depends on: its fields, predicates and invariants,
-    and those of the bodies of its predicates, which a proof may fold or unfold. *)
+    and those of the bodies of its predicates, which a proof may fold or unfold; with
+    [abstract_family] for a predicate without a body. *)
 let families (e : expr) : QualIdentSet.t Rewriter.t =
   let open Rewriter.Syntax in
   let rec names acc (e : expr) =
@@ -171,9 +175,14 @@ let families (e : expr) : QualIdentSet.t Rewriter.t =
                   call_def = FuncDef { func_body = Some body };
                 } ->
                 collect (Set.add fams name) body
-            | Module.CallDef { call_decl = { call_decl_kind = Pred | Invariant; _ }; _ }
-              ->
-                Rewriter.return (Set.add fams name)
+            | Module.CallDef
+                { call_decl = { call_decl_kind = Pred | Invariant; _ }; call_def } ->
+                let fams = Set.add fams name in
+                begin match call_def with
+                | FuncDef { func_body = None } ->
+                    Rewriter.return (Set.add fams abstract_family)
+                | _ -> Rewriter.return fams
+                end
             | _ -> Rewriter.return fams))
   in
   collect (Set.empty (module QualIdent)) e
@@ -256,7 +265,15 @@ let initial =
     guard_vars = [];
   }
 
-let touches ctx fams = not (Set.is_empty (Set.inter fams ctx.condition_families))
+(** Whether resources of the families [fams] may bear on the condition: a shared family,
+    or an abstract predicate on either side. *)
+let touches ctx fams =
+  let abstract s = Set.mem s abstract_family in
+  (not (Set.is_empty (Set.inter fams ctx.condition_families)))
+  || (not (Set.is_empty fams))
+     && (not (Set.is_empty ctx.condition_families))
+     && (abstract fams || abstract ctx.condition_families)
+
 let current_loans state = Option.value state.loans ~default:[]
 
 (** Whether a step may change what the checks need: with loans outstanding, any step. *)
