@@ -191,24 +191,24 @@ module SmtSession = struct
     in
     spawn ?log_out_chan ?cancellation ~timeout ~response_timeout ()
 
-  let write_text ?(log = true) session text =
-    let state = session.solver_state in
-    if state.closed then
-      Error.internal_error Loc.dummy "Cannot write to a closed SMT session";
-    let fail_write exn =
-      Error.internal_error Loc.dummy
-        ("Failed to write SMT session output: " ^ Exn.to_string exn)
-    in
-    Option.iter
-      (if log then state.log_out_chan else None)
-      ~f:(fun out_chan ->
+  let fail_write exn =
+    Error.internal_error Loc.dummy
+      ("Failed to write SMT session output: " ^ Exn.to_string exn)
+
+  let log_text session text =
+    Option.iter session.solver_state.log_out_chan ~f:(fun out_chan ->
         match
           Result.try_with (fun () ->
               Stdio.Out_channel.output_string out_chan text;
               Stdio.Out_channel.flush out_chan)
         with
         | Ok () -> ()
-        | Error exn -> fail_write exn);
+        | Error exn -> fail_write exn)
+
+  let write_text session text =
+    let state = session.solver_state in
+    if state.closed then
+      Error.internal_error Loc.dummy "Cannot write to a closed SMT session";
     let rec output offset =
       if offset < String.length text then
         match
@@ -221,7 +221,11 @@ module SmtSession = struct
         | Error (Unix.Unix_error (Unix.EINTR, _, _)) -> output offset
         | Error exn -> fail_write exn
     in
-    if not session.behind then output 0
+    (* A solver behind gets the text when it is renewed, and so does the log. *)
+    if not session.behind then begin
+      log_text session text;
+      output 0
+    end
 
   let write_command session cmd = write_text session (SmtLibAst.command_to_string cmd)
 
@@ -332,16 +336,16 @@ module SmtSession = struct
     | Error (Io_error exn) ->
         Error.internal_error Loc.dummy ("Failed to read Z3 output: " ^ Exn.to_string exn)
 
-  (** Sends the session's scopes and commands to its solver again, which the log already
-      has, of the commands of symbols only those of the symbols it [replays]. *)
+  (** Sends the session's scopes and commands to its solver again, of the commands of
+      symbols only those of the symbols it [replays]. *)
   let replay session =
     let replayed ({ owners; _ } : entry) =
       List.is_empty owners || List.exists owners ~f:session.replays
     in
     List.iteri (List.rev session.trail) ~f:(fun depth level ->
-        if depth > 0 then write_text ~log:false session (command_to_string (mk_push 1));
+        if depth > 0 then write_text session (command_to_string (mk_push 1));
         List.iter (List.rev level) ~f:(fun entry ->
-            if replayed entry then write_text ~log:false session entry.text))
+            if replayed entry then write_text session entry.text))
 
   (** Starts a new epoch, guarded by a fresh literal: the assertions of the current one
       are retired until the current scope is closed. *)
@@ -360,7 +364,7 @@ module SmtSession = struct
                  not (Option.exists entry.assertion ~f:(fun a -> a.epoch_guarded))));
       write_text session
         (SmtLibAst.comment_to_string "A reset solver replays the commands a cut keeps");
-      write_text ~log:false session "(reset)\n";
+      write_text session "(reset)\n";
       replay session
     end;
     session.checks <- session.checks + 1;
@@ -393,6 +397,7 @@ module SmtSession = struct
     write_text session
       (SmtLibAst.comment_to_string
          "Z3 did not respond in time: a new process replays the commands above");
+    log_text session "(reset)\n";
     replay session
 
   (** Resets the solver and replays the session's scopes and commands, so that what the
@@ -408,7 +413,7 @@ module SmtSession = struct
            (if Option.is_some keep then
               "A reset solver replays the commands above that the next check can use"
             else "A reset solver replays the commands above"));
-      write_text ~log:false session "(reset)\n";
+      write_text session "(reset)\n";
       replay session
     end
 
