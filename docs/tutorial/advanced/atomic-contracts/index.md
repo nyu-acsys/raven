@@ -99,7 +99,7 @@ manipulated by four ghost statements:
   parameters (here, just `r`), freshly rebound to whatever value currently makes the precondition
   hold. (`acquire` has one implicit parameter, hence one variable on `openAU`'s left-hand side. A
   procedure with none would write plain `openAU(phi);`, and one with several would list all of
-  them.)
+  them. This is the only way a procedure can assign its parameters.)
 - **`abortAU(phi)`** closes that step by re-establishing the same precondition and handing the
   resources back unchanged. It is used here because drawing a ticket number via `cas` isn't yet
   the actual linearization point of `acquire`, so nothing observable has happened yet.

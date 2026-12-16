@@ -27,10 +27,15 @@ proc nested(n: Int, k: Int)
   }
 }
 
-proc reassigned(n: Int, k: Int)
+// Opening the atomic update rebinds k.
+proc reassigned(x: Ref, n: Int, implicit ghost k: Int)
   requires k > 0
+  atomic requires own(x.f, k)
+  atomic ensures own(x.f, k)
 {
-  k := 0;
+  ghost val phi := bindAU();
+  k := openAU(phi);
+  commitAU(phi, ());
   var i: Int := 0;
   while (i < n) {
     assert k > 0;

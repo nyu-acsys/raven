@@ -2918,7 +2918,13 @@ module Stmt = struct
                         else Set.add accesses (QualIdent.from_ident i_e))
               in
               accesses
-          | AUAction _ -> accesses
+          | AUAction { auaction_kind = BindAU _ } -> accesses
+          | AUAction { auaction_kind = OpenAU { token; proc_args; lhs; _ } } ->
+              scan_expr_list accesses ((token :: proc_args) @ lhs)
+          | AUAction { auaction_kind = AbortAU { token; proc_args } } ->
+              scan_expr_list accesses (token :: proc_args)
+          | AUAction { auaction_kind = CommitAU { token; proc_args; proc_rets } } ->
+              scan_expr_list accesses ((token :: proc_args) @ proc_rets)
           | Fpu fpu_desc -> (
               match fpu_desc.fpu_old_val with
               | None -> scan_expr_list accesses [ fpu_desc.fpu_ref; fpu_desc.fpu_new_val ]
@@ -3010,12 +3016,13 @@ module Stmt = struct
               List.filter_map use_witnesses_or_binds ~f:(fun (name, _) ->
                   if use_binding_is_init use name then None else Some name)
           | Use _ -> []
+          | AUAction { auaction_kind = OpenAU { lhs; _ } } ->
+              List.filter_map lhs ~f:(function
+                | App (Var qi, [], _) when List.is_empty qi.qual_path -> Some qi.qual_base
+                | _ -> None)
           | AUAction _ -> []
-          | Fpu fpu_desc -> (
-              match fpu_desc.fpu_ref with
-              | App (Expr.Var qi, _, _) ->
-                  if List.is_empty qi.qual_path then [ qi.qual_base ] else []
-              | _ -> [])
+          (* A frame-preserving update changes the heap, not its reference. *)
+          | Fpu _ -> []
           (* TODO: Implement an API call for vars_modified *)
           | BasicStmtExt (stmt_ext, expr_list) ->
               basic_stmt_ext_local_vars_modified stmt_ext expr_list
@@ -3562,7 +3569,12 @@ module Callable = struct
       call_decl_name = name;
       call_decl_source_name = None;
       call_decl_alias = alias;
-      call_decl_formals = formals;
+      (* Parameters are values, but a loop's, which its procedure's body updates. *)
+      call_decl_formals =
+        (if is_loop then formals
+         else
+           List.map formals ~f:(fun (formal : Type.var_decl) ->
+               { formal with var_const = true }));
       call_decl_returns = returns;
       call_decl_locals = locals;
       call_decl_precond = precond;

@@ -377,8 +377,8 @@ the application is rejected with `Incompatible module namespace contracts`.
 **Limitations.** Contracts are conservative in three ways:
 
 - Across a module boundary, instances are told apart only by the precondition of the generic
-  callable, and only if they are named by formals that its body never assigns. Otherwise,
-  separation is a property of invariant declarations. In
+  callable, and only if they are named by formals that its body never rebinds with `openAU`.
+  Otherwise, separation is a property of invariant declarations. In
   [`broken/namespace_instances.rav`](./broken/namespace_instances.rav), the functor opens
   `cell(y)` through a local copy of `y`, so its application is rejected, although the same code
   verifies against the module directly. Applications inside other functors are always checked

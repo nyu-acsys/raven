@@ -1,9 +1,10 @@
 module Fink = Library.Frac[Int]
 ghost field plink: Fink
 
-proc unghosting(b: Bool, x: Ref) 
+proc unghosting(b0: Bool, x: Ref) 
   requires own(x, plink, Fink.frac_chunk(10, 1.0)) 
 {
+  var b: Bool := b0;
   while (!b)
     invariant b ? 
       own(x, plink, Fink.frac_chunk(11, 1.0)) : 

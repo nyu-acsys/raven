@@ -6,6 +6,7 @@ module M {
   proc p(x: T) {
     var y: Ref;
     y := new(f: 1);
-    x := 1;
+    var z: T := x;
+    z := 1;
   }
 }

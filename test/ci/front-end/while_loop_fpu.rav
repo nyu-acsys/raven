@@ -7,10 +7,11 @@ module T {
   val frac_val2: Library.Fraction := Library.Fraction.frac(0.5)
 }
 
-proc unghosting(b: Bool, x: Ref) 
+proc unghosting(b0: Bool, x: Ref) 
   requires own(x, plink, Fink.frac_chunk(10, 1.0)) 
   requires own(x, T.blink, T.frac_val1)
 {
+  var b: Bool := b0;
   while (!b || !b)
     invariant own(x, plink, Fink.frac_chunk(10, 1.0)) 
             && own(x, T.blink, T.frac_val2)

@@ -1,4 +1,5 @@
-// A formal the body writes does not determine the instance, so it is checked per declaration.
+// A variable the body writes does not determine the instance, so it is checked per
+// declaration.
 field f: Int
 inv cell(x: Ref) { own(x.f, 0, 1.0) }
 
@@ -20,10 +21,11 @@ module Worker[P: Sig] {
   proc work(x: Ref, y: Ref, z: Ref)
     requires cell(y) && cell(z) && P.shared(x) && x != y
   {
-    y := z;
-    unfold cell(y);
+    var w: Ref := y;
+    w := z;
+    unfold cell(w);
     P.touch(x);
-    fold cell(y);
+    fold cell(w);
   }
 }
 module Applied = Worker[Actual]

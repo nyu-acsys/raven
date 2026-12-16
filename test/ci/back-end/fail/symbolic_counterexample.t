@@ -70,11 +70,11 @@ A counterexample shows the arm its path takes at each conditional: on a path of 
 or one joined after the conditional or at a cut.
 
   $ dune exec -- raven --shh --backend=symbolic --counterexamples --only=branched ./symbolic_counterexample.rav 2>&1 | grep -F Branch
-  [Error] Branch: then at line 49
-  [Error] Branch: skipped at line 50
+  [Error] Branch: then at line 50
+  [Error] Branch: skipped at line 51
   $ dune exec -- raven --shh --backend=symbolic --symbolic-joins --counterexamples --only=branched_at_cut ./symbolic_counterexample.rav 2>&1 | grep -F Branch
-  [Error] Branch: then at line 63
-  [Error] Branch: else at line 64
+  [Error] Branch: then at line 64
+  [Error] Branch: else at line 65
 
 The ordinary failure diagnostic has no counterexample information.
 

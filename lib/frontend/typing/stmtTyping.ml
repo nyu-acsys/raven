@@ -429,9 +429,10 @@ let check_au_action (call_decl : Callable.call_decl) (assign_lhs : qual_ident li
       else unknown_au_action_error loc qual_ident
   | _ -> missing_arguments_error loc qual_ident
 
-(** The variable [orig_qual_ident] assigned to, with its declaration. *)
+(** The variable [orig_qual_ident] assigned to, with its declaration. Of the values, only
+    the parameters [rebinds] may be assigned. *)
 let get_assign_lhs ~is_ghost_scope disam_tbl ~is_init ?(is_ghost_cmd = false)
-    orig_qual_ident =
+    ?(rebinds : var_decl list = []) orig_qual_ident =
   let open Rewriter.Syntax in
   let* qual_ident = disambiguate_ident orig_qual_ident disam_tbl in
   let* qual_ident, symbol = Rewriter.resolve_and_find qual_ident in
@@ -440,7 +441,10 @@ let get_assign_lhs ~is_ghost_scope disam_tbl ~is_init ?(is_ghost_cmd = false)
   | VarDef { var_decl; _ } when (is_ghost_scope || is_ghost_cmd) && not var_decl.var_ghost
     ->
       ghost_assign_var_error (QualIdent.to_loc qual_ident) orig_qual_ident
-  | VarDef { var_decl; _ } when (not var_decl.var_const) || is_init ->
+  | VarDef { var_decl; _ }
+    when (not var_decl.var_const) || is_init
+         || List.exists rebinds ~f:(fun (param : var_decl) ->
+             Ident.equal param.var_name var_decl.var_name) ->
       (qual_ident, var_decl)
   | _ ->
       cannot_assign_error (QualIdent.to_loc qual_ident) (Symbol.kind symbol)
@@ -666,12 +670,19 @@ and check_assign (assign_desc : Stmt.assign_desc) (call_decl : Callable.call_dec
     match claimed with
     | Some res -> Rewriter.return res
     | None -> (
+        (* Opening an atomic update rebinds the procedure's implicit parameters. *)
+        let rebinds =
+          match assign_desc.assign_rhs with
+          | App (Var qi, _, _) when QualIdent.(qi = from_ident Predefs.openAU_ident) ->
+              List.filter call_decl.call_decl_formals ~f:(fun param -> param.var_implicit)
+          | _ -> []
+        in
         (* The targets, with their declarations. *)
         let* assign_lhs, var_decls_lhs =
           Rewriter.List.fold_right assign_desc.assign_lhs ~init:([], [])
             ~f:(fun orig_qual_ident (assign_lhs, var_decls_lhs) ->
               let+ qual_ident, var_decl =
-                get_assign_lhs ~is_ghost_scope disam_tbl orig_qual_ident
+                get_assign_lhs ~is_ghost_scope disam_tbl orig_qual_ident ~rebinds
                   ~is_init:assign_desc.assign_is_init
               in
               (qual_ident :: assign_lhs, var_decl :: var_decls_lhs))

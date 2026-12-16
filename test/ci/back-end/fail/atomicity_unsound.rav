@@ -9,9 +9,10 @@ proc p(x: Ref, y: Ref)
   requires test(x)
 {
   var z: Ref;
-  unfold test(x);
-  z := x;
-  x := y;
-  fold test(x);
+  var w: Ref := x;
+  unfold test(w);
+  z := w;
+  w := y;
+  fold test(w);
   z.f := 3;
 }

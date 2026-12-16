@@ -22,8 +22,7 @@ module Recursive {
     if (todo != {}) {
       ghost val r := choose(todo)
       r.snap := n + 1
-      todo := todo -- {r}
-      todo2 := bump_all_manual(n, regs, todo)
+      todo2 := bump_all_manual(n, regs, todo -- {r})
     }
   }
 }

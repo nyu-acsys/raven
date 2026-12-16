@@ -138,7 +138,8 @@ module MCSLock[R: LockResource] :> QueueLock[R] {
     }
   }
 
-  proc wait_for_succ(l: Ref, node: Ref, implicit ghost r: R, implicit ghost ghost_l: Ref)
+  proc wait_for_succ(l: Ref, node: Ref, implicit ghost r: R)
+    returns (ghost ghost_l: Ref)
     requires waiting_loc_inv(l, node, r)
     requires own(node.token, frac_chunk((node, true), 0.5))
     ensures exists l2: Ref :: own(node.next, l2) && l2 != null &&
@@ -150,7 +151,7 @@ module MCSLock[R: LockResource] :> QueueLock[R] {
 
     if (node_next == null) {
       fold waiting_loc_inv(l, node, r)[b_choice := false, ghost_l := null];
-      wait_for_succ(l, node, r, ghost_l);
+      ghost_l := wait_for_succ(l, node, r);
     } else {
       fold waiting_loc_inv(l, node, r)[b_choice := true, ghost_l := null];
     }
@@ -182,7 +183,7 @@ module MCSLock[R: LockResource] :> QueueLock[R] {
       } else {
         fold is_lock(l, r);
 
-        wait_for_succ(l, node, r, ghost_l);
+        ghost_l := wait_for_succ(l, node, r);
       }
     } else {
       fold waiting_loc_inv(l, node, r)[b_choice := true, ghost_l := null];

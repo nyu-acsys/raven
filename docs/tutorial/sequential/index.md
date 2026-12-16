@@ -183,7 +183,8 @@ change. You'll see it starting in Part 2, in patterns like `val x := c.count` fo
 heap read. The difference is more than documentation, because Raven checks it: reassigning a
 `val` is a `[Type Error] Cannot assign to value x`, not a warning. Prefer `val` when nothing
 later needs to change the binding. It signals to both the reader and the tool that this value is
-fixed for the rest of its scope.
+fixed for the rest of its scope. A procedure's parameters are values too: its body cannot assign
+them.
 
 `afterHits` proves the same fact as `bumpN`, recursively. The clause `decreases n` asks Raven
 to check that the recursive calls terminate. Without it, Raven still verifies the function but
@@ -196,9 +197,9 @@ proof burden is on you rather than on Raven's automation. A `while` loop needs a
 true before the loop and after every iteration, and that is strong enough to imply the
 postcondition when combined with the loop's exit condition. Try deleting `invariant r == c + i`
 and re-verifying. You'll get "This loop invariant may not be maintained," because `0 <= i <= n`
-alone says nothing about what `r` actually is. The loop does keep the pure preconditions on
-parameters that the procedure never assigns, such as `c >= 0 && n >= 0` here, so an invariant
-need not restate them, but it must restate any other fact established before the loop.
+alone says nothing about what `r` actually is. The loop does keep the procedure's pure
+preconditions on its parameters, such as `c >= 0 && n >= 0` here, so an invariant need not
+restate them, but it must restate any other fact established before the loop.
 
 ## A more interesting termination measure {#sec:termination-measure}
 

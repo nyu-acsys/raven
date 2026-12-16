@@ -44,8 +44,9 @@ proc ghost_elsewhere(r: Ref, s: Ref)
   exhale own(s.g, 2);
 }
 
-proc branched(x: Int)
+proc branched(x0: Int)
 {
+  var x: Int := x0;
   if (x > 0) {
     if (x > 5) {
       x := 0;

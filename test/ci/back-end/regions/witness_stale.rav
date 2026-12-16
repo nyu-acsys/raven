@@ -5,7 +5,8 @@ lemma bad(ghost x: Int, y: Int)
   requires root(x) && root(y) && witness(y)
   opens root(x)
 {
-  unfold witness(y)[x := v];
-  unfold root(x);
-  fold root(x);
+  ghost var z: Int := x;
+  unfold witness(y)[z := v];
+  unfold root(z);
+  fold root(z);
 }

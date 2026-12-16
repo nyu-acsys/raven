@@ -4,10 +4,10 @@ lemma bad(ghost x: Int, y: Int)
   requires root(x) && root(y)
   opens root(x)
 {
-  ghost var saved: Int := x;
-  unfold root(x);
-  x := y;
-  fold root(saved);
-  unfold child(x, 0);
-  fold child(x, 0);
+  ghost var z: Int := x;
+  unfold root(z);
+  z := y;
+  fold root(x);
+  unfold child(z, 0);
+  fold child(z, 0);
 }
