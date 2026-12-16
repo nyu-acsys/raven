@@ -70,6 +70,15 @@ module WalSpec {
   ghost field ctoks: Keys
 
   val wkey: Int = -1
+
+  // A client's pin of the latest transaction, on the handle: the latest disk, and for each
+  // address the transaction from which it holds. A client that keeps appends out while it
+  // reads, such as GoJournal's commit lock, holds half.
+  type Pin = data {
+    case pin(pd: Map[Int, Int], pf: Map[Int, Int])
+  }
+
+  ghost field cpin: Pin
 }
 
 // The client of the log: Perennial's is_wal P. The client's resources res(w, s) at the
@@ -93,12 +102,13 @@ interface WalClient {
 
   lemma restore(w: Ref, s: LS)
     requires res_crash(s) && own(w.ctoks, Keys.set({ k: Int :: 0 <= k }))
-    ensures res(w, s)
+    requires exists p: Pin :: own(w.cpin, p)
+    ensures res(w, s) && (exists p: Pin :: own(w.cpin, p, 0.5))
 
   // MemAppend: the transaction s.sn at pos with the k updates xa, xv, deposited under the
   // key d of the log's invariant; the crash condition append_crash.
-  durable pred append_pre(w: Ref, x: A, k: Int, xa: Map[Int, Int], xv: Map[Int, Int])
-  durable pred append_post(w: Ref, x: A, tid: Int, pos: Int, d: Int)
+  pred append_pre(w: Ref, x: A, k: Int, xa: Map[Int, Int], xv: Map[Int, Int])
+  pred append_post(w: Ref, x: A, tid: Int, pos: Int, d: Int)
   durable pred append_crash(w: Ref, x: A)
 
   lemma append_step(w: Ref, x: A, s: LS, pos: Int, k: Int, xa: Map[Int, Int],
@@ -137,8 +147,8 @@ interface WalClient {
     ensures flush_crash(w, x, tid)
 
   // ReadMem of a: the latest value, or a miss.
-  durable pred read_pre(w: Ref, x: A, a: Int)
-  durable pred read_post(w: Ref, x: A, a: Int, v: Int, ok: Bool)
+  pred read_pre(w: Ref, x: A, a: Int)
+  pred read_post(w: Ref, x: A, a: Int, v: Int, ok: Bool)
   durable pred read_crash(w: Ref, x: A, a: Int)
 
   lemma hit_step(w: Ref, x: A, s: LS, a: Int)
@@ -159,8 +169,8 @@ interface WalClient {
     ensures read_crash(w, x, a)
 
   // ReadInstalled of a: the value at a transaction at or past the installed bound.
-  durable pred installed_pre(w: Ref, x: A, a: Int)
-  durable pred installed_post(w: Ref, x: A, a: Int, v: Int)
+  pred installed_pre(w: Ref, x: A, a: Int)
+  pred installed_post(w: Ref, x: A, a: Int, v: Int)
   durable pred installed_crash(w: Ref, x: A, a: Int)
 
   lemma installed_pre_crash(w: Ref, x: A, a: Int)
@@ -1687,6 +1697,7 @@ module WalLog[C: WalClient] {
     returns (w: Ref, c: Ref)
     requires wal_crash() && Circ.circ_crash()
     ensures is_wal(w) && own(w.ctoks, Keys.set({wkey})) && Circ.circ_inv(c)
+    ensures exists p: Pin :: own(w.cpin, p, 0.5)
     ensures own(c.Circ.ctok, true) && logger_tok(w, c) && installer_tok(w, c)
     crashes wal_crash() && Circ.circ_crash()
     opens Circ.circ_inv(_), wal_inv(_)
@@ -1724,7 +1735,8 @@ module WalLog[C: WalClient] {
              lgst: lg(false, false, e1, e1, xa, xv), lde: e1,
              igst: ins(false, false, s1, s1, s1, gs, lp, xa, xv), istart: s1,
              tpm: TP.auth_frag(TS.set(txns(s2.sn, s2.stp)), TS.set(txns(s2.sn, s2.stp))),
-             ctoks: Keys.set({ k: Int :: k == wkey || 0 <= k }));
+             ctoks: Keys.set({ k: Int :: k == wkey || 0 <= k }),
+             cpin: pin({ a: Int :: 0 }, { a: Int :: 0 }));
     loc(whdr).lst := s2;
     C.restore(w, s2);
     fold log_state(w, s2);
@@ -1747,6 +1759,7 @@ module WalLog[C: WalClient] {
     returns (w: Ref)
     requires wal_crash() && Circ.circ_crash()
     ensures is_wal(w) && own(w.ctoks, Keys.set({wkey}))
+    ensures exists p: Pin :: own(w.cpin, p, 0.5)
     crashes wal_crash() && Circ.circ_crash()
     opens Circ.circ_inv(_), wal_inv(_), lock_inv(_)
   {

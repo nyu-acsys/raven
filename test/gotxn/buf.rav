@@ -1,0 +1,88 @@
+// The objects of disk blocks, after go-journal's addr and buf packages. A static schema
+// gives each block one object size, its kind, in bits; an object at the flat address
+// o = blkno * nbits + off has the kind's bits of block blkno from the bit offset off.
+// Layers above see objects only through get and put and their laws.
+
+include "wal_log.rav"
+
+interface BlockObjects {
+
+  // Bits per block.
+  val nbits: Int = 32768
+
+  // The object size of block b, in bits.
+  func kind(b: Int) returns (sz: Int)
+
+  // GoJournal's addr.Flatid.
+  func flat(blkno: Int, off: Int) returns (o: Int) {
+    blkno * nbits + off
+  }
+
+  func blkof(o: Int) returns (b: Int)
+
+  // A valid object: in a valid block, at a multiple of the block's kind.
+  func obj(o: Int) returns (r: Bool)
+
+  // Object o's value in the block value b.
+  func get(b: Int, o: Int) returns (v: Int)
+
+  // The block value b with object o's bits replaced by v's: buf.Install.
+  func put(b: Int, o: Int, v: Int) returns (r: Int)
+
+  // Whether v is a value of object o's size.
+  func fits(v: Int, o: Int) returns (r: Bool)
+
+  auto lemma obj_blk()
+    ensures forall o: Int :: {obj(o)} obj(o) ==> WalSpec.valid(blkof(o))
+
+  auto lemma blk_flat()
+    ensures forall blkno: Int, off: Int :: {flat(blkno, off)}
+      0 <= off && off < nbits ==> blkof(flat(blkno, off)) == blkno
+
+  auto lemma get_fits()
+    ensures forall b: Int, o: Int :: {get(b, o)} obj(o) ==> fits(get(b, o), o)
+
+  auto lemma get_put_same()
+    ensures forall b: Int, o: Int, v: Int :: {get(put(b, o, v), o)}
+      obj(o) && fits(v, o) ==> get(put(b, o, v), o) == v
+
+  auto lemma get_put_other()
+    ensures forall b: Int, o: Int, v: Int, p: Int :: {get(put(b, o, v), p)}
+      obj(o) && obj(p) && o != p && blkof(o) == blkof(p) ==> get(put(b, o, v), p) == get(b, p)
+
+  // An object of a whole block is the block: Install then needs no read.
+  auto lemma put_whole()
+    ensures forall b: Int, o: Int, v: Int :: {put(b, o, v)}
+      obj(o) && kind(blkof(o)) == nbits && fits(v, o) ==> put(b, o, v) == v
+
+  // A bit object is 0 or 1.
+  auto lemma bit_fits()
+    ensures forall v: Int, o: Int :: {fits(v, o)}
+      obj(o) && kind(blkof(o)) == 1 ==> fits(v, o) == (v == 0 || v == 1)
+}
+
+// The objects of Ints read as bit-strings, assumed: an Int b is the bits of a natural
+// number n(b) under a bijection, get(b, o) the kind's bits of n(b) from o's offset, and
+// put replaces them. The laws hold of that reading.
+module Objs : BlockObjects {
+
+  free func kind(b: Int) returns (sz: Int)
+
+  free func blkof(o: Int) returns (b: Int)
+
+  free func obj(o: Int) returns (r: Bool)
+
+  free func get(b: Int, o: Int) returns (v: Int)
+
+  free func put(b: Int, o: Int, v: Int) returns (r: Int)
+
+  free func fits(v: Int, o: Int) returns (r: Bool)
+
+  free auto lemma obj_blk()
+  free auto lemma blk_flat()
+  free auto lemma get_fits()
+  free auto lemma get_put_same()
+  free auto lemma get_put_other()
+  free auto lemma put_whole()
+  free auto lemma bit_fits()
+}

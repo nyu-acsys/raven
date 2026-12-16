@@ -1,35 +1,43 @@
-// GoJournal's journal over the write-ahead log of wal_log.rav, for objects of a whole
-// block: the log's client JrnlRes, the object layer Obj (go-journal's obj package) and
+// GoJournal's journal over the write-ahead log of wal_log.rav, for the objects of
+// buf.rav: the log's client JrnlRes, the object layer Obj (go-journal's obj package) and
 // the journal operations Jrnl (its jrnl package), with Perennial's lifting
-// specification. A durable points-to `dpt(a, v)` is the holder's half of block a's
+// specification. A durable points-to `dpt(o, v)` is the holder's half of object o's
 // value and of the transaction from which it holds, Perennial's durable_pointsto; the
-// log's invariant holds the other halves. An operation `op` lifts durable points-to
-// into its views `view(vs, a, v)`; `durable_pred` is its volatile state `op_rep`
-// together with the lifted durable points-to. CommitWait installs the views
+// log's invariant holds the other halves. Obj's commit lock installs the objects into
+// blocks it reads under its pin of the latest disk. An operation `op` lifts durable
+// points-to into its views `view(vs, o, v)`; `durable_pred` is its volatile state
+// `op_rep` together with the lifted durable points-to. CommitWait installs the views
 // atomically: its crash condition is the footprint with either the old or the new
 // values. Abort hands the footprint back.
 //
-// Assumed, besides the disk and log models: the allocation of view cells.
+// Assumed, besides the disk and log models and the objects' laws: the allocation of view
+// cells.
 
-include "wal_log.rav"
+include "buf.rav"
 
 // The journal's resources in the log's invariant, after Perennial's heapspec: the durable
-// points-to of each home block a, half its holder's: its value jv, and the transaction jf
-// from which it holds, at or before the durable bound. A commit deposits its addresses'
-// halves at MemAppend, under a key d of the log's invariant whose record jd describes the
-// transaction; Flush hands them back with the new values. At a crash, a deposit whose
-// transaction survives takes its new values, and the holder of its key gets its halves.
-// A ReadMem miss leaves a lower bound jil on the installed transaction, for ReadInstalled.
+// points-to of each object o, half its holder's: its value jv, and the transaction jf
+// from which it holds in o's block, at or before the durable bound. A commit deposits its
+// objects' halves at MemAppend, under a key d of the log's invariant whose record jd
+// describes the transaction; Flush hands them back with the new values. At a crash, a
+// deposit whose transaction survives takes its new values, and the holder of its key
+// gets its halves. A ReadMem miss leaves a lower bound jil on the installed transaction,
+// for ReadInstalled. The log's pin holds the latest disk; the commit lock holds its other
+// half, so that the blocks it reads stay the latest until it appends.
 module JrnlRes : WalClient {
   import Disk._
   import WalSpec._
+  import Objs.obj
+  import Objs.blkof
+  import Objs.get
+  import Objs.fits
 
   module ILA = Library.Auth[Library.MaxNat]
 
   val jhdr: Int = 0
 
-  // A deposit: the transaction t with the k updates xa, its last indices xi, and its
-  // addresses' values and starting transactions before, and values after.
+  // A deposit: the transaction t with the k objects xa, their last indices xi, and their
+  // values and starting transactions before, and values after.
   type Dep = data {
     case dep(t: Int, k: Int, xa: Map[Int, Int], xi: Map[Int, Int], m0: Map[Int, Int],
              f0: Map[Int, Int], m1: Map[Int, Int])
@@ -41,29 +49,37 @@ module JrnlRes : WalClient {
   durable ghost field jkn: Int
   durable ghost field jil: ILA
 
-  func in_dep(a: Int, r: Dep) returns (b: Bool) {
-    in_txn(a, r.k, r.xa, r.xi)
+  func in_dep(o: Int, r: Dep) returns (b: Bool) {
+    in_txn(o, r.k, r.xa, r.xi)
   }
 
-  inline pred halves(a: Int, v: Int, f: Int) {
-    own(loc(a).jv, v, 0.5) && own(loc(a).jf, f, 0.5)
+  inline pred halves(o: Int, v: Int, f: Int) {
+    own(loc(o).jv, v, 0.5) && own(loc(o).jf, f, 0.5)
   }
 
   // A deposit's halves, after its transaction (b) or before.
   inline pred dep_halves(r: Dep, b: Bool) {
-    forall a: Int :: {loc(a)} in_dep(a, r) ==>
-      own(loc(a).jv, b ? r.m1[a] : r.m0[a], 0.5) && own(loc(a).jf, b ? r.t : r.f0[a], 0.5)
+    forall o: Int :: {loc(o)} in_dep(o, r) ==>
+      own(loc(o).jv, b ? r.m1[o] : r.m0[o], 0.5) && own(loc(o).jf, b ? r.t : r.f0[o], 0.5)
   }
 
   rep type A = data {
+    // A commit: its ak objects axa with values axv, last indices axi, and values and
+    // starting transactions am0, af0 before; the bk blocks bxa with values bxv and indices
+    // bxi that the commit lock built over the pinned disk apd, with bounds apf.
     case ax(ak: Int, axa: Map[Int, Int], axv: Map[Int, Int], axi: Map[Int, Int],
-            am0: Map[Int, Int], af0: Map[Int, Int])
+            am0: Map[Int, Int], af0: Map[Int, Int], apd: Map[Int, Int], apf: Map[Int, Int],
+            bk: Int, bxa: Map[Int, Int], bxv: Map[Int, Int], bxi: Map[Int, Int])
     case fx(fd: Int, fr: Dep)
-    case rx(rv: Int, rf: Int, rn: Int)
+    // A read of object ro, with value rv from rf, and lower bound rn on the installed
+    // transaction.
+    case rx(ro: Int, rv: Int, rf: Int, rn: Int)
+    // A read of a block under the commit lock, with the pin bpd, bpf, and lower bound bn.
+    case bx(bpd: Map[Int, Int], bpf: Map[Int, Int], bn: Int)
   }
 
-  // The values of the addresses not deposited hold from their starting transactions on,
-  // those of a deposit's addresses before and after its transaction.
+  // The values of the objects not deposited hold from their starting transactions on,
+  // those of a deposit's objects before and after its transaction.
   inline pred dep_ok(r: Dep, sn: Int) {
     0 <= r.t && r.t < sn && 0 <= r.k &&
     (forall i: Int :: {r.xa[i]} 0 <= i && i < r.k ==>
@@ -74,25 +90,32 @@ module JrnlRes : WalClient {
                dp: Map[Int, Dep], pq: Set[Int], n: Int) {
     0 <= s.sil && 0 <= s.sdl && s.sdl < s.sn &&
     (forall d: Int :: {d in pq} d in pq ==> 0 <= d && d < n && dep_ok(dp[d], s.sn)) &&
-    (forall a: Int :: {pa[a]} {jfm[a]}
-       valid(a) ==> 0 <= jfm[a] && jfm[a] <= s.sdl &&
-       (pa[a] == -1 || pa[a] in pq && in_dep(a, dp[pa[a]]) && jvm[a] == dp[pa[a]].m0[a] &&
-                       jfm[a] == dp[pa[a]].f0[a] && jfm[a] <= dp[pa[a]].t)) &&
-    (forall d: Int, a: Int :: {in_dep(a, dp[d])}
-       d in pq && in_dep(a, dp[d]) ==> valid(a) && pa[a] == d) &&
-    (forall a: Int, j: Int :: {s.sdk[j][a]}
-       valid(a) && jfm[a] <= j && j < s.sn ==>
-       s.sdk[j][a] == (pa[a] == -1 || j < dp[pa[a]].t ? jvm[a] : dp[pa[a]].m1[a]))
+    (forall o: Int :: {pa[o]} {jfm[o]}
+       obj(o) ==> 0 <= jfm[o] && jfm[o] <= s.sdl &&
+       (pa[o] == -1 || pa[o] in pq && in_dep(o, dp[pa[o]]) && jvm[o] == dp[pa[o]].m0[o] &&
+                       jfm[o] == dp[pa[o]].f0[o] && jfm[o] <= dp[pa[o]].t)) &&
+    (forall d: Int, o: Int :: {in_dep(o, dp[d])}
+       d in pq && in_dep(o, dp[d]) ==> obj(o) && pa[o] == d) &&
+    (forall o: Int, j: Int :: {get(s.sdk[j][blkof(o)], o)}
+       obj(o) && jfm[o] <= j && j < s.sn ==>
+       get(s.sdk[j][blkof(o)], o) == (pa[o] == -1 || j < dp[pa[o]].t ? jvm[o] : dp[pa[o]].m1[o]))
+  }
+
+  // The pin's bounds: each block has its latest value from pf on.
+  pred pin_ok(s: LS, pf: Map[Int, Int]) {
+    forall b: Int, j: Int :: {s.sdk[j][b]}
+      valid(b) && pf[b] <= j && j < s.sn ==> s.sdk[j][b] == last(s)[b]
   }
 
   pred res(w: Ref, s: LS) {
     exists jvm: Map[Int, Int], jfm: Map[Int, Int], pa: Map[Int, Int], dp: Map[Int, Dep],
-           pq: Set[Int], n: Int, il: Int ::
+           pq: Set[Int], n: Int, il: Int, pf: Map[Int, Int] ::
       own(loc(jhdr).jkn, n) && 0 <= n &&
       own(loc(jhdr).jil, ILA.auth_frag(il, il)) && 0 <= il && il <= s.sil &&
       own(w.ctoks, Keys.set({ d: Int :: 0 <= d && !(d in pq) })) &&
-      (forall a: Int :: {loc(a)} valid(a) ==> halves(a, jvm[a], jfm[a])) &&
-      (forall a: Int :: {loc(a)} valid(a) && pa[a] != -1 ==> halves(a, jvm[a], jfm[a])) &&
+      own(w.cpin, pin(last(s), pf), 0.5) && pin_ok(s, pf) &&
+      (forall o: Int :: {loc(o)} obj(o) ==> halves(o, jvm[o], jfm[o])) &&
+      (forall o: Int :: {loc(o)} obj(o) && pa[o] != -1 ==> halves(o, jvm[o], jfm[o])) &&
       (forall d: Int :: {loc(d)} n <= d ==> own(loc(d).jd, dp[d])) &&
       (forall d: Int :: {loc(d)} d in pq ==> own(loc(d).jd, dp[d], 0.5)) &&
       heap_ok(s, jvm, jfm, pa, dp, pq, n)
@@ -102,19 +125,35 @@ module JrnlRes : WalClient {
     exists jvm: Map[Int, Int], jfm: Map[Int, Int], dp: Map[Int, Dep], n: Int, il: Int ::
       own(loc(jhdr).jkn, n) && 0 <= n &&
       own(loc(jhdr).jil, ILA.auth_frag(il, il)) && 0 <= il && il <= s.sil &&
-      (forall a: Int :: {loc(a)} valid(a) ==> halves(a, jvm[a], jfm[a])) &&
+      (forall o: Int :: {loc(o)} obj(o) ==> halves(o, jvm[o], jfm[o])) &&
       (forall d: Int :: {loc(d)} n <= d ==> own(loc(d).jd, dp[d])) &&
-      heap_ok(s, jvm, jfm, { a: Int :: -1 }, dp, {}, n)
+      heap_ok(s, jvm, jfm, { o: Int :: -1 }, dp, {}, n)
   }
 
   durable pred res_key(d: Int) {
     exists r: Dep, b: Bool :: own(loc(d).jd, r, 0.5) && dep_halves(r, b)
   }
-  durable pred append_pre(w: Ref, x: A, k: Int, xa: Map[Int, Int], xv: Map[Int, Int]) {
-    x is ax && x.ak == k && x.axa == xa && x.axv == xv &&
-    (forall i: Int :: {xa[i]} 0 <= i && i < k ==> x.axi[xa[i]] == i) &&
-    (forall a: Int :: {loc(a)} in_txn(a, k, xa, x.axi) ==>
-       valid(a) && halves(a, x.am0[a], x.af0[a]))
+
+  // A commit's blocks: each holds its objects' new values, and the pinned values of its
+  // other objects.
+  inline pred blocks_ok(x: A, k: Int, xa: Map[Int, Int], xv: Map[Int, Int]) {
+    (forall i: Int :: {xa[i]} 0 <= i && i < k ==> x.bxi[xa[i]] == i) &&
+    (forall o: Int :: {in_txn(o, x.ak, x.axa, x.axi)}
+       in_txn(o, x.ak, x.axa, x.axi) ==> in_txn(blkof(o), k, xa, x.bxi)) &&
+    (forall i: Int, o: Int :: {get(xv[i], o)}
+       0 <= i && i < k && obj(o) && blkof(o) == xa[i] ==>
+       get(xv[i], o) ==
+         (in_txn(o, x.ak, x.axa, x.axi) ? x.axv[x.axi[o]] : get(x.apd[xa[i]], o)))
+  }
+
+  pred append_pre(w: Ref, x: A, k: Int, xa: Map[Int, Int], xv: Map[Int, Int]) {
+    x is ax && x.bk == k && x.bxa == xa && x.bxv == xv && 0 <= x.ak &&
+    (forall i: Int :: {x.axa[i]} 0 <= i && i < x.ak ==>
+       x.axi[x.axa[i]] == i && fits(x.axv[i], x.axa[i])) &&
+    (forall o: Int :: {loc(o)} in_txn(o, x.ak, x.axa, x.axi) ==>
+       obj(o) && halves(o, x.am0[o], x.af0[o])) &&
+    blocks_ok(x, k, xa, xv) &&
+    own(w.cpin, pin(x.apd, x.apf), 0.5)
   }
 
   // A commit's deposit record.
@@ -122,15 +161,21 @@ module JrnlRes : WalClient {
     dep(tid, x.ak, x.axa, x.axi, x.am0, x.af0, apply(x.am0, x.ak, x.axa, x.axv, x.axi))
   }
 
-  durable pred append_post(w: Ref, x: A, tid: Int, pos: Int, d: Int) {
-    own(loc(d).jd, dep_of(x, tid), 0.5)
+  // The pin after a commit's transaction tid.
+  func pin_of(x: A, tid: Int) returns (p: Pin) {
+    pin(apply(x.apd, x.bk, x.bxa, x.bxv, x.bxi),
+        { b: Int :: in_txn(b, x.bk, x.bxa, x.bxi) ? tid : x.apf[b] })
   }
 
-  // A commit's addresses, with their values before or after it.
+  pred append_post(w: Ref, x: A, tid: Int, pos: Int, d: Int) {
+    own(loc(d).jd, dep_of(x, tid), 0.5) && own(w.cpin, pin_of(x, tid), 0.5)
+  }
+
+  // A commit's objects, with their values before or after it.
   durable pred append_crash(w: Ref, x: A) {
     exists b: Bool, fm: Map[Int, Int] ::
-      forall a: Int :: {loc(a)} in_txn(a, x.ak, x.axa, x.axi) ==>
-        halves(a, b ? apply(x.am0, x.ak, x.axa, x.axv, x.axi)[a] : x.am0[a], fm[a])
+      forall o: Int :: {loc(o)} in_txn(o, x.ak, x.axa, x.axi) ==>
+        halves(o, b ? apply(x.am0, x.ak, x.axa, x.axv, x.axi)[o] : x.am0[o], fm[o])
   }
 
   durable pred flush_pre(w: Ref, x: A, tid: Int, d: Int) {
@@ -145,32 +190,44 @@ module JrnlRes : WalClient {
     exists b: Bool :: dep_halves(x.fr, b)
   }
 
-  durable pred read_pre(w: Ref, x: A, a: Int) {
-    x is rx && halves(a, x.rv, x.rf)
+  pred read_pre(w: Ref, x: A, a: Int) {
+    x is rx
+      ? obj(x.ro) && blkof(x.ro) == a && halves(x.ro, x.rv, x.rf)
+      : x is bx && own(w.cpin, pin(x.bpd, x.bpf), 0.5)
   }
 
-  durable pred read_post(w: Ref, x: A, a: Int, v: Int, ok: Bool) {
-    ok ? halves(a, x.rv, x.rf) && v == x.rv
-       : (exists f: Int, n: Int ::
-            halves(a, x.rv, f) && f <= n && own(loc(jhdr).jil, ILA.frag(n)))
+  pred read_post(w: Ref, x: A, a: Int, v: Int, ok: Bool) {
+    x is rx
+      ? (ok ? halves(x.ro, x.rv, x.rf) && get(v, x.ro) == x.rv
+            : (exists f: Int, n: Int ::
+                 halves(x.ro, x.rv, f) && f <= n && own(loc(jhdr).jil, ILA.frag(n))))
+      : (ok ? own(w.cpin, pin(x.bpd, x.bpf), 0.5) && v == x.bpd[a]
+            : (exists g: Int, m: Int ::
+                 own(w.cpin, pin(x.bpd, x.bpf[a := g]), 0.5) && g <= m &&
+                 own(loc(jhdr).jil, ILA.frag(m))))
   }
 
-  durable pred installed_pre(w: Ref, x: A, a: Int) {
-    x is rx && halves(a, x.rv, x.rf) && x.rf <= x.rn && own(loc(jhdr).jil, ILA.frag(x.rn))
+  pred installed_pre(w: Ref, x: A, a: Int) {
+    x is rx
+      ? obj(x.ro) && blkof(x.ro) == a && halves(x.ro, x.rv, x.rf) && x.rf <= x.rn &&
+        own(loc(jhdr).jil, ILA.frag(x.rn))
+      : x is bx && own(w.cpin, pin(x.bpd, x.bpf), 0.5) && x.bpf[a] <= x.bn &&
+        own(loc(jhdr).jil, ILA.frag(x.bn))
   }
 
-  durable pred installed_post(w: Ref, x: A, a: Int, v: Int) {
-    halves(a, x.rv, x.rf) && v == x.rv
+  pred installed_post(w: Ref, x: A, a: Int, v: Int) {
+    x is rx
+      ? halves(x.ro, x.rv, x.rf) && get(v, x.ro) == x.rv
+      : own(w.cpin, pin(x.bpd, x.bpf), 0.5) && v == x.bpd[a]
   }
 
   durable pred read_crash(w: Ref, x: A, a: Int) {
-    exists f: Int :: halves(a, x.rv, f)
+    x is rx ==> (exists f: Int :: halves(x.ro, x.rv, f))
   }
 
   durable pred installed_crash(w: Ref, x: A, a: Int) {
-    exists f: Int :: halves(a, x.rv, f)
+    x is rx ==> (exists f: Int :: halves(x.ro, x.rv, f))
   }
-
   // An injective update list's indices are its last ones.
   lemma same_ix(k: Int, xa: Map[Int, Int], xi: Map[Int, Int], yi: Map[Int, Int])
     requires forall i: Int :: {xa[i]} 0 <= i && i < k ==> yi[xa[i]] == i
@@ -182,50 +239,99 @@ module JrnlRes : WalClient {
       in_txn(a, k, xa, yi) ==> xa[yi[a]] == a && in_txn(a, k, xa, xi);
   }
 
-  // The heap's facts after MemAppend deposits the transaction's addresses under key n.
+  // The heap's facts after MemAppend appends the commit x's blocks and deposits its objects
+  // under key n.
   lemma heap_append(s: LS, jvm: Map[Int, Int], jfm: Map[Int, Int], pa: Map[Int, Int],
                     dp: Map[Int, Dep], pq: Set[Int], n: Int, pos: Int, k: Int,
-                    xa: Map[Int, Int], xv: Map[Int, Int], xi: Map[Int, Int],
-                    m0: Map[Int, Int], f0: Map[Int, Int], pq1: Set[Int])
+                    xa: Map[Int, Int], xv: Map[Int, Int], xi: Map[Int, Int], x: A,
+                    pq1: Set[Int])
     requires heap_ok(s, jvm, jfm, pa, dp, pq, n) && 0 <= n && 0 <= k && last_ix(k, xa, xi)
     requires pq1 == pq ++ {n}
-    requires forall i: Int :: {xa[i]} 0 <= i && i < k ==> valid(xa[i])
-    requires forall a: Int :: {in_txn(a, k, xa, xi)}
-      in_txn(a, k, xa, xi) ==> pa[a] == -1 && jvm[a] == m0[a] && jfm[a] == f0[a]
+    requires x is ax && 0 <= x.ak && x.apd == last(s)
+    requires forall i: Int :: {x.axa[i]} 0 <= i && i < x.ak ==> x.axi[x.axa[i]] == i
+    requires forall o: Int :: {in_txn(o, x.ak, x.axa, x.axi)}
+      in_txn(o, x.ak, x.axa, x.axi) ==>
+      obj(o) && pa[o] == -1 && jvm[o] == x.am0[o] && jfm[o] == x.af0[o]
+    requires blocks_ok(x, k, xa, xv)
+    requires forall b: Int :: {in_txn(b, k, xa, xi)}
+      in_txn(b, k, xa, xi) == in_txn(b, k, xa, x.bxi) &&
+      (in_txn(b, k, xa, xi) ==> xi[b] == x.bxi[b])
     ensures heap_ok(appended(s, pos, apply(last(s), k, xa, xv, xi)), jvm, jfm,
-                    { a: Int :: in_txn(a, k, xa, xi) ? n : pa[a] },
-                    dp[n := dep(s.sn, k, xa, xi, m0, f0, apply(m0, k, xa, xv, xi))],
-                    pq1, n + 1)
+                    { o: Int :: in_txn(o, x.ak, x.axa, x.axi) ? n : pa[o] },
+                    dp[n := dep_of(x, s.sn)], pq1, n + 1)
   {
     unfold heap_ok(s, jvm, jfm, pa, dp, pq, n);
-    ghost val r: Dep := dep(s.sn, k, xa, xi, m0, f0, apply(m0, k, xa, xv, xi));
+    ghost val r: Dep := dep_of(x, s.sn);
     ghost val s1: LS := appended(s, pos, apply(last(s), k, xa, xv, xi));
-    ghost val pa1: Map[Int, Int] := { a: Int :: in_txn(a, k, xa, xi) ? n : pa[a] };
+    ghost val pa1: Map[Int, Int] := { o: Int :: in_txn(o, x.ak, x.axa, x.axi) ? n : pa[o] };
     ghost val dp1: Map[Int, Dep] := dp[n := r];
     assert dep_ok(r, s1.sn);
     assert 0 <= s1.sil && 0 <= s1.sdl && s1.sdl < s1.sn;
     assert forall d: Int :: {d in pq1} d in pq1 ==>
       0 <= d && d < n + 1 && dep_ok(dp1[d], s1.sn);
-    assert forall a: Int :: {in_txn(a, k, xa, xi)} in_txn(a, k, xa, xi) ==> valid(a);
-    assert forall a: Int :: {pa1[a]} valid(a) ==>
-      0 <= jfm[a] && jfm[a] <= s1.sdl &&
-      (pa1[a] == -1 || pa1[a] in pq1 && in_dep(a, dp1[pa1[a]]) &&
-                       jvm[a] == dp1[pa1[a]].m0[a] && jfm[a] == dp1[pa1[a]].f0[a] &&
-                       jfm[a] <= dp1[pa1[a]].t)
+    assert forall o: Int :: {pa1[o]} obj(o) ==>
+      0 <= jfm[o] && jfm[o] <= s1.sdl &&
+      (pa1[o] == -1 || pa1[o] in pq1 && in_dep(o, dp1[pa1[o]]) &&
+                       jvm[o] == dp1[pa1[o]].m0[o] && jfm[o] == dp1[pa1[o]].f0[o] &&
+                       jfm[o] <= dp1[pa1[o]].t)
     with {
-      assert valid(a) ==> pa[a] == -1 || pa[a] in pq;
+      assert obj(o) ==> pa[o] == -1 || pa[o] in pq;
     }
-    assert forall d: Int, a: Int :: {in_dep(a, dp1[d])}
-      d in pq1 && in_dep(a, dp1[d]) ==> valid(a) && pa1[a] == d
+    assert forall d: Int, o: Int :: {in_dep(o, dp1[d])}
+      d in pq1 && in_dep(o, dp1[d]) ==> obj(o) && pa1[o] == d
     with {
-      if (d in pq && d != n && in_dep(a, dp1[d])) {
-        assert in_dep(a, dp[d]);
+      if (d in pq && d != n && in_dep(o, dp1[d])) {
+        assert in_dep(o, dp[d]);
       }
     }
-    assert forall a: Int, j: Int :: {s1.sdk[j][a]}
-       valid(a) && jfm[a] <= j && j < s1.sn ==>
-       s1.sdk[j][a] == (pa1[a] == -1 || j < dp1[pa1[a]].t ? jvm[a] : dp1[pa1[a]].m1[a]);
+    assert forall o: Int, j: Int :: {get(s1.sdk[j][blkof(o)], o)}
+      obj(o) && jfm[o] <= j && j < s1.sn ==>
+      get(s1.sdk[j][blkof(o)], o) ==
+        (pa1[o] == -1 || j < dp1[pa1[o]].t ? jvm[o] : dp1[pa1[o]].m1[o])
+    with {
+      if (obj(o) && jfm[o] <= j && j < s1.sn) {
+        assert obj(o) ==> pa[o] == -1 || pa[o] in pq;
+        if (j == s.sn) {
+          ghost val b: Int := blkof(o);
+          assert get(s.sdk[s.sn - 1][b], o) ==
+            (pa[o] == -1 || s.sn - 1 < dp[pa[o]].t ? jvm[o] : dp[pa[o]].m1[o]);
+          if (in_txn(b, k, xa, xi)) {
+            ghost val i: Int := xi[b];
+            assert 0 <= i && i < k && xa[i] == b;
+            assert get(xv[i], o) ==
+              (in_txn(o, x.ak, x.axa, x.axi) ? x.axv[x.axi[o]] : get(x.apd[b], o));
+          }
+        }
+      }
+    }
     fold heap_ok(s1, jvm, jfm, pa1, dp1, pq1, n + 1);
+  }
+
+  // The pin after MemAppend appends the commit x's blocks.
+  lemma pin_append(s: LS, pf: Map[Int, Int], pos: Int, k: Int, xa: Map[Int, Int],
+                   xv: Map[Int, Int], xi: Map[Int, Int], x: A)
+    requires pin_ok(s, pf) && 0 < s.sn && last_ix(k, xa, xi)
+    requires x is ax && x.bk == k && x.bxa == xa && x.bxv == xv && x.apd == last(s) &&
+      x.apf == pf
+    requires forall b: Int :: {in_txn(b, k, xa, xi)}
+      in_txn(b, k, xa, xi) == in_txn(b, k, xa, x.bxi) &&
+      (in_txn(b, k, xa, xi) ==> xi[b] == x.bxi[b])
+    ensures pin_of(x, s.sn) ==
+      pin(last(appended(s, pos, apply(last(s), k, xa, xv, xi))), pin_of(x, s.sn).pf)
+    ensures pin_ok(appended(s, pos, apply(last(s), k, xa, xv, xi)), pin_of(x, s.sn).pf)
+  {
+    unfold pin_ok(s, pf);
+    ghost val s1: LS := appended(s, pos, apply(last(s), k, xa, xv, xi));
+    assert apply(x.apd, k, xa, xv, x.bxi) == apply(last(s), k, xa, xv, xi);
+    ghost val pf1: Map[Int, Int] := pin_of(x, s.sn).pf;
+    assert forall b: Int, j: Int :: {s1.sdk[j][b]}
+      valid(b) && pf1[b] <= j && j < s1.sn ==> s1.sdk[j][b] == last(s1)[b]
+    with {
+      if (valid(b) && pf1[b] <= j && j < s.sn) {
+        assert !(in_txn(b, k, xa, x.bxi));
+      }
+    }
+    fold pin_ok(s1, pf1);
   }
 
   lemma append_step(w: Ref, x: A, s: LS, pos: Int, k: Int, xa: Map[Int, Int],
@@ -244,56 +350,61 @@ module JrnlRes : WalClient {
     ghost var pq: Set[Int];
     ghost var n: Int;
     ghost var il: Int;
-    unfold res(w, s)[jvm := jvm, jfm := jfm, pa := pa, dp := dp, pq := pq, n := n, il := il];
+    ghost var pf: Map[Int, Int];
+    unfold res(w, s)[jvm := jvm, jfm := jfm, pa := pa, dp := dp, pq := pq, n := n, il := il,
+                     pf := pf];
     unfold append_pre(w, x, k, xa, xv);
-    same_ix(k, xa, xi, x.axi);
-    assert forall a: Int :: {in_txn(a, k, xa, xi)}
-      in_txn(a, k, xa, xi) ==> pa[a] == -1 && jvm[a] == x.am0[a] && jfm[a] == x.af0[a]
+    assert x.apd == last(s) && x.apf == pf;
+    assert forall o: Int :: {in_txn(o, x.ak, x.axa, x.axi)}
+      in_txn(o, x.ak, x.axa, x.axi) ==>
+      obj(o) && pa[o] == -1 && jvm[o] == x.am0[o] && jfm[o] == x.af0[o]
     with {
-      if (in_txn(a, k, xa, xi)) {
-        assert own(loc(a).jv, x.am0[a], 0.5) && own(loc(a).jf, x.af0[a], 0.5);
-        assert own(loc(a).jv, jvm[a], 0.5) && own(loc(a).jf, jfm[a], 0.5);
+      if (in_txn(o, x.ak, x.axa, x.axi)) {
+        assert own(loc(o).jv, x.am0[o], 0.5) && own(loc(o).jf, x.af0[o], 0.5);
+        assert own(loc(o).jv, jvm[o], 0.5) && own(loc(o).jf, jfm[o], 0.5);
       }
     }
-    ghost val yi: Map[Int, Int] := x.axi;
-    assert last_ix(k, xa, yi);
-    assert apply(last(s), k, xa, xv, xi) == apply(last(s), k, xa, xv, yi);
+    same_ix(k, xa, xi, x.bxi);
     ghost val pq1: Set[Int] := pq ++ {n};
-    heap_append(s, jvm, jfm, pa, dp, pq, n, pos, k, xa, xv, yi, x.am0, x.af0, pq1);
+    unfold heap_ok(s, jvm, jfm, pa, dp, pq, n);
+    assert 0 < s.sn;
+    fold heap_ok(s, jvm, jfm, pa, dp, pq, n);
+    pin_append(s, pf, pos, k, xa, xv, xi, x);
+    heap_append(s, jvm, jfm, pa, dp, pq, n, pos, k, xa, xv, xi, x, pq1);
     ghost val r: Dep := dep_of(x, s.sn);
     loc(n).jd := r;
     loc(jhdr).jkn := n + 1;
+    w.cpin := pin_of(x, s.sn);
     assert { e: Int :: 0 <= e && !(e in pq) } -- {n} == { e: Int :: 0 <= e && !(e in pq1) };
     fold res(w, appended(s, pos, apply(last(s), k, xa, xv, xi)))[
-      jvm := jvm, jfm := jfm, pa := { a: Int :: in_txn(a, k, xa, yi) ? n : pa[a] },
-      dp := dp[n := r], pq := pq1, n := n + 1, il := il];
+      jvm := jvm, jfm := jfm, pa := { o: Int :: in_txn(o, x.ak, x.axa, x.axi) ? n : pa[o] },
+      dp := dp[n := r], pq := pq1, n := n + 1, il := il, pf := pin_of(x, s.sn).pf];
     fold append_post(w, x, s.sn, pos, n);
     d := n;
   }
-
-  // Settles a deposit's addresses from the index i on, in the address halves vm, fm and
-  // those of the addresses g.
+  // Settles a deposit's objects from the index i on, in the object halves vm, fm and those
+  // of the objects g.
   lemma settle(r: Dep, sn: Int, i: Int, vm: Map[Int, Int], fm: Map[Int, Int],
                g: Map[Int, Bool])
     requires 0 <= i && i <= r.k && dep_ok(r, sn)
-    requires forall a: Int :: {in_dep(a, r)} in_dep(a, r) ==> valid(a) && g[a]
-    requires forall a: Int :: {loc(a)} valid(a) ==> halves(a, vm[a], fm[a])
-    requires forall a: Int :: {loc(a)} valid(a) && g[a] ==> halves(a, vm[a], fm[a])
-    ensures forall a: Int :: {loc(a)} valid(a) ==>
-      halves(a, in_dep(a, r) && i <= r.xi[a] ? r.m1[a] : vm[a],
-                in_dep(a, r) && i <= r.xi[a] ? r.t : fm[a])
-    ensures forall a: Int :: {loc(a)} valid(a) && g[a] ==>
-      halves(a, in_dep(a, r) && i <= r.xi[a] ? r.m1[a] : vm[a],
-                in_dep(a, r) && i <= r.xi[a] ? r.t : fm[a])
+    requires forall o: Int :: {in_dep(o, r)} in_dep(o, r) ==> obj(o) && g[o]
+    requires forall o: Int :: {loc(o)} obj(o) ==> halves(o, vm[o], fm[o])
+    requires forall o: Int :: {loc(o)} obj(o) && g[o] ==> halves(o, vm[o], fm[o])
+    ensures forall o: Int :: {loc(o)} obj(o) ==>
+      halves(o, in_dep(o, r) && i <= r.xi[o] ? r.m1[o] : vm[o],
+                in_dep(o, r) && i <= r.xi[o] ? r.t : fm[o])
+    ensures forall o: Int :: {loc(o)} obj(o) && g[o] ==>
+      halves(o, in_dep(o, r) && i <= r.xi[o] ? r.m1[o] : vm[o],
+                in_dep(o, r) && i <= r.xi[o] ? r.t : fm[o])
     decreases r.k - i
   {
     if (i < r.k) {
-      ghost val a: Int := r.xa[i];
-      if (r.xi[a] == i) {
-        assert in_dep(a, r) && valid(a) && g[a];
-        loc(a).jv := r.m1[a];
-        loc(a).jf := r.t;
-        settle(r, sn, i + 1, vm[a := r.m1[a]], fm[a := r.t], g);
+      ghost val o: Int := r.xa[i];
+      if (r.xi[o] == i) {
+        assert in_dep(o, r) && obj(o) && g[o];
+        loc(o).jv := r.m1[o];
+        loc(o).jf := r.t;
+        settle(r, sn, i + 1, vm[o := r.m1[o]], fm[o := r.t], g);
       } else {
         settle(r, sn, i + 1, vm, fm, g);
       }
@@ -306,41 +417,51 @@ module JrnlRes : WalClient {
     requires heap_ok(s, jvm, jfm, pa, dp, pq, n) && fd in pq && s.sdl <= nd && dp[fd].t <= nd
     requires nd < s.sn && pq1 == pq -- {fd}
     ensures dep_ok(dp[fd], s.sn)
-    ensures forall a: Int :: {in_dep(a, dp[fd])} in_dep(a, dp[fd]) == (valid(a) && pa[a] == fd)
-    ensures forall a: Int :: {in_dep(a, dp[fd])}
-      in_dep(a, dp[fd]) ==> jvm[a] == dp[fd].m0[a] && jfm[a] == dp[fd].f0[a]
+    ensures forall o: Int :: {in_dep(o, dp[fd])} in_dep(o, dp[fd]) == (obj(o) && pa[o] == fd)
+    ensures forall o: Int :: {in_dep(o, dp[fd])}
+      in_dep(o, dp[fd]) ==> jvm[o] == dp[fd].m0[o] && jfm[o] == dp[fd].f0[o]
     ensures heap_ok(with_lbs(s, s.sil, nd),
-                    { a: Int :: pa[a] == fd ? dp[fd].m1[a] : jvm[a] },
-                    { a: Int :: pa[a] == fd ? dp[fd].t : jfm[a] },
-                    { a: Int :: pa[a] == fd ? -1 : pa[a] }, dp, pq1, n)
+                    { o: Int :: pa[o] == fd ? dp[fd].m1[o] : jvm[o] },
+                    { o: Int :: pa[o] == fd ? dp[fd].t : jfm[o] },
+                    { o: Int :: pa[o] == fd ? -1 : pa[o] }, dp, pq1, n)
   {
     unfold heap_ok(s, jvm, jfm, pa, dp, pq, n);
     ghost val r: Dep := dp[fd];
-    assert forall a: Int :: {in_dep(a, dp[fd])} in_dep(a, dp[fd]) == (valid(a) && pa[a] == fd)
+    assert forall o: Int :: {in_dep(o, dp[fd])} in_dep(o, dp[fd]) == (obj(o) && pa[o] == fd)
     with {
-      assert valid(a) ==> pa[a] == -1 || pa[a] in pq;
+      assert obj(o) ==> pa[o] == -1 || pa[o] in pq;
     }
-    ghost val jvm1: Map[Int, Int] := { a: Int :: pa[a] == fd ? r.m1[a] : jvm[a] };
-    ghost val jfm1: Map[Int, Int] := { a: Int :: pa[a] == fd ? r.t : jfm[a] };
-    ghost val pa1: Map[Int, Int] := { a: Int :: pa[a] == fd ? -1 : pa[a] };
+    ghost val jvm1: Map[Int, Int] := { o: Int :: pa[o] == fd ? r.m1[o] : jvm[o] };
+    ghost val jfm1: Map[Int, Int] := { o: Int :: pa[o] == fd ? r.t : jfm[o] };
+    ghost val pa1: Map[Int, Int] := { o: Int :: pa[o] == fd ? -1 : pa[o] };
     ghost val s1: LS := with_lbs(s, s.sil, nd);
-    assert forall a: Int :: {pa1[a]} valid(a) ==>
-      0 <= jfm1[a] && jfm1[a] <= s1.sdl &&
-      (pa1[a] == -1 || pa1[a] in pq1 && in_dep(a, dp[pa1[a]]) &&
-                       jvm1[a] == dp[pa1[a]].m0[a] && jfm1[a] == dp[pa1[a]].f0[a] &&
-                       jfm1[a] <= dp[pa1[a]].t)
+    assert forall o: Int :: {pa1[o]} obj(o) ==>
+      0 <= jfm1[o] && jfm1[o] <= s1.sdl &&
+      (pa1[o] == -1 || pa1[o] in pq1 && in_dep(o, dp[pa1[o]]) &&
+                       jvm1[o] == dp[pa1[o]].m0[o] && jfm1[o] == dp[pa1[o]].f0[o] &&
+                       jfm1[o] <= dp[pa1[o]].t)
     with {
-      assert valid(a) ==> pa[a] == -1 || pa[a] in pq;
+      assert obj(o) ==> pa[o] == -1 || pa[o] in pq;
     }
-    assert forall d: Int, a: Int :: {in_dep(a, dp[d])}
-      d in pq1 && in_dep(a, dp[d]) ==> valid(a) && pa1[a] == d;
-    assert forall a: Int, j: Int :: {s1.sdk[j][a]}
-      valid(a) && jfm1[a] <= j && j < s1.sn ==>
-      s1.sdk[j][a] == (pa1[a] == -1 || j < dp[pa1[a]].t ? jvm1[a] : dp[pa1[a]].m1[a])
+    assert forall d: Int, o: Int :: {in_dep(o, dp[d])}
+      d in pq1 && in_dep(o, dp[d]) ==> obj(o) && pa1[o] == d;
+    assert forall o: Int, j: Int :: {get(s1.sdk[j][blkof(o)], o)}
+      obj(o) && jfm1[o] <= j && j < s1.sn ==>
+      get(s1.sdk[j][blkof(o)], o) ==
+        (pa1[o] == -1 || j < dp[pa1[o]].t ? jvm1[o] : dp[pa1[o]].m1[o])
     with {
-      assert valid(a) ==> pa[a] == -1 || pa[a] in pq;
+      assert obj(o) ==> pa[o] == -1 || pa[o] in pq;
     }
     fold heap_ok(s1, jvm1, jfm1, pa1, dp, pq1, n);
+  }
+
+  // New lower bounds keep the pin.
+  lemma pin_lbs(s: LS, pf: Map[Int, Int], il: Int, dl: Int)
+    requires pin_ok(s, pf)
+    ensures pin_ok(with_lbs(s, il, dl), pf) && last(with_lbs(s, il, dl)) == last(s)
+  {
+    unfold pin_ok(s, pf);
+    fold pin_ok(with_lbs(s, il, dl), pf);
   }
 
   lemma flush_step(w: Ref, x: A, s: LS, tid: Int, nd: Int, d: Int)
@@ -355,7 +476,9 @@ module JrnlRes : WalClient {
     ghost var pq: Set[Int];
     ghost var n: Int;
     ghost var il: Int;
-    unfold res(w, s)[jvm := jvm, jfm := jfm, pa := pa, dp := dp, pq := pq, n := n, il := il];
+    ghost var pf: Map[Int, Int];
+    unfold res(w, s)[jvm := jvm, jfm := jfm, pa := pa, dp := dp, pq := pq, n := n, il := il,
+                     pf := pf];
     unfold flush_pre(w, x, tid, d);
     ghost val fd: Int := x.fd;
     assert fd in pq;
@@ -364,53 +487,68 @@ module JrnlRes : WalClient {
     ghost val pq1: Set[Int] := pq -- {fd};
     heap_flush(s, jvm, jfm, pa, dp, pq, n, fd, nd, pq1);
     assert dep_ok(r, s.sn);
-    settle(r, s.sn, 0, jvm, jfm, { a: Int :: pa[a] != -1 });
+    settle(r, s.sn, 0, jvm, jfm, { o: Int :: pa[o] != -1 });
     fold flush_post(w, x, tid);
+    pin_lbs(s, pf, s.sil, nd);
     assert { d: Int :: 0 <= d && !(d in pq) } ++ {fd} == { d: Int :: 0 <= d && !(d in pq1) };
-    ghost val jvm1: Map[Int, Int] := { a: Int :: pa[a] == fd ? r.m1[a] : jvm[a] };
-    ghost val jfm1: Map[Int, Int] := { a: Int :: pa[a] == fd ? r.t : jfm[a] };
-    ghost val pa1: Map[Int, Int] := { a: Int :: pa[a] == fd ? -1 : pa[a] };
-    assert forall a: Int :: {loc(a)} valid(a) ==> halves(a, jvm1[a], jfm1[a]);
-    assert forall a: Int :: {loc(a)} valid(a) && pa1[a] != -1 ==> halves(a, jvm1[a], jfm1[a]);
-    fold res(w, with_lbs(s, s.sil, nd))[jvm := jvm1, jfm := jfm1, pa := pa1, dp := dp, pq := pq1,
-                                        n := n, il := il];
+    ghost val jvm1: Map[Int, Int] := { o: Int :: pa[o] == fd ? r.m1[o] : jvm[o] };
+    ghost val jfm1: Map[Int, Int] := { o: Int :: pa[o] == fd ? r.t : jfm[o] };
+    ghost val pa1: Map[Int, Int] := { o: Int :: pa[o] == fd ? -1 : pa[o] };
+    assert forall o: Int :: {loc(o)} obj(o) ==> halves(o, jvm1[o], jfm1[o]);
+    assert forall o: Int :: {loc(o)} obj(o) && pa1[o] != -1 ==> halves(o, jvm1[o], jfm1[o]);
+    fold res(w, with_lbs(s, s.sil, nd))[jvm := jvm1, jfm := jfm1, pa := pa1, dp := dp,
+                                        pq := pq1, n := n, il := il, pf := pf];
   }
 
-
-  // An address whose halves a holder has is not deposited, and its values agree.
-  lemma held_agrees(w: Ref, s: LS, a: Int, v: Int, f: Int, jvm: Map[Int, Int],
-                    jfm: Map[Int, Int], pa: Map[Int, Int], dp: Map[Int, Dep], pq: Set[Int],
-                    n: Int)
-    requires valid(a) && halves(a, v, f) && halves(a, jvm[a], jfm[a])
-    requires forall b: Int :: {loc(b)} valid(b) && pa[b] != -1 ==> halves(b, jvm[b], jfm[b])
-    ensures valid(a) && halves(a, v, f) && halves(a, jvm[a], jfm[a])
-    ensures forall b: Int :: {loc(b)} valid(b) && pa[b] != -1 ==> halves(b, jvm[b], jfm[b])
-    ensures pa[a] == -1 && jvm[a] == v && jfm[a] == f
+  // An object whose halves a holder has is not deposited, and its values agree.
+  lemma held_agrees(o: Int, v: Int, f: Int, jvm: Map[Int, Int], jfm: Map[Int, Int],
+                    pa: Map[Int, Int])
+    requires obj(o) && halves(o, v, f) && halves(o, jvm[o], jfm[o])
+    requires forall p: Int :: {loc(p)} obj(p) && pa[p] != -1 ==> halves(p, jvm[p], jfm[p])
+    ensures obj(o) && halves(o, v, f) && halves(o, jvm[o], jfm[o])
+    ensures forall p: Int :: {loc(p)} obj(p) && pa[p] != -1 ==> halves(p, jvm[p], jfm[p])
+    ensures pa[o] == -1 && jvm[o] == v && jfm[o] == f
   {
   }
 
-  // The heap's facts after a ReadMem miss on a, whose starting transaction drops to f1.
+  // The heap's facts after a ReadMem miss on o's block a, whose starting transaction drops
+  // to f1.
   lemma heap_miss(s: LS, jvm: Map[Int, Int], jfm: Map[Int, Int], pa: Map[Int, Int],
-                  dp: Map[Int, Dep], pq: Set[Int], n: Int, a: Int, ni: Int, nd: Int, f1: Int)
-    requires heap_ok(s, jvm, jfm, pa, dp, pq, n) && valid(a) && pa[a] == -1
+                  dp: Map[Int, Dep], pq: Set[Int], n: Int, o: Int, a: Int, ni: Int, nd: Int,
+                  f1: Int)
+    requires heap_ok(s, jvm, jfm, pa, dp, pq, n) && obj(o) && blkof(o) == a && pa[o] == -1
     requires s.sdl <= nd && nd < s.sn && s.sil <= ni && ni <= nd && no_updates_since(s, a, ni)
-    requires f1 == (jfm[a] <= ni ? jfm[a] : ni)
-    ensures heap_ok(with_lbs(s, ni, nd), jvm, jfm[a := f1], pa, dp, pq, n)
+    requires f1 == (jfm[o] <= ni ? jfm[o] : ni)
+    ensures heap_ok(with_lbs(s, ni, nd), jvm, jfm[o := f1], pa, dp, pq, n)
   {
     unfold heap_ok(s, jvm, jfm, pa, dp, pq, n);
     ghost val s1: LS := with_lbs(s, ni, nd);
-    ghost val jfm1: Map[Int, Int] := jfm[a := f1];
-    assert s.sdk[jfm[a]][a] == jvm[a];
+    ghost val jfm1: Map[Int, Int] := jfm[o := f1];
+    assert get(s.sdk[jfm[o]][a], o) == jvm[o];
     assert forall j: Int :: {s.sdk[j]} ni <= j && j < s.sn ==> s.sdk[j][a] == s.sdk[ni][a];
-    assert forall b: Int, j: Int :: {s1.sdk[j][b]}
-      valid(b) && jfm1[b] <= j && j < s1.sn ==>
-      s1.sdk[j][b] == (pa[b] == -1 || j < dp[pa[b]].t ? jvm[b] : dp[pa[b]].m1[b])
+    assert forall p: Int, j: Int :: {get(s1.sdk[j][blkof(p)], p)}
+      obj(p) && jfm1[p] <= j && j < s1.sn ==>
+      get(s1.sdk[j][blkof(p)], p) == (pa[p] == -1 || j < dp[pa[p]].t ? jvm[p] : dp[pa[p]].m1[p])
     with {
-      if (b == a && valid(b) && jfm1[b] <= j && j < s1.sn) {
+      if (p == o && obj(p) && jfm1[p] <= j && j < s1.sn) {
         assert s.sdk[j][a] == s.sdk[ni][a] || j < ni;
       }
     }
     fold heap_ok(s1, jvm, jfm1, pa, dp, pq, n);
+  }
+
+  // The pin after a ReadMem miss on block a, whose bound drops to f1.
+  lemma pin_miss(s: LS, pf: Map[Int, Int], a: Int, ni: Int, nd: Int, f1: Int)
+    requires pin_ok(s, pf) && valid(a)
+    requires nd < s.sn && ni <= nd && no_updates_since(s, a, ni)
+    requires f1 == (pf[a] <= ni ? pf[a] : ni)
+    ensures pin_ok(with_lbs(s, ni, nd), pf[a := f1]) && last(with_lbs(s, ni, nd)) == last(s)
+  {
+    unfold pin_ok(s, pf);
+    ghost val s1: LS := with_lbs(s, ni, nd);
+    assert forall j: Int :: {s.sdk[j]} ni <= j && j < s.sn ==> s.sdk[j][a] == s.sdk[ni][a];
+    assert s.sdk[s.sn - 1][a] == s.sdk[ni][a];
+    fold pin_ok(s1, pf[a := f1]);
   }
 
   lemma miss_step(w: Ref, x: A, s: LS, a: Int, ni: Int, nd: Int)
@@ -425,30 +563,105 @@ module JrnlRes : WalClient {
     ghost var pq: Set[Int];
     ghost var n: Int;
     ghost var il: Int;
-    unfold res(w, s)[jvm := jvm, jfm := jfm, pa := pa, dp := dp, pq := pq, n := n, il := il];
+    ghost var pf: Map[Int, Int];
+    unfold res(w, s)[jvm := jvm, jfm := jfm, pa := pa, dp := dp, pq := pq, n := n, il := il,
+                     pf := pf];
     unfold read_pre(w, x, a);
-    held_agrees(w, s, a, x.rv, x.rf, jvm, jfm, pa, dp, pq, n);
-    ghost val f1: Int := jfm[a] <= ni ? jfm[a] : ni;
-    heap_miss(s, jvm, jfm, pa, dp, pq, n, a, ni, nd, f1);
-    loc(a).jf := f1;
     fpu(loc(jhdr).jil, ILA.auth_frag(il, il), ILA.comp(ILA.auth_frag(ni, ni), ILA.frag(ni)));
-    fold read_post(w, x, a, 0, false)[f := f1, n := ni];
-    fold res(w, with_lbs(s, ni, nd))[jvm := jvm, jfm := jfm[a := f1], pa := pa, dp := dp, pq := pq,
-                                     n := n, il := ni];
+    if (x is rx) {
+      ghost val o: Int := x.ro;
+      held_agrees(o, x.rv, x.rf, jvm, jfm, pa);
+      ghost val f1: Int := jfm[o] <= ni ? jfm[o] : ni;
+      heap_miss(s, jvm, jfm, pa, dp, pq, n, o, a, ni, nd, f1);
+      pin_lbs(s, pf, ni, nd);
+      loc(o).jf := f1;
+      fold read_post(w, x, a, 0, false)[f := f1, n := ni];
+      fold res(w, with_lbs(s, ni, nd))[jvm := jvm, jfm := jfm[o := f1], pa := pa, dp := dp,
+                                       pq := pq, n := n, il := ni, pf := pf];
+    } else {
+      assert x.bpd == last(s) && x.bpf == pf;
+      ghost val f1: Int := pf[a] <= ni ? pf[a] : ni;
+      pin_miss(s, pf, a, ni, nd, f1);
+      unfold heap_ok(s, jvm, jfm, pa, dp, pq, n);
+      fold heap_ok(with_lbs(s, ni, nd), jvm, jfm, pa, dp, pq, n);
+      w.cpin := pin(last(s), pf[a := f1]);
+      fold read_post(w, x, a, 0, false)[g := f1, m := ni];
+      fold res(w, with_lbs(s, ni, nd))[jvm := jvm, jfm := jfm, pa := pa, dp := dp,
+                                       pq := pq, n := n, il := ni, pf := pf[a := f1]];
+    }
   }
 
+  lemma hit_step(w: Ref, x: A, s: LS, a: Int)
+    requires res(w, s) && read_pre(w, x, a) && valid(a)
+    ensures res(w, s) && read_post(w, x, a, last(s)[a], true)
+  {
+    ghost var jvm: Map[Int, Int];
+    ghost var jfm: Map[Int, Int];
+    ghost var pa: Map[Int, Int];
+    ghost var dp: Map[Int, Dep];
+    ghost var pq: Set[Int];
+    ghost var n: Int;
+    ghost var il: Int;
+    ghost var pf: Map[Int, Int];
+    unfold res(w, s)[jvm := jvm, jfm := jfm, pa := pa, dp := dp, pq := pq, n := n, il := il,
+                     pf := pf];
+    unfold read_pre(w, x, a);
+    if (x is rx) {
+      ghost val o: Int := x.ro;
+      held_agrees(o, x.rv, x.rf, jvm, jfm, pa);
+      unfold heap_ok(s, jvm, jfm, pa, dp, pq, n);
+      assert get(s.sdk[s.sn - 1][a], o) == x.rv;
+      fold heap_ok(s, jvm, jfm, pa, dp, pq, n);
+    }
+    fold res(w, s)[jvm := jvm, jfm := jfm, pa := pa, dp := dp, pq := pq, n := n, il := il,
+                   pf := pf];
+    fold read_post(w, x, a, last(s)[a], true);
+  }
+
+  lemma installed_step(w: Ref, x: A, s: LS, a: Int, i: Int)
+    requires res(w, s) && installed_pre(w, x, a) && valid(a) && s.sil <= i && i < s.sn
+    ensures res(w, s) && installed_post(w, x, a, s.sdk[i][a])
+  {
+    ghost var jvm: Map[Int, Int];
+    ghost var jfm: Map[Int, Int];
+    ghost var pa: Map[Int, Int];
+    ghost var dp: Map[Int, Dep];
+    ghost var pq: Set[Int];
+    ghost var n: Int;
+    ghost var il: Int;
+    ghost var pf: Map[Int, Int];
+    unfold res(w, s)[jvm := jvm, jfm := jfm, pa := pa, dp := dp, pq := pq, n := n, il := il,
+                     pf := pf];
+    unfold installed_pre(w, x, a);
+    if (x is rx) {
+      ghost val o: Int := x.ro;
+      held_agrees(o, x.rv, x.rf, jvm, jfm, pa);
+      assert il <= s.sil;
+      unfold heap_ok(s, jvm, jfm, pa, dp, pq, n);
+      assert get(s.sdk[i][a], o) == x.rv;
+      fold heap_ok(s, jvm, jfm, pa, dp, pq, n);
+    } else {
+      assert x.bn <= il;
+      unfold pin_ok(s, pf);
+      assert s.sdk[i][a] == last(s)[a];
+      fold pin_ok(s, pf);
+    }
+    fold res(w, s)[jvm := jvm, jfm := jfm, pa := pa, dp := dp, pq := pq, n := n, il := il,
+                   pf := pf];
+    fold installed_post(w, x, a, s.sdk[i][a]);
+  }
   // The deposits' facts, and the heap's after a crash keeps the transactions up to c.
   lemma heap_crash(s: LS, jvm: Map[Int, Int], jfm: Map[Int, Int], pa: Map[Int, Int],
                    dp: Map[Int, Dep], pq: Set[Int], n: Int, c: Int, pa0: Map[Int, Int],
                    pq0: Set[Int])
     requires heap_ok(s, jvm, jfm, pa, dp, pq, n) && s.sdl <= c && c < s.sn
-    requires pa0 == { a: Int :: -1 } && pq0 == {}
+    requires pa0 == { o: Int :: -1 } && pq0 == {}
     ensures forall d: Int :: {d in pq} d in pq ==> 0 <= d && d < n && dep_ok(dp[d], s.sn)
-    ensures forall a: Int :: {pa[a]} valid(a) && pa[a] != -1 ==>
-      pa[a] in pq && in_dep(a, dp[pa[a]]) && jvm[a] == dp[pa[a]].m0[a] &&
-      jfm[a] == dp[pa[a]].f0[a]
-    ensures forall d: Int, a: Int :: {in_dep(a, dp[d])}
-      d in pq && in_dep(a, dp[d]) ==> valid(a) && pa[a] == d
+    ensures forall o: Int :: {pa[o]} obj(o) && pa[o] != -1 ==>
+      pa[o] in pq && in_dep(o, dp[pa[o]]) && jvm[o] == dp[pa[o]].m0[o] &&
+      jfm[o] == dp[pa[o]].f0[o]
+    ensures forall d: Int, o: Int :: {in_dep(o, dp[d])}
+      d in pq && in_dep(o, dp[d]) ==> obj(o) && pa[o] == d
     ensures heap_ok(crashed(s, c), crash_vals(c, n, jvm, pa, dp), crash_froms(c, n, jfm, pa, dp),
                     pa0, dp, pq0, n)
   {
@@ -456,46 +669,46 @@ module JrnlRes : WalClient {
     ghost val s1: LS := crashed(s, c);
     ghost val jvm1: Map[Int, Int] := crash_vals(c, n, jvm, pa, dp);
     ghost val jfm1: Map[Int, Int] := crash_froms(c, n, jfm, pa, dp);
-    assert forall a: Int :: {pa0[a]} valid(a) ==> 0 <= jfm1[a] && jfm1[a] <= s1.sdl
+    assert forall o: Int :: {pa0[o]} obj(o) ==> 0 <= jfm1[o] && jfm1[o] <= s1.sdl
     with {
-      assert valid(a) ==> pa[a] == -1 || pa[a] in pq;
+      assert obj(o) ==> pa[o] == -1 || pa[o] in pq;
     }
-    assert forall a: Int, j: Int :: {s1.sdk[j][a]}
-      valid(a) && jfm1[a] <= j && j < s1.sn ==> s1.sdk[j][a] == jvm1[a]
+    assert forall o: Int, j: Int :: {get(s1.sdk[j][blkof(o)], o)}
+      obj(o) && jfm1[o] <= j && j < s1.sn ==> get(s1.sdk[j][blkof(o)], o) == jvm1[o]
     with {
-      assert valid(a) ==> pa[a] == -1 || pa[a] in pq;
+      assert obj(o) ==> pa[o] == -1 || pa[o] in pq;
     }
     fold heap_ok(s1, jvm1, jfm1, pa0, dp, pq0, n);
   }
 
-  // The address values once the deposits below d whose transactions survive a crash at c
+  // The object values once the deposits below d whose transactions survive a crash at c
   // are settled.
   func crash_vals(c: Int, d: Int, vm: Map[Int, Int], pa: Map[Int, Int], dp: Map[Int, Dep])
     returns (m: Map[Int, Int])
   {
-    { a: Int :: 0 <= pa[a] && pa[a] < d && dp[pa[a]].t <= c ? dp[pa[a]].m1[a] : vm[a] }
+    { o: Int :: 0 <= pa[o] && pa[o] < d && dp[pa[o]].t <= c ? dp[pa[o]].m1[o] : vm[o] }
   }
 
   func crash_froms(c: Int, d: Int, fm: Map[Int, Int], pa: Map[Int, Int], dp: Map[Int, Dep])
     returns (m: Map[Int, Int])
   {
-    { a: Int :: 0 <= pa[a] && pa[a] < d && dp[pa[a]].t <= c ? dp[pa[a]].t : fm[a] }
+    { o: Int :: 0 <= pa[o] && pa[o] < d && dp[pa[o]].t <= c ? dp[pa[o]].t : fm[o] }
   }
 
   lemma settle_upto(c: Int, sn: Int, jvm: Map[Int, Int], jfm: Map[Int, Int],
                     pa: Map[Int, Int], dp: Map[Int, Dep], pq: Set[Int], d: Int)
     requires 0 <= d
     requires forall e: Int :: {e in pq} e in pq ==> 0 <= e && dep_ok(dp[e], sn)
-    requires forall e: Int, a: Int :: {in_dep(a, dp[e])}
-      e in pq && in_dep(a, dp[e]) ==> valid(a) && pa[a] == e
-    requires forall a: Int :: {pa[a]} valid(a) && pa[a] != -1 ==>
-      pa[a] in pq && in_dep(a, dp[pa[a]])
-    requires forall a: Int :: {loc(a)} valid(a) ==> halves(a, jvm[a], jfm[a])
-    requires forall a: Int :: {loc(a)} valid(a) && pa[a] != -1 ==> halves(a, jvm[a], jfm[a])
-    ensures forall a: Int :: {loc(a)} valid(a) ==>
-      halves(a, crash_vals(c, d, jvm, pa, dp)[a], crash_froms(c, d, jfm, pa, dp)[a])
-    ensures forall a: Int :: {loc(a)} valid(a) && pa[a] != -1 ==>
-      halves(a, crash_vals(c, d, jvm, pa, dp)[a], crash_froms(c, d, jfm, pa, dp)[a])
+    requires forall e: Int, o: Int :: {in_dep(o, dp[e])}
+      e in pq && in_dep(o, dp[e]) ==> obj(o) && pa[o] == e
+    requires forall o: Int :: {pa[o]} obj(o) && pa[o] != -1 ==>
+      pa[o] in pq && in_dep(o, dp[pa[o]])
+    requires forall o: Int :: {loc(o)} obj(o) ==> halves(o, jvm[o], jfm[o])
+    requires forall o: Int :: {loc(o)} obj(o) && pa[o] != -1 ==> halves(o, jvm[o], jfm[o])
+    ensures forall o: Int :: {loc(o)} obj(o) ==>
+      halves(o, crash_vals(c, d, jvm, pa, dp)[o], crash_froms(c, d, jfm, pa, dp)[o])
+    ensures forall o: Int :: {loc(o)} obj(o) && pa[o] != -1 ==>
+      halves(o, crash_vals(c, d, jvm, pa, dp)[o], crash_froms(c, d, jfm, pa, dp)[o])
     decreases d
   {
     if (0 < d) {
@@ -504,18 +717,18 @@ module JrnlRes : WalClient {
       ghost val fm: Map[Int, Int] := crash_froms(c, d - 1, jfm, pa, dp);
       if (d - 1 in pq && dp[d - 1].t <= c) {
         ghost val r: Dep := dp[d - 1];
-        settle(r, sn, 0, vm, fm, { a: Int :: pa[a] != -1 });
-        assert forall a: Int :: {loc(a)} valid(a) ==>
-          (in_dep(a, r) && 0 <= r.xi[a] ? r.m1[a] : vm[a]) == crash_vals(c, d, jvm, pa, dp)[a] &&
-          (in_dep(a, r) && 0 <= r.xi[a] ? r.t : fm[a]) == crash_froms(c, d, jfm, pa, dp)[a]
+        settle(r, sn, 0, vm, fm, { o: Int :: pa[o] != -1 });
+        assert forall o: Int :: {loc(o)} obj(o) ==>
+          (in_dep(o, r) && 0 <= r.xi[o] ? r.m1[o] : vm[o]) == crash_vals(c, d, jvm, pa, dp)[o] &&
+          (in_dep(o, r) && 0 <= r.xi[o] ? r.t : fm[o]) == crash_froms(c, d, jfm, pa, dp)[o]
         with {
-          assert valid(a) && pa[a] != -1 ==> pa[a] in pq && in_dep(a, dp[pa[a]]);
+          assert obj(o) && pa[o] != -1 ==> pa[o] in pq && in_dep(o, dp[pa[o]]);
         }
       } else {
-        assert forall a: Int :: {loc(a)} valid(a) ==>
-          vm[a] == crash_vals(c, d, jvm, pa, dp)[a] && fm[a] == crash_froms(c, d, jfm, pa, dp)[a]
+        assert forall o: Int :: {loc(o)} obj(o) ==>
+          vm[o] == crash_vals(c, d, jvm, pa, dp)[o] && fm[o] == crash_froms(c, d, jfm, pa, dp)[o]
         with {
-          assert valid(a) && pa[a] != -1 ==> pa[a] in pq && in_dep(a, dp[pa[a]]);
+          assert obj(o) && pa[o] != -1 ==> pa[o] in pq && in_dep(o, dp[pa[o]]);
         }
       }
     }
@@ -525,22 +738,25 @@ module JrnlRes : WalClient {
   lemma fold_keys(c: Int, jvm: Map[Int, Int], jfm: Map[Int, Int], pa: Map[Int, Int],
                   dp: Map[Int, Dep], pq: Set[Int], d: Int)
     requires 0 <= d
-    requires forall a: Int :: {pa[a]} valid(a) && pa[a] != -1 ==>
-      pa[a] in pq && in_dep(a, dp[pa[a]]) && jvm[a] == dp[pa[a]].m0[a] &&
-      jfm[a] == dp[pa[a]].f0[a]
-    requires forall e: Int, a: Int :: {in_dep(a, dp[e])}
-      e in pq && in_dep(a, dp[e]) ==> valid(a) && pa[a] == e
+    requires forall o: Int :: {pa[o]} obj(o) && pa[o] != -1 ==>
+      pa[o] in pq && in_dep(o, dp[pa[o]]) && jvm[o] == dp[pa[o]].m0[o] &&
+      jfm[o] == dp[pa[o]].f0[o]
+    requires forall e: Int, o: Int :: {in_dep(o, dp[e])}
+      e in pq && in_dep(o, dp[e]) ==> obj(o) && pa[o] == e
     requires forall e: Int :: {loc(e)} 0 <= e && e < d && e in pq ==> own(loc(e).jd, dp[e], 0.5)
-    requires forall a: Int :: {loc(a)}
-      valid(a) && 0 <= pa[a] && pa[a] < d ==>
-      halves(a, dp[pa[a]].t <= c ? dp[pa[a]].m1[a] : jvm[a],
-                dp[pa[a]].t <= c ? dp[pa[a]].t : jfm[a])
+    requires forall o: Int :: {loc(o)}
+      obj(o) && 0 <= pa[o] && pa[o] < d ==>
+      halves(o, dp[pa[o]].t <= c ? dp[pa[o]].m1[o] : jvm[o],
+                dp[pa[o]].t <= c ? dp[pa[o]].t : jfm[o])
     ensures forall e: Int :: 0 <= e && e < d && e in pq ==> res_key(e)
     decreases d
   {
     if (0 < d) {
       fold_keys(c, jvm, jfm, pa, dp, pq, d - 1);
       if (d - 1 in pq) {
+        assert forall o: Int :: {in_dep(o, dp[d - 1])}
+          in_dep(o, dp[d - 1]) ==>
+          obj(o) && pa[o] == d - 1 && jvm[o] == dp[d - 1].m0[o] && jfm[o] == dp[d - 1].f0[o];
         fold res_key(d - 1)[r := dp[d - 1], b := dp[d - 1].t <= c];
       }
     }
@@ -559,8 +775,10 @@ module JrnlRes : WalClient {
     ghost var pq: Set[Int];
     ghost var n: Int;
     ghost var il: Int;
-    unfold res(w, s)[jvm := jvm, jfm := jfm, pa := pa, dp := dp, pq := pq, n := n, il := il];
-    ghost val pa0: Map[Int, Int] := { a: Int :: -1 };
+    ghost var pf: Map[Int, Int];
+    unfold res(w, s)[jvm := jvm, jfm := jfm, pa := pa, dp := dp, pq := pq, n := n, il := il,
+                     pf := pf];
+    ghost val pa0: Map[Int, Int] := { o: Int :: -1 };
     ghost val pq0: Set[Int] := {};
     heap_crash(s, jvm, jfm, pa, dp, pq, n, c, pa0, pq0);
     settle_upto(c, s.sn, jvm, jfm, pa, dp, pq, n);
@@ -570,6 +788,29 @@ module JrnlRes : WalClient {
     fold res_crash(crashed(s, c))[
       jvm := crash_vals(c, n, jvm, pa, dp), jfm := crash_froms(c, n, jfm, pa, dp),
       dp := dp, n := n, il := il];
+  }
+
+  lemma restore(w: Ref, s: LS)
+    requires res_crash(s) && own(w.ctoks, Keys.set({ k: Int :: 0 <= k }))
+    requires exists p: Pin :: own(w.cpin, p)
+    ensures res(w, s) && (exists p: Pin :: own(w.cpin, p, 0.5))
+  {
+    ghost var jvm: Map[Int, Int];
+    ghost var jfm: Map[Int, Int];
+    ghost var dp: Map[Int, Dep];
+    ghost var n: Int;
+    ghost var il: Int;
+    unfold res_crash(s)[jvm := jvm, jfm := jfm, dp := dp, n := n, il := il];
+    unfold heap_ok(s, jvm, jfm, { o: Int :: -1 }, dp, {}, n);
+    assert 0 < s.sn;
+    fold heap_ok(s, jvm, jfm, { o: Int :: -1 }, dp, {}, n);
+    ghost val pf: Map[Int, Int] := { b: Int :: s.sn - 1 };
+    fold pin_ok(s, pf);
+    w.cpin := pin(last(s), pf);
+    ghost val pq: Set[Int] := {};
+    assert { d: Int :: 0 <= d && !(d in pq) } == { k: Int :: 0 <= k };
+    fold res(w, s)[jvm := jvm, jfm := jfm, pa := { o: Int :: -1 }, dp := dp, pq := pq, n := n,
+                   il := il, pf := pf];
   }
 
   lemma append_pre_crash(w: Ref, x: A, k: Int, xa: Map[Int, Int], xv: Map[Int, Int])
@@ -589,7 +830,7 @@ module JrnlRes : WalClient {
     ghost var b: Bool;
     unfold res_key(d)[r := r, b := b];
     assert r == dep_of(x, tid);
-    fold append_crash(w, x)[b := b, fm := { a: Int :: b ? tid : x.af0[a] }];
+    fold append_crash(w, x)[b := b, fm := { o: Int :: b ? tid : x.af0[o] }];
   }
 
   lemma flush_key_crash(w: Ref, x: A, tid: Int, d: Int)
@@ -642,74 +883,22 @@ module JrnlRes : WalClient {
     unfold installed_post(w, x, a, v);
     fold installed_crash(w, x, a);
   }
-
-  lemma restore(w: Ref, s: LS)
-    requires res_crash(s) && own(w.ctoks, Keys.set({ k: Int :: 0 <= k }))
-    ensures res(w, s)
-  {
-    ghost var jvm: Map[Int, Int];
-    ghost var jfm: Map[Int, Int];
-    ghost var dp: Map[Int, Dep];
-    ghost var n: Int;
-    ghost var il: Int;
-    unfold res_crash(s)[jvm := jvm, jfm := jfm, dp := dp, n := n, il := il];
-    ghost val pq: Set[Int] := {};
-    assert { d: Int :: 0 <= d && !(d in pq) } == { k: Int :: 0 <= k };
-    fold res(w, s)[jvm := jvm, jfm := jfm, pa := { a: Int :: -1 }, dp := dp, pq := pq, n := n,
-                   il := il];
-  }
-
-  lemma hit_step(w: Ref, x: A, s: LS, a: Int)
-    requires res(w, s) && read_pre(w, x, a) && valid(a)
-    ensures res(w, s) && read_post(w, x, a, last(s)[a], true)
-  {
-    ghost var jvm: Map[Int, Int];
-    ghost var jfm: Map[Int, Int];
-    ghost var pa: Map[Int, Int];
-    ghost var dp: Map[Int, Dep];
-    ghost var pq: Set[Int];
-    ghost var n: Int;
-    ghost var il: Int;
-    unfold res(w, s)[jvm := jvm, jfm := jfm, pa := pa, dp := dp, pq := pq, n := n, il := il];
-    unfold read_pre(w, x, a);
-    held_agrees(w, s, a, x.rv, x.rf, jvm, jfm, pa, dp, pq, n);
-    unfold heap_ok(s, jvm, jfm, pa, dp, pq, n);
-    assert s.sdk[s.sn - 1][a] == x.rv;
-    fold heap_ok(s, jvm, jfm, pa, dp, pq, n);
-    fold res(w, s)[jvm := jvm, jfm := jfm, pa := pa, dp := dp, pq := pq, n := n, il := il];
-    fold read_post(w, x, a, last(s)[a], true);
-  }
-
-  lemma installed_step(w: Ref, x: A, s: LS, a: Int, i: Int)
-    requires res(w, s) && installed_pre(w, x, a) && valid(a) && s.sil <= i && i < s.sn
-    ensures res(w, s) && installed_post(w, x, a, s.sdk[i][a])
-  {
-    ghost var jvm: Map[Int, Int];
-    ghost var jfm: Map[Int, Int];
-    ghost var pa: Map[Int, Int];
-    ghost var dp: Map[Int, Dep];
-    ghost var pq: Set[Int];
-    ghost var n: Int;
-    ghost var il: Int;
-    unfold res(w, s)[jvm := jvm, jfm := jfm, pa := pa, dp := dp, pq := pq, n := n, il := il];
-    unfold installed_pre(w, x, a);
-    held_agrees(w, s, a, x.rv, x.rf, jvm, jfm, pa, dp, pq, n);
-    assert il <= s.sil;
-    unfold heap_ok(s, jvm, jfm, pa, dp, pq, n);
-    assert s.sdk[i][a] == x.rv;
-    fold heap_ok(s, jvm, jfm, pa, dp, pq, n);
-    fold res(w, s)[jvm := jvm, jfm := jfm, pa := pa, dp := dp, pq := pq, n := n, il := il];
-    fold installed_post(w, x, a, s.sdk[i][a]);
-  }
 }
 
 module JWal = WalLog[JrnlRes]
 
 // GoJournal's obj.Log over the log with the journal's resources: its lock mu guards the
-// position of the last commit.
+// position of the last commit and keeps half of the log's pin while free.
 module Obj {
   import Disk._
   import WalSpec._
+  import Objs.obj
+  import Objs.blkof
+  import Objs.get
+  import Objs.put
+  import Objs.fits
+  import Objs.kind
+  import Objs.nbits
   import JrnlRes.halves
   import JrnlRes.A
   import JrnlRes.dep_of
@@ -722,21 +911,22 @@ module Obj {
     own(l.log, w)
   }
 
-  inv obj_lock(l: Ref) {
-    exists b: Bool :: own(l.mu, b) && (b ? true : (exists p: Int :: own(l.pos, p)))
+  inv obj_lock(l: Ref, w: Ref) {
+    exists b: Bool :: own(l.mu, b) &&
+      (b ? true : (exists p: Int :: own(l.pos, p)) && (exists q: Pin :: own(w.cpin, q, 0.5)))
   }
 
   inline pred is_obj(l: Ref, w: Ref) {
-    log_ref(l, w) && obj_lock(l) && JWal.is_wal(w)
+    log_ref(l, w) && obj_lock(l, w) && JWal.is_wal(w)
   }
 
-  // The addresses of a transaction's updates, with values m and starting transactions fm.
+  // A transaction's objects, with values m and starting transactions fm.
   inline pred txn_halves(k: Int, xa: Map[Int, Int], xi: Map[Int, Int], m: Map[Int, Int],
                          fm: Map[Int, Int]) {
-    forall a: Int :: {loc(a)} in_txn(a, k, xa, xi) ==> halves(a, m[a], fm[a])
+    forall o: Int :: {loc(o)} in_txn(o, k, xa, xi) ==> halves(o, m[o], fm[o])
   }
 
-  // A crash during CommitWait: the transaction's addresses with their values before or
+  // A crash during CommitWait: the transaction's objects with their values before or
   // after it.
   durable pred commit_crash(k: Int, xa: Map[Int, Int], xi: Map[Int, Int], m0: Map[Int, Int],
                             m1: Map[Int, Int]) {
@@ -753,86 +943,244 @@ module Obj {
     fold log_ref(l, w);
   }
 
-  proc lock(l: Ref)
-    requires obj_lock(l)
-    ensures exists p: Int :: own(l.pos, p)
+  proc lock(l: Ref, implicit ghost w: Ref)
+    requires obj_lock(l, w)
+    ensures (exists p: Int :: own(l.pos, p)) && (exists q: Pin :: own(w.cpin, q, 0.5))
   {
-    unfold obj_lock(l);
+    unfold obj_lock(l, w);
     val ok: Bool := cas(l.mu, false, true);
-    fold obj_lock(l);
+    fold obj_lock(l, w);
     if (!ok) {
-      lock(l);
+      lock(l, w);
     }
   }
 
-  proc unlock(l: Ref)
-    requires obj_lock(l) && (exists p: Int :: own(l.pos, p))
+  proc unlock(l: Ref, ghost q: Pin, implicit ghost w: Ref)
+    requires obj_lock(l, w) && (exists p: Int :: own(l.pos, p)) && own(w.cpin, q, 0.5)
   {
-    unfold obj_lock(l);
+    unfold obj_lock(l, w);
     l.mu := false;
-    fold obj_lock(l);
+    fold obj_lock(l, w)[b := false];
   }
 
-  // Walog.Read: ReadMem, and ReadInstalled on a miss.
-  proc read(w: Ref, a: Int, ghost v: Int, ghost f: Int)
+  // Walog.Read of object o's block: ReadMem, and ReadInstalled on a miss.
+  proc read(w: Ref, o: Int, ghost v: Int, ghost f: Int)
     returns (r: Int)
-    requires JWal.is_wal(w) && valid(a) && halves(a, v, f)
-    ensures r == v && (exists f1: Int :: halves(a, v, f1))
-    crashes exists f1: Int :: halves(a, v, f1)
+    requires JWal.is_wal(w) && obj(o) && halves(o, v, f)
+    ensures get(r, o) == v && (exists f1: Int :: halves(o, v, f1))
+    crashes exists f1: Int :: halves(o, v, f1)
   {
-    fold JrnlRes.read_pre(w, JrnlRes.rx(v, f, 0), a);
+    val a: Int := blkof(o);
+    fold JrnlRes.read_pre(w, JrnlRes.rx(o, v, f, 0), a);
     var ok: Bool;
-    crash with { unfold JrnlRes.read_crash(w, JrnlRes.rx(v, f, 0), a); }
-    r, ok := JWal.read_mem(w, a, JrnlRes.rx(v, f, 0));
-    unfold JrnlRes.read_post(w, JrnlRes.rx(v, f, 0), a, r, ok);
+    crash with { unfold JrnlRes.read_crash(w, JrnlRes.rx(o, v, f, 0), a); }
+    r, ok := JWal.read_mem(w, a, JrnlRes.rx(o, v, f, 0));
+    unfold JrnlRes.read_post(w, JrnlRes.rx(o, v, f, 0), a, r, ok);
     if (!ok) {
       ghost var f1: Int;
       ghost var n: Int;
-      f1, n :| halves(a, v, f1) && f1 <= n && own(loc(JrnlRes.jhdr).JrnlRes.jil, JrnlRes.ILA.frag(n));
-      fold JrnlRes.installed_pre(w, JrnlRes.rx(v, f1, n), a);
-      crash with { unfold JrnlRes.installed_crash(w, JrnlRes.rx(v, f1, n), a); }
-      r := JWal.read_installed(w, a, JrnlRes.rx(v, f1, n));
-      unfold JrnlRes.installed_post(w, JrnlRes.rx(v, f1, n), a, r);
+      f1, n :| halves(o, v, f1) && f1 <= n &&
+        own(loc(JrnlRes.jhdr).JrnlRes.jil, JrnlRes.ILA.frag(n));
+      fold JrnlRes.installed_pre(w, JrnlRes.rx(o, v, f1, n), a);
+      crash with { unfold JrnlRes.installed_crash(w, JrnlRes.rx(o, v, f1, n), a); }
+      r := JWal.read_installed(w, a, JrnlRes.rx(o, v, f1, n));
+      unfold JrnlRes.installed_post(w, JrnlRes.rx(o, v, f1, n), a, r);
     }
   }
-  // Load of a whole-block object: Walog.Read of its block.
-  proc load(l: Ref, a: Int, ghost v: Int, ghost f: Int, implicit ghost w: Ref)
+
+  // Walog.Read of block b under the commit lock: the pinned latest value.
+  proc read_pinned(w: Ref, b: Int, ghost pd: Map[Int, Int], ghost pf: Map[Int, Int])
     returns (r: Int)
-    requires is_obj(l, w) && valid(a) && halves(a, v, f)
-    ensures r == v && (exists f1: Int :: halves(a, v, f1))
-    crashes exists f1: Int :: halves(a, v, f1)
+    requires JWal.is_wal(w) && valid(b) && own(w.cpin, pin(pd, pf), 0.5)
+    ensures r == pd[b] && (exists pf1: Map[Int, Int] :: own(w.cpin, pin(pd, pf1), 0.5))
+  {
+    fold JrnlRes.read_pre(w, JrnlRes.bx(pd, pf, 0), b);
+    var ok: Bool;
+    r, ok := JWal.read_mem(w, b, JrnlRes.bx(pd, pf, 0));
+    unfold JrnlRes.read_post(w, JrnlRes.bx(pd, pf, 0), b, r, ok);
+    if (!ok) {
+      ghost var g: Int;
+      ghost var n: Int;
+      g, n :| own(w.cpin, pin(pd, pf[b := g]), 0.5) && g <= n &&
+        own(loc(JrnlRes.jhdr).JrnlRes.jil, JrnlRes.ILA.frag(n));
+      fold JrnlRes.installed_pre(w, JrnlRes.bx(pd, pf[b := g], n), b);
+      r := JWal.read_installed(w, b, JrnlRes.bx(pd, pf[b := g], n));
+      unfold JrnlRes.installed_post(w, JrnlRes.bx(pd, pf[b := g], n), b, r);
+    }
+  }
+
+  // Load: Walog.Read of the object's block, and buf.MkBufLoad, the object's bits.
+  proc load(l: Ref, blkno: Int, off: Int, sz: Int, ghost v: Int, ghost f: Int,
+            implicit ghost w: Ref)
+    returns (bits: Int)
+    requires is_obj(l, w) && 0 <= off && off < nbits && obj(Objs.flat(blkno, off))
+    requires sz == kind(blkno) && halves(Objs.flat(blkno, off), v, f)
+    ensures bits == v && (exists f1: Int :: halves(Objs.flat(blkno, off), v, f1))
+    crashes exists f1: Int :: halves(Objs.flat(blkno, off), v, f1)
   {
     val lw: Ref := get_log(l);
-    r := read(lw, a, v, f);
+    val o: Int := Objs.flat(blkno, off);
+    val blk: Int := read(lw, o, v, f);
+    bits := get(blk, o);
+  }
+  // installBufsMap's blocks after the first i buffers: the bk blocks bxa with values bxv,
+  // indexed by the map bxi, hold the buffers' values over the pinned disk pd.
+  inline pred bufs_ok(i: Int, axa: Map[Int, Int], axv: Map[Int, Int], axi: Map[Int, Int],
+                      bk: Int, bxa: Map[Int, Int], bxv: Map[Int, Int], bxi: Map[Int, Int],
+                      pd: Map[Int, Int]) {
+    0 <= bk &&
+    (forall m: Int :: {bxa[m]} 0 <= m && m < bk ==> bxi[bxa[m]] == m && valid(bxa[m])) &&
+    (forall o: Int :: {in_txn(o, i, axa, axi)}
+       in_txn(o, i, axa, axi) ==> in_txn(blkof(o), bk, bxa, bxi)) &&
+    (forall m: Int, o: Int :: {get(bxv[m], o)}
+       0 <= m && m < bk && obj(o) && blkof(o) == bxa[m] ==>
+       get(bxv[m], o) == (in_txn(o, i, axa, axi) ? axv[axi[o]] : get(pd[bxa[m]], o)))
   }
 
-  // doCommit: installBufs, whose updates are the buffers themselves for objects of a whole
-  // block, and MemAppend, under the lock.
-  proc do_commit(l: Ref, w: Ref, k: Int, xa: Map[Int, Int], xv: Map[Int, Int], ghost x: A)
+  // A transaction's buffers: ak distinct objects axa, with values axv that fit them.
+  inline pred bufs(ak: Int, axa: Map[Int, Int], axv: Map[Int, Int], axi: Map[Int, Int]) {
+    0 <= ak &&
+    (forall j: Int :: {axa[j]} 0 <= j && j < ak ==>
+       axi[axa[j]] == j && obj(axa[j]) && fits(axv[j], axa[j]))
+  }
+
+  // installBufsMap from the i-th buffer on, and installBufs, the map's blocks as a list.
+  // A whole-block buffer is its block; the others are installed into their block, read
+  // from the map or the log.
+  proc install_bufs(w: Ref, i: Int, ak: Int, axa: Map[Int, Int], axv: Map[Int, Int],
+                    ghost axi: Map[Int, Int], bk: Int, bxa: Map[Int, Int], bxv: Map[Int, Int],
+                    bxi: Map[Int, Int], ghost pd: Map[Int, Int], ghost pf: Map[Int, Int])
+    returns (k: Int, xa: Map[Int, Int], xv: Map[Int, Int], xi: Map[Int, Int],
+             ghost pf1: Map[Int, Int])
+    requires JWal.is_wal(w) && 0 <= i && i <= ak && bufs(ak, axa, axv, axi)
+    requires bufs_ok(i, axa, axv, axi, bk, bxa, bxv, bxi, pd)
+    requires own(w.cpin, pin(pd, pf), 0.5)
+    ensures bufs_ok(ak, axa, axv, axi, k, xa, xv, xi, pd)
+    ensures own(w.cpin, pin(pd, pf1), 0.5)
+    decreases ak - i
+  {
+    if (i < ak) {
+      val o: Int := axa[i];
+      val b: Int := blkof(o);
+      val cached: Bool := in_txn(b, bk, bxa, bxi);
+      ghost val old: Int := cached ? bxv[bxi[b]] : pd[b];
+      ghost var pf2: Map[Int, Int] := pf;
+      var blk: Int;
+      if (kind(b) == nbits) {
+        blk := axv[i];
+      } else {
+        var cur: Int;
+        if (cached) {
+          cur := bxv[bxi[b]];
+        } else {
+          cur := read_pinned(w, b, pd, pf);
+          pf2 :| own(w.cpin, pin(pd, pf2), 0.5);
+        }
+        blk := put(cur, o, axv[i]);
+      }
+      assert blk == put(old, o, axv[i]);
+      assert forall p: Int :: {in_txn(p, i + 1, axa, axi)}
+        in_txn(p, i + 1, axa, axi) == (in_txn(p, i, axa, axi) || p == o);
+      assert forall p: Int :: {get(blk, p)}
+        obj(p) && blkof(p) == b ==>
+        get(blk, p) == (in_txn(p, i + 1, axa, axi) ? axv[axi[p]] : get(pd[b], p))
+      with {
+        if (obj(p) && blkof(p) == b && p != o) {
+          assert get(blk, p) == get(old, p);
+          if (cached) {
+            assert get(bxv[bxi[b]], p) ==
+              (in_txn(p, i, axa, axi) ? axv[axi[p]] : get(pd[bxa[bxi[b]]], p));
+          } else {
+            assert in_txn(p, i, axa, axi) ==> in_txn(blkof(p), bk, bxa, bxi);
+          }
+        }
+      }
+      var k1: Int := bk;
+      var xa1: Map[Int, Int] := bxa;
+      var xv1: Map[Int, Int] := bxv;
+      var xi1: Map[Int, Int] := bxi;
+      if (cached) {
+        xv1 := bxv[bxi[b] := blk];
+      } else {
+        xa1 := bxa[bk := b];
+        xv1 := bxv[bk := blk];
+        xi1 := bxi[b := bk];
+        k1 := bk + 1;
+      }
+      assert forall m: Int, p: Int :: {get(xv1[m], p)}
+        0 <= m && m < k1 && obj(p) && blkof(p) == xa1[m] ==>
+        get(xv1[m], p) == (in_txn(p, i + 1, axa, axi) ? axv[axi[p]] : get(pd[xa1[m]], p))
+      with {
+        if (0 <= m && m < k1 && obj(p) && blkof(p) == xa1[m] && xa1[m] != b) {
+          assert m < bk && bxa[m] == xa1[m] && xv1[m] == bxv[m];
+          assert get(bxv[m], p) ==
+            (in_txn(p, i, axa, axi) ? axv[axi[p]] : get(pd[bxa[m]], p));
+        }
+      }
+      k, xa, xv, xi, pf1 := install_bufs(w, i + 1, ak, axa, axv, axi, k1, xa1, xv1, xi1, pd,
+                                         pf2);
+    } else {
+      k := bk;
+      xa := bxa;
+      xv := bxv;
+      xi := bxi;
+      pf1 := pf;
+    }
+  }
+
+  // doCommit: installBufs and MemAppend under the lock, which keeps the blocks it reads the
+  // latest until the append.
+  proc do_commit(l: Ref, w: Ref, ak: Int, axa: Map[Int, Int], axv: Map[Int, Int],
+                 ghost axi: Map[Int, Int], ghost am0: Map[Int, Int], ghost af0: Map[Int, Int])
     returns (n: Int, ok: Bool, ghost tid: Int, ghost d: Int)
-    requires is_obj(l, w) && 0 <= k && JrnlRes.append_pre(w, x, k, xa, xv)
-    requires forall i: Int :: {xa[i]} 0 <= i && i < k ==> valid(xa[i])
+    requires is_obj(l, w) && bufs(ak, axa, axv, axi) && txn_halves(ak, axa, axi, am0, af0)
     ensures ok
       ? JWal.txn_pos(w, tid, n) && 0 <= d && own(w.ctoks, Keys.set({d})) &&
-        JrnlRes.append_post(w, x, tid, n, d)
-      : JrnlRes.append_pre(w, x, k, xa, xv)
-    crashes JrnlRes.append_crash(w, x)
-    crashes with { JrnlRes.append_pre_crash(w, x, k, xa, xv); }
+        own(loc(d).JrnlRes.jd,
+            JrnlRes.dep(tid, ak, axa, axi, am0, af0, apply(am0, ak, axa, axv, axi)), 0.5)
+      : txn_halves(ak, axa, axi, am0, af0)
+    crashes commit_crash(ak, axa, axi, am0, apply(am0, ak, axa, axv, axi))
+    crashes with {
+      fold commit_crash(ak, axa, axi, am0, apply(am0, ak, axa, axv, axi))[b := false,
+                                                                          fm := af0];
+    }
   {
     lock(l);
+    ghost var q: Pin;
+    q :| own(w.cpin, q, 0.5);
+    var k: Int;
+    var xa: Map[Int, Int];
+    var xv: Map[Int, Int];
+    var xi: Map[Int, Int];
+    ghost var pf1: Map[Int, Int];
+    k, xa, xv, xi, pf1 := install_bufs(w, 0, ak, axa, axv, axi, 0, { b: Int :: 0 },
+                                       { b: Int :: 0 }, { b: Int :: -1 }, q.pd, q.pf);
+    ghost val x: A := JrnlRes.ax(ak, axa, axv, axi, am0, af0, q.pd, pf1, k, xa, xv, xi);
+    fold JrnlRes.append_pre(w, x, k, xa, xv);
+    crash with {
+      ghost var bc: Bool;
+      ghost var fc: Map[Int, Int];
+      unfold JrnlRes.append_crash(w, x)[bc := b, fc := fm];
+      fold commit_crash(ak, axa, axi, am0, apply(am0, ak, axa, axv, axi))[b := bc, fm := fc];
+    }
     n, ok, tid, d := JWal.mem_append(w, k, xa, xv, x);
     l.pos := n;
-    unlock(l);
+    if (ok) {
+      unfold JrnlRes.append_post(w, x, tid, n, d);
+      unlock(l, JrnlRes.pin_of(x, tid));
+    } else {
+      unfold JrnlRes.append_pre(w, x, k, xa, xv);
+      unlock(l, pin(q.pd, pf1));
+    }
   }
 
-  // CommitWait, for wait = true: appends the transaction of the k updates xa, xv, whose
-  // addresses' halves have values m0, and waits until it is durable.
+  // CommitWait, for wait = true: appends the transaction of the buffers, the k objects xa
+  // with values xv, whose halves have values m0, and waits until it is durable.
   proc commit_wait(l: Ref, k: Int, xa: Map[Int, Int], xv: Map[Int, Int], wait: Bool,
                    ghost xi: Map[Int, Int], ghost m0: Map[Int, Int], ghost f0: Map[Int, Int],
                    implicit ghost w: Ref)
     returns (commit: Bool)
-    requires is_obj(l, w) && wait && 0 <= k
-    requires forall i: Int :: {xa[i]} 0 <= i && i < k ==> valid(xa[i]) && xi[xa[i]] == i
+    requires is_obj(l, w) && wait && bufs(k, xa, xv, xi)
     requires txn_halves(k, xa, xi, m0, f0)
     ensures exists fm: Map[Int, Int] ::
       txn_halves(k, xa, xi, commit ? apply(m0, k, xa, xv, xi) : m0, fm)
@@ -845,25 +1193,17 @@ module Obj {
     ghost var tid: Int;
     if (k > 0) {
       val lw: Ref := get_log(l);
-      ghost val x: A := JrnlRes.ax(k, xa, xv, xi, m0, f0);
-      fold JrnlRes.append_pre(w, x, k, xa, xv);
       var n: Int;
       var ok: Bool;
       ghost var d: Int;
-      crash with {
-        ghost var bc: Bool;
-        ghost var fc: Map[Int, Int];
-        unfold JrnlRes.append_crash(w, x)[bc := b, fc := fm];
-        fold commit_crash(k, xa, xi, m0, apply(m0, k, xa, xv, xi))[b := bc, fm := fc];
-      }
-      n, ok, tid, d := do_commit(l, lw, k, xa, xv, x);
+      n, ok, tid, d := do_commit(l, lw, k, xa, xv, xi, m0, f0);
       if (!ok) {
         commit := false;
-        unfold JrnlRes.append_pre(w, x, k, xa, xv);
       } else {
         if (wait) {
-          ghost val fx: A := JrnlRes.fx(d, dep_of(x, tid));
-          unfold JrnlRes.append_post(w, x, tid, n, d);
+          ghost val r: JrnlRes.Dep :=
+            JrnlRes.dep(tid, k, xa, xi, m0, f0, apply(m0, k, xa, xv, xi));
+          ghost val fx: A := JrnlRes.fx(d, r);
           fold JrnlRes.flush_pre(w, fx, tid, d);
           crash with {
             ghost var bc: Bool;
@@ -883,7 +1223,7 @@ module Obj {
   }
 }
 
-// Families of ghost cells, one per object address, allocated at once.
+// Families of ghost cells, one per object, allocated at once.
 module Views : Library.Type {
   free rep type T
 
@@ -898,23 +1238,29 @@ module Views : Library.Type {
 
   free proc alloc()
     returns (v: T)
-    ensures forall a: Int :: {cell(v, a)} 0 <= a ==> own(cell(v, a).ov, 0)
+    ensures forall a: Int :: {cell(v, a)} own(cell(v, a).ov, 0)
 }
 
 // GoJournal's journal operations (jrnl.Op) with the lifting specification of Perennial's
-// sep_jrnl, for objects of a whole block. A durable points-to dpt(a, v) is the holder's
-// half of address a's value and starting transaction; an operation lifts durable
-// points-to into its views view(vs, a, v), and commit installs the views atomically.
+// sep_jrnl. A durable points-to dpt(a, v) is the holder's half of object a's value and
+// starting transaction; an operation lifts durable points-to into its views
+// view(vs, a, v), and commit installs the views atomically. The operation's buffers are
+// keyed by the objects' flat ids.
 module Jrnl {
   import Disk._
   import WalSpec._
+  import Objs.obj
+  import Objs.fits
+  import Objs.kind
+  import Objs.flat
+  import Objs.nbits
   import JrnlRes.halves
   import Obj.is_obj
   import Views.cell
   import Views.ov
 
   inline pred dpt(a: Int, v: Int) {
-    valid(a) && (exists f: Int :: halves(a, v, f))
+    obj(a) && (exists f: Int :: halves(a, v, f))
   }
 
   inline pred durables_at(ds: Set[Int], m: Map[Int, Int], fm: Map[Int, Int]) {
@@ -922,13 +1268,13 @@ module Jrnl {
   }
 
   durable pred durables(ds: Set[Int], m: Map[Int, Int]) {
-    (forall a: Int :: {valid(a)} a in ds ==> valid(a)) &&
+    (forall a: Int :: {obj(a)} a in ds ==> obj(a)) &&
     (exists fm: Map[Int, Int] :: durables_at(ds, m, fm))
   }
 
   // The objects ds all with their values m0, or all with m1.
   durable pred durables_either(ds: Set[Int], m0: Map[Int, Int], m1: Map[Int, Int]) {
-    (forall a: Int :: {valid(a)} a in ds ==> valid(a)) &&
+    (forall a: Int :: {obj(a)} a in ds ==> obj(a)) &&
     (exists c: Bool, fm: Map[Int, Int] :: durables_at(ds, c ? m1 : m0, fm))
   }
 
@@ -936,7 +1282,7 @@ module Jrnl {
     own(cell(vs, a).ov, v, 0.5)
   }
 
-  // An operation's log, views, and buffer map: the buffers b of the addresses pr, of which
+  // An operation's log, views, and buffer map: the buffers b of the objects pr, of which
   // dd are dirty, listed in xa with their indices xi.
   field olog: Ref
   field views: Views.T
@@ -962,8 +1308,9 @@ module Jrnl {
       own(op.dirty, dd) && own(op.dk, k) && own(op.dxa, xa) && own(op.ddi, xi) &&
       pr subseteq ds && dd subseteq pr && dirty_list(dd, k, xa, xi) &&
       (forall a: Int :: {b[a]} a in pr && !(a in dd) ==> b[a] == m0[a]) &&
+      (forall a: Int :: {b[a]} a in dd ==> fits(b[a], a)) &&
       (forall a: Int :: {cell(vs, a)} a in ds ==> own(cell(vs, a).ov, a in dd ? b[a] : m0[a], 0.5)) &&
-      (forall a: Int :: {cell(vs, a)} valid(a) && !(a in ds) ==> own(cell(vs, a).ov, 0))
+      (forall a: Int :: {cell(vs, a)} obj(a) && !(a in ds) ==> own(cell(vs, a).ov, 0))
   }
 
   // The operation and its durable footprint, which is visible to crash conditions.
@@ -1039,15 +1386,18 @@ module Jrnl {
     }
   }
 
-  // ReadBuf: the buffer, or the object loaded and inserted.
-  proc read_buf(op: Ref, a: Int, implicit ghost l: Ref, implicit ghost vs: Views.T,
-                implicit ghost ds: Set[Int], implicit ghost m0: Map[Int, Int],
-                implicit ghost v: Int, implicit ghost w: Ref)
+  // ReadBuf of the object at blkno, off of size sz: the buffer, or the object loaded and
+  // inserted.
+  proc read_buf(op: Ref, blkno: Int, off: Int, sz: Int, implicit ghost l: Ref,
+                implicit ghost vs: Views.T, implicit ghost ds: Set[Int],
+                implicit ghost m0: Map[Int, Int], implicit ghost v: Int, implicit ghost w: Ref)
     returns (r: Int)
-    requires is_obj(l, w) && durable_pred(op, l, vs, ds, m0) && a in ds && view(vs, a, v)
-    ensures durable_pred(op, l, vs, ds, m0) && view(vs, a, v) && r == v
+    requires is_obj(l, w) && durable_pred(op, l, vs, ds, m0) && 0 <= off && off < nbits
+    requires sz == kind(blkno) && flat(blkno, off) in ds && view(vs, flat(blkno, off), v)
+    ensures durable_pred(op, l, vs, ds, m0) && view(vs, flat(blkno, off), v) && r == v
     crashes durables(ds, m0)
   {
+    val a: Int := flat(blkno, off);
     unfold op_rep(op, l, vs, ds, m0);
     val pr: Set[Int] := op.pres;
     val b: Map[Int, Int] := op.bufs;
@@ -1062,7 +1412,7 @@ module Jrnl {
         f1 :| halves(a, m0[a], f1);
         fold durables(ds, m0)[fm := fm[a := f1]];
       }
-      r := Obj.load(lo, a, m0[a], fm[a]);
+      r := Obj.load(lo, blkno, off, sz, m0[a], fm[a]);
       ghost var f2: Int;
       f2 :| halves(a, m0[a], f2);
       fold durables(ds, m0)[fm := fm[a := f2]];
@@ -1093,14 +1443,18 @@ module Jrnl {
     }
   }
 
-  // OverWrite: the buffer, new or existing, gets the data and turns dirty.
-  proc overwrite(op: Ref, a: Int, x: Int, implicit ghost l: Ref, implicit ghost vs: Views.T,
-                 implicit ghost ds: Set[Int], implicit ghost m0: Map[Int, Int],
-                 implicit ghost v: Int)
-    requires durable_pred(op, l, vs, ds, m0) && a in ds && view(vs, a, v)
-    ensures durable_pred(op, l, vs, ds, m0) && view(vs, a, x)
+  // OverWrite of the object at blkno, off of size sz with the data x: the buffer, new or
+  // existing, gets the data and turns dirty.
+  proc overwrite(op: Ref, blkno: Int, off: Int, sz: Int, x: Int, implicit ghost l: Ref,
+                 implicit ghost vs: Views.T, implicit ghost ds: Set[Int],
+                 implicit ghost m0: Map[Int, Int], implicit ghost v: Int)
+    requires durable_pred(op, l, vs, ds, m0) && 0 <= off && off < nbits
+    requires sz == kind(blkno) && fits(x, flat(blkno, off))
+    requires flat(blkno, off) in ds && view(vs, flat(blkno, off), v)
+    ensures durable_pred(op, l, vs, ds, m0) && view(vs, flat(blkno, off), x)
     crashes durables(ds, m0)
   {
+    val a: Int := flat(blkno, off);
     unfold op_rep(op, l, vs, ds, m0);
     val pr: Set[Int] := op.pres;
     val b: Map[Int, Int] := op.bufs;
@@ -1113,13 +1467,13 @@ module Jrnl {
     cell(c, a).ov := x;
     fold op_rep(op, l, vs, ds, m0);
   }
-  // A crash during the obj log's CommitWait: its transaction's addresses, the dirty ones,
+  // A crash during the obj log's CommitWait: its transaction's objects, the dirty ones,
   // with the others' unchanged values.
   lemma crash_combine(ds: Set[Int], dd: Set[Int], k: Int, xa: Map[Int, Int],
                       xv: Map[Int, Int], xi: Map[Int, Int], m0: Map[Int, Int],
                       m1: Map[Int, Int], fm: Map[Int, Int])
     requires forall a: Int :: {in_txn(a, k, xa, xi)} in_txn(a, k, xa, xi) == (a in dd)
-    requires forall a: Int :: {valid(a)} a in ds ==> valid(a)
+    requires forall a: Int :: {obj(a)} a in ds ==> obj(a)
     requires forall a: Int :: {m1[a]} a in ds ==>
       m1[a] == (a in dd ? apply(m0, k, xa, xv, xi)[a] : m0[a])
     requires dd subseteq ds
@@ -1207,25 +1561,37 @@ module Jrnl {
   }
 }
 
-// A client: moves x from object a to object b, all or nothing even across crashes.
+
+// A client: moves x from the object at ab, ao to the one at bb, bo, all or nothing even
+// across crashes.
 module Transfer {
   import Jrnl._
+  import Objs.fits
+  import Objs.kind
+  import Objs.flat
+  import Objs.nbits
 
   durable pred moved(a: Int, b: Int, va: Int, vb: Int, x: Int) {
     exists ua: Int, ub: Int :: dpt(a, ua) && dpt(b, ub) &&
       (ua == va && ub == vb || ua == va - x && ub == vb + x)
   }
 
-  proc transfer(l: Ref, a: Int, b: Int, x: Int, implicit ghost w: Ref,
+  proc transfer(l: Ref, ab: Int, ao: Int, bb: Int, bo: Int, x: Int, implicit ghost w: Ref,
                 implicit ghost va: Int, implicit ghost vb: Int)
     returns (ok: Bool)
-    requires Obj.is_obj(l, w) && a != b && dpt(a, va) && dpt(b, vb)
-    ensures ok ? dpt(a, va - x) && dpt(b, vb + x) : dpt(a, va) && dpt(b, vb)
-    crashes moved(a, b, va, vb, x)
+    requires Obj.is_obj(l, w) && 0 <= ao && ao < nbits && 0 <= bo && bo < nbits
+    requires flat(ab, ao) != flat(bb, bo) && dpt(flat(ab, ao), va) && dpt(flat(bb, bo), vb)
+    requires fits(va - x, flat(ab, ao)) && fits(vb + x, flat(bb, bo))
+    ensures ok
+      ? dpt(flat(ab, ao), va - x) && dpt(flat(bb, bo), vb + x)
+      : dpt(flat(ab, ao), va) && dpt(flat(bb, bo), vb)
+    crashes moved(flat(ab, ao), flat(bb, bo), va, vb, x)
     crashes with {
-      fold moved(a, b, va, vb, x)[ua := va, ub := vb];
+      fold moved(flat(ab, ao), flat(bb, bo), va, vb, x)[ua := va, ub := vb];
     }
   {
+    val a: Int := flat(ab, ao);
+    val b: Int := flat(bb, bo);
     var op: Ref;
     var vs: Views.T;
     op, vs := begin(l);
@@ -1243,7 +1609,7 @@ module Transfer {
       two_dpts(ds, m0, a, b);
       fold moved(a, b, va, vb, x)[ua := va, ub := vb];
     }
-    val ra: Int := read_buf(op, a, l, vs, ds, m0, va, w);
+    val ra: Int := read_buf(op, ab, ao, kind(ab), l, vs, ds, m0, va, w);
     if (ra < x) {
       crash with {
         two_dpts(ds, m0, a, b);
@@ -1257,17 +1623,17 @@ module Transfer {
         two_dpts(ds, m0, a, b);
         fold moved(a, b, va, vb, x)[ua := va, ub := vb];
       }
-      val rb: Int := read_buf(op, b, l, vs, ds, m0, vb, w);
+      val rb: Int := read_buf(op, bb, bo, kind(bb), l, vs, ds, m0, vb, w);
       crash with {
         two_dpts(ds, m0, a, b);
         fold moved(a, b, va, vb, x)[ua := va, ub := vb];
       }
-      overwrite(op, a, ra - x, l, vs, ds, m0, va);
+      overwrite(op, ab, ao, kind(ab), ra - x, l, vs, ds, m0, va);
       crash with {
         two_dpts(ds, m0, a, b);
         fold moved(a, b, va, vb, x)[ua := va, ub := vb];
       }
-      overwrite(op, b, rb + x, l, vs, ds, m0, vb);
+      overwrite(op, bb, bo, kind(bb), rb + x, l, vs, ds, m0, vb);
       ghost val m1: Map[Int, Int] := m0[a := va - x][b := vb + x];
       crash with {
         ghost var cc: Bool;

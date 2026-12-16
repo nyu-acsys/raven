@@ -1,7 +1,7 @@
 // GoTxn's two-phase locking over the journal of jrnl.rav: a transaction locks the
-// addresses it touches in the lock map of lockmap.rav, runs a journal operation on them
+// objects it touches, by their flat ids, in the lock map of lockmap.rav, runs a journal operation on them
 // and releases the locks after the commit. A lock's resource and its crash part are
-// both the durable points-to of its address, so the holder covers the lent part with
+// both the durable points-to of its object, so the holder covers the lent part with
 // the journal's durable footprint at every crash in the transaction.
 
 include "jrnl.rav"
@@ -11,7 +11,7 @@ module Blocks : AddrResource {
   import Jrnl.dpt
 
   func covered(a: Int) returns (r: Bool) {
-    WalSpec.valid(a)
+    Objs.obj(a)
   }
 
   pred res(a: Int) {
@@ -39,14 +39,23 @@ module Txn {
 
   module Locks = LockMap[Blocks]
   import Locks.is_lockmap
+  import Objs.fits
+  import Objs.kind
+  import Objs.flat
+  import Objs.nbits
 
-  // Moves x from object a to object b if a holds at least x.
-  proc transfer(l: Ref, shards: Map[Int, Ref], a: Int, b: Int, x: Int,
+  // Moves x from the object at ab, ao to the one at bb, bo if the first holds at least x
+  // and both new values fit their objects.
+  proc transfer(l: Ref, shards: Map[Int, Ref], ab: Int, ao: Int, bb: Int, bo: Int, x: Int,
                 implicit ghost w: Ref)
     returns (ok: Bool)
-    requires Obj.is_obj(l, w) && is_lockmap(shards) && covered(a) && covered(b) && a != b
-    crashes with { fold crash(a); fold crash(b); }
+    requires Obj.is_obj(l, w) && is_lockmap(shards) && 0 <= ao && ao < nbits
+    requires 0 <= bo && bo < nbits && covered(flat(ab, ao)) && covered(flat(bb, bo))
+    requires flat(ab, ao) != flat(bb, bo)
+    crashes with { fold crash(flat(ab, ao)); fold crash(flat(bb, bo)); }
   {
+    val a: Int := flat(ab, ao);
+    val b: Int := flat(bb, bo);
     Locks.acquire(shards, a);
     crash with { Blocks.res_crash(a); }
     Locks.acquire(shards, b);
@@ -73,8 +82,14 @@ module Txn {
       fold crash(a);
       fold crash(b);
     }
-    val ra: Int := read_buf(op, a, l, vs, ds, m0, va, w);
-    if (ra < x) {
+    val ra: Int := read_buf(op, ab, ao, kind(ab), l, vs, ds, m0, va, w);
+    crash with {
+      two_dpts(ds, m0, a, b);
+      fold crash(a);
+      fold crash(b);
+    }
+    val rb: Int := read_buf(op, bb, bo, kind(bb), l, vs, ds, m0, vb, w);
+    if (ra < x || !fits(ra - x, a) || !fits(rb + x, b)) {
       crash with {
         two_dpts(ds, m0, a, b);
         fold crash(a);
@@ -89,19 +104,13 @@ module Txn {
         fold crash(a);
         fold crash(b);
       }
-      val rb: Int := read_buf(op, b, l, vs, ds, m0, vb, w);
+      overwrite(op, ab, ao, kind(ab), ra - x, l, vs, ds, m0, va);
       crash with {
         two_dpts(ds, m0, a, b);
         fold crash(a);
         fold crash(b);
       }
-      overwrite(op, a, ra - x, l, vs, ds, m0, va);
-      crash with {
-        two_dpts(ds, m0, a, b);
-        fold crash(a);
-        fold crash(b);
-      }
-      overwrite(op, b, rb + x, l, vs, ds, m0, vb);
+      overwrite(op, bb, bo, kind(bb), rb + x, l, vs, ds, m0, vb);
       ghost val m1: Map[Int, Int] := m0[a := va - x][b := vb + x];
       crash with {
         ghost var cc: Bool;

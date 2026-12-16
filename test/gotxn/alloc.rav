@@ -1,0 +1,245 @@
+// GoJournal's allocator (alloc), after Perennial's alloc spec: a bitmap of the numbers in
+// use under a mutex. The mutex's invariant has the client's resource p(n) of each free
+// number n other than 0, which AllocNum hands out and FreeNum takes back; 0 is no number,
+// AllocNum's answer when none is free.
+
+import Library.Atomics._
+
+// Bit operations on bytes, assumed: test(x, i) is x & (1 << i) != 0, set(x, i) is
+// x | (1 << i), and clear(x, i) is x & ^(1 << i).
+module Bits {
+  free func test(x: Int, i: Int) returns (r: Bool)
+  free func set(x: Int, i: Int) returns (r: Int)
+  free func clear(x: Int, i: Int) returns (r: Int)
+
+  free auto lemma test_set()
+    ensures forall x: Int, i: Int, j: Int :: {test(set(x, i), j)}
+      test(set(x, i), j) == (i == j || test(x, j))
+
+  free auto lemma test_clear()
+    ensures forall x: Int, i: Int, j: Int :: {test(clear(x, i), j)}
+      test(clear(x, i), j) == (i != j && test(x, j))
+
+  free auto lemma test_zero()
+    ensures forall i: Int :: {test(0, i)} !test(0, i)
+}
+
+interface AllocResource {
+  pred p(n: Int)
+}
+
+module Alloc[R: AllocResource] {
+  import R.p
+
+  field mu: Bool
+  field next: Int
+  field bitmap: Map[Int, Int]
+  // len(bitmap)
+  field nbytes: Int
+
+  // Whether number n is in use: bit n % 8 of byte n / 8.
+  func used(bm: Map[Int, Int], n: Int) returns (r: Bool) {
+    Bits.test(bm[n / 8], n % 8)
+  }
+
+  inline pred free_res(bm: Map[Int, Int], nb: Int) {
+    forall n: Int :: {p(n)} 0 < n && n < 8 * nb && !used(bm, n) ==> p(n)
+  }
+
+  pred linv(a: Ref, nb: Int) {
+    exists nx: Int, bm: Map[Int, Int] ::
+      own(a.next, nx) && own(a.bitmap, bm) && own(a.nbytes, nb) && 0 <= nx &&
+      nx < 8 * nb && free_res(bm, nb)
+  }
+
+  inv alloc_lock(a: Ref, nb: Int) {
+    exists b: Bool :: own(a.mu, b) && (b ? true : linv(a, nb))
+  }
+
+  proc lock(a: Ref, implicit ghost nb: Int)
+    requires alloc_lock(a, nb)
+    ensures linv(a, nb)
+  {
+    unfold alloc_lock(a, nb);
+    val ok: Bool := cas(a.mu, false, true);
+    fold alloc_lock(a, nb);
+    if (!ok) {
+      lock(a, nb);
+    }
+  }
+
+  proc unlock(a: Ref, implicit ghost nb: Int)
+    requires alloc_lock(a, nb) && linv(a, nb)
+  {
+    unfold alloc_lock(a, nb);
+    a.mu := false;
+    fold alloc_lock(a, nb)[b := false];
+  }
+
+  // MkAlloc of a bitmap of nb bytes, with the resources of its free numbers.
+  proc mk_alloc(bitmap: Map[Int, Int], nb: Int)
+    returns (a: Ref)
+    requires 0 < nb && free_res(bitmap, nb)
+    ensures alloc_lock(a, nb)
+  {
+    a := new(mu: false, next: 0, bitmap: bitmap, nbytes: nb);
+    fold linv(a, nb);
+    fold alloc_lock(a, nb)[b := false];
+  }
+
+  proc mark_used(a: Ref, bn: Int, implicit ghost nb: Int)
+    requires alloc_lock(a, nb) && 0 <= bn && bn < 8 * nb
+  {
+    lock(a);
+    unfold linv(a, nb);
+    val bm: Map[Int, Int] := a.bitmap;
+    val byte: Int := bn / 8;
+    val bit: Int := bn % 8;
+    a.bitmap := bm[byte := Bits.set(bm[byte], bit)];
+    fold linv(a, nb);
+    unlock(a);
+  }
+
+  // MkMaxAlloc: the numbers below max, all free but 0.
+  proc mk_max_alloc(max: Int)
+    returns (a: Ref)
+    requires 0 < max && max % 8 == 0
+    requires forall n: Int :: {p(n)} 0 < n && n < max ==> p(n)
+    ensures alloc_lock(a, max / 8)
+    opens alloc_lock(_, _)
+  {
+    val bitmap: Map[Int, Int] := { i: Int :: 0 };
+    a := mk_alloc(bitmap, max / 8);
+    mark_used(a, 0);
+  }
+
+  proc inc_next(a: Ref, implicit ghost nb: Int, implicit ghost nx: Int)
+    returns (r: Int)
+    requires own(a.next, nx) && own(a.nbytes, nb) && 0 <= nx && nx < 8 * nb
+    ensures own(a.next, r) && own(a.nbytes, nb) && 0 <= r && r < 8 * nb
+  {
+    val n: Int := a.next;
+    a.next := n + 1;
+    val l: Int := a.nbytes;
+    if (n + 1 >= l * 8) {
+      a.next := 0;
+    }
+    r := a.next;
+  }
+
+  proc alloc_bit(a: Ref, implicit ghost nb: Int)
+    returns (num: Int)
+    requires alloc_lock(a, nb)
+    ensures 0 <= num && num < 8 * nb && (num != 0 ==> p(num))
+  {
+    lock(a);
+    unfold linv(a, nb);
+    num := inc_next(a);
+    val start: Int := num;
+    var done: Bool := false;
+    while (!done)
+      invariant alloc_lock(a, nb)
+      invariant exists nx: Int, bm: Map[Int, Int] ::
+        own(a.next, nx) && own(a.bitmap, bm) && own(a.nbytes, nb) && 0 <= nx &&
+        nx < 8 * nb && 0 <= num && num < 8 * nb &&
+        free_res(bm, nb) && (done && num != 0 ==> p(num))
+    {
+      val bit: Int := num % 8;
+      val byte: Int := num / 8;
+      val bm: Map[Int, Int] := a.bitmap;
+      if (!Bits.test(bm[byte], bit)) {
+        a.bitmap := bm[byte := Bits.set(bm[byte], bit)];
+        done := true;
+      } else {
+        num := inc_next(a);
+        if (num == start) {
+          num := 0;
+          done := true;
+        }
+      }
+    }
+    fold linv(a, nb);
+    unlock(a);
+  }
+
+  proc free_bit(a: Ref, bn: Int, implicit ghost nb: Int)
+    requires alloc_lock(a, nb) && 0 < bn && bn < 8 * nb && p(bn)
+  {
+    lock(a);
+    unfold linv(a, nb);
+    val bm: Map[Int, Int] := a.bitmap;
+    val byte: Int := bn / 8;
+    val bit: Int := bn % 8;
+    a.bitmap := bm[byte := Bits.clear(bm[byte], bit)];
+    fold linv(a, nb);
+    unlock(a);
+  }
+
+  proc alloc_num(a: Ref, implicit ghost nb: Int)
+    returns (num: Int)
+    requires alloc_lock(a, nb)
+    ensures 0 <= num && num < 8 * nb && (num != 0 ==> p(num))
+  {
+    num := alloc_bit(a);
+  }
+
+  proc free_num(a: Ref, num: Int, implicit ghost nb: Int)
+    requires alloc_lock(a, nb) && 0 < num && num < 8 * nb && p(num)
+  {
+    free_bit(a, num);
+  }
+
+  // popCnt: the bits of b set.
+  proc pop_cnt(b: Int)
+    returns (count: Int)
+    ensures 0 <= count && count <= 8
+  {
+    count := 0;
+    var i: Int := 0;
+    while (i < 8)
+      invariant 0 <= i && i <= 8 && 0 <= count && count <= i
+    {
+      if (Bits.test(b, i)) {
+        count := count + 1;
+      }
+      i := i + 1;
+    }
+  }
+
+  proc num_free(a: Ref, implicit ghost nb: Int)
+    returns (r: Int)
+    requires alloc_lock(a, nb)
+    ensures 0 <= r && r <= 8 * nb
+  {
+    lock(a);
+    unfold linv(a, nb);
+    val l: Int := a.nbytes;
+    val total: Int := 8 * l;
+    val bm: Map[Int, Int] := a.bitmap;
+    var count: Int := 0;
+    var i: Int := 0;
+    while (i < l)
+      invariant 0 <= i && i <= l && 0 <= count && count <= 8 * i
+    {
+      val c: Int := pop_cnt(bm[i]);
+      count := count + c;
+      i := i + 1;
+    }
+    fold linv(a, nb);
+    unlock(a);
+    r := total - count;
+  }
+}
+
+// A client: a ghost cell per number.
+module NumCells : AllocResource {
+  free func cell(n: Int) returns (r: Ref)
+
+  ghost field c: Int
+
+  pred p(n: Int) {
+    exists v: Int :: own(cell(n).c, v)
+  }
+}
+
+module CellAlloc = Alloc[NumCells]
