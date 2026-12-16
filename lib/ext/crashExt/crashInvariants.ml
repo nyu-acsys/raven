@@ -40,6 +40,62 @@ let unless_lent ~loc (lent : expr) (part : expr) : expr =
          owed;
        ])
 
+(** For a [token] keyed by [constr] and [key_type], what the body must entail: a fragment
+    [set(H)] of the token, and the part at each key not in [H]. No thread claims the part
+    at a key whose fragment the invariant holds. *)
+let unless_held ~loc (token : expr) (constr, key_type) (part : expr) : expr =
+  let set_type = Type.mk_set loc key_type |> Type.set_ghost true in
+  let held = Type.mk_var_decl ~ghost:true ~loc (Ident.fresh loc "$held") set_type in
+  let held_expr = Expr.from_var_decl held in
+  (* The quantifier, also under the lent flag's binder of [unless_lent]. *)
+  let rec unheld = function
+    | Expr.Binder (Forall, [ key ], trgs, body, attr) ->
+        let is_held =
+          Expr.mk_app ~loc ~typ:Type.bool MapLookUp [ held_expr; Expr.from_var_decl key ]
+        in
+        Expr.Binder
+          ( Forall,
+            [ key ],
+            trgs,
+            Expr.mk_ite ~loc is_held (Expr.mk_bool ~loc true) body,
+            attr )
+    | Binder (Exists, vars, trgs, App (And, conjuncts, and_attr), attr) ->
+        begin match List.rev conjuncts with
+        | last :: rest ->
+            Binder
+              ( Exists,
+                vars,
+                trgs,
+                App (And, List.rev (unheld last :: rest), and_attr),
+                attr )
+        | [] ->
+            Error.internal_error loc "A keyed crash part is no quantifier over the key"
+        end
+    | _ -> Error.internal_error loc "A keyed crash part is no quantifier over the key"
+  in
+  let unheld = unheld part in
+  let fragment =
+    Expr.mk_app ~loc ~typ:Type.perm Own
+      [
+        token;
+        Expr.mk_app ~loc ~typ:(Expr.to_type token) (DataConstr constr) [ held_expr ];
+      ]
+  in
+  Expr.mk_binder ~loc ~typ:Type.perm Exists [ held ]
+    (Expr.mk_and ~loc [ fragment; unheld ])
+
+(** The empty fragment [set({})] of a [token] keyed by [constr] and [key_type], which the
+    body always has. *)
+let empty_fragment ~loc (token : expr) (constr, key_type) : expr =
+  let k = Type.mk_var_decl ~ghost:true ~loc (Ident.fresh loc "$key") key_type in
+  let empty =
+    Expr.mk_binder ~loc
+      ~typ:(Type.mk_set loc key_type |> Type.set_ghost true)
+      Compr [ k ] (Expr.mk_bool ~loc false)
+  in
+  Expr.mk_app ~loc ~typ:Type.perm Own
+    [ token; Expr.mk_app ~loc ~typ:(Expr.to_type token) (DataConstr constr) [ empty ] ]
+
 (** A lemma whose proof obligation is that the body of the invariant [decl] entails its
     crash part. *)
 let part_lemma (decl : Callable.call_decl) (part : Stmt.spec) ~(proof : Stmt.t option)
@@ -52,6 +108,18 @@ let part_lemma (decl : Callable.call_decl) (part : Stmt.spec) ~(proof : Stmt.t o
   let spec_form =
     Option.value_map (CrashPoints.lent_flag decl) ~default:spec_form ~f:(fun lent ->
         unless_lent ~loc lent spec_form)
+  in
+  let* keyed =
+    match CrashPoints.crash_part decl with
+    | Some (_, token) ->
+        let+ keyed = CrashPoints.keyed_token token in
+        Option.map keyed ~f:(fun keyed -> (token, keyed))
+    | None -> Rewriter.return None
+  in
+  let body, spec_form =
+    Option.value_map keyed ~default:(body, spec_form) ~f:(fun (token, keyed) ->
+        ( Expr.mk_and ~loc [ body; empty_fragment ~loc token keyed ],
+          unless_held ~loc token keyed spec_form ))
   in
   (* With a proof, which is not type-checked yet, the formals get their source names. *)
   let formals =

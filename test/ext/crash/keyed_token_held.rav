@@ -1,0 +1,32 @@
+// A keyed crash part needs no part at the keys whose fragments the invariant holds: no
+// thread can claim them.
+include "disk.rav"
+
+module Blocks {
+  import Disk._
+
+  module Keys = Library.DisjSet[Int]
+
+  ghost field toks: Keys
+
+  inline pred block(b: Int) {
+    exists v: Int :: own(loc(b).blk, v)
+  }
+
+  // Blocks 0 and 1 belong to the invariant until their keys are handed out.
+  inv blocks_inv(c: Ref)
+    crashes forall b: Int :: {loc(b)} 0 <= b && b < 2 ==> block(b) with c.toks
+  {
+    exists ks: Set[Int] ::
+      own(c.toks, Keys.set(ks)) && (forall b: Int :: {loc(b)} !(b in ks) && 0 <= b && b < 2 ==> block(b))
+  }
+
+  // The holder of key b takes block b's part at a crash.
+  proc take(c: Ref, b: Int)
+    requires blocks_inv(c) && own(c.toks, Keys.set({b})) && 0 <= b && b < 2
+    ensures own(c.toks, Keys.set({b}))
+    crashes block(b)
+    crashes with { crash from blocks_inv(c)[b]; }
+  {
+  }
+}

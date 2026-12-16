@@ -31,12 +31,12 @@ type Stmt.contract_ext += CrashProof of Stmt.t
 (** An invariant's crash part, [crashes part with token]: the durable part of its body,
     which the holder of the exclusive [token], a ghost field location, has at a crash. A
     token of type [Library.DisjSet[K]] is keyed: the part is then [forall k :: D(k)], and
-    the holder of the fragment [set({k})] has [D(k)]. With [lent flag], a ghost [Bool]
-    field location, the part may be lent: the body entails it only while [flag] is
-    [false], and a loan's holder covers it otherwise. A flag of type [Map[K, Bool]] lends
-    the part key by key: the part is then [forall k :: D(k)], and the body entails [D(k)]
-    while [flag[k]] is [false]. A [proof] is ghost code that shows the body entails the
-    part. *)
+    the holder of the fragment [set({k})] has [D(k)]; the body need not entail [D(k)] at
+    the keys whose fragments it holds. With [lent flag], a ghost [Bool] field location,
+    the part may be lent: the body entails it only while [flag] is [false], and a loan's
+    holder covers it otherwise. A flag of type [Map[K, Bool]] lends the part key by key:
+    the part is then [forall k :: D(k)], and the body entails [D(k)] while [flag[k]] is
+    [false]. A [proof] is ghost code that shows the body entails the part. *)
 type Stmt.contract_ext +=
   | CrashPart of {
       part : Stmt.spec;
