@@ -1182,6 +1182,24 @@ let single_key ~loc ~assigned ~exact (l : loan) : expr option =
   in
   Option.filter key ~f:(stable ~assigned)
 
+(** The key [e] of loans [l] of one key at most: the key, or the term that a conjunct
+    [k == e] of their condition fixes [k] to; and the other conjuncts at [e]. *)
+let point_key (l : loan) : (expr * expr list) option =
+  match (l.l_keys, l.l_key) with
+  | One key, _ -> Some (key, [])
+  | Keys cond, Some k ->
+      let kq = QualIdent.from_ident k.var_name in
+      let outer = Set.singleton (module QualIdent) kq in
+      let conjs = conjuncts cond in
+      let at e c =
+        ( e,
+          List.filter_map conjs ~f:(fun c' ->
+              Option.some_if (not (phys_equal c c')) (subst_var k e c')) )
+      in
+      List.find_map conjs ~f:(fun c ->
+          Option.map (fixed_by [ c ] ~outer kq) ~f:(fun e -> at e c))
+  | _ -> None
+
 (** Gives the code the loans [l]: they join their family. *)
 let give ~loc ~assigned state (l : loan) : (Stmt.t * state) Rewriter.t =
   let open Rewriter.Syntax in
@@ -1198,10 +1216,17 @@ let give ~loc ~assigned state (l : loan) : (Stmt.t * state) Rewriter.t =
   let after = Option.both before key |> Option.map ~f:(fun (ks, k) -> add ks k) in
   let lent = var_expr f.lent in
   let value =
-    match (l.l_keys, f.key) with
-    | Whole, _ | _, None -> Expr.mk_bool ~loc true
-    | One key, Some _ -> Expr.mk_mapupdate ~loc lent key (Expr.mk_bool ~loc true)
-    | Keys _, Some key ->
+    match (l.l_keys, point_key l, f.key) with
+    | Whole, _, _ | _, _, None -> Expr.mk_bool ~loc true
+    | _, Some (e, rest), Some _ ->
+        (* A store, not a comprehension, which the solver may not instantiate. *)
+        let added =
+          match rest with
+          | [] -> Expr.mk_bool ~loc true
+          | _ -> Expr.mk_or ~loc [ mem ~loc lent e; Expr.mk_and ~loc rest ]
+        in
+        Expr.mk_mapupdate ~loc lent e added
+    | _, None, Some key ->
         let j = fresh_var ~loc "$key" key.var_type in
         set_compr ~loc j
           (Expr.mk_or ~loc [ mem ~loc lent (var_expr j); in_loan ~loc l (var_expr j) ])
@@ -1268,10 +1293,20 @@ let take ~loc ~assigned state (l : loan) : (Stmt.t list * state) Rewriter.t =
   in
   let update (f : family) =
     let lent = var_expr f.lent in
-    match (l.l_keys, f.key) with
-    | One key, Some _ when same_family f l ->
-        assign_lent ~loc f (Expr.mk_mapupdate ~loc lent key (Expr.mk_bool ~loc false))
-    | (One _ | Keys _), Some key ->
+    match (l.l_keys, point_key l, f.key) with
+    | Whole, _, _ | _, _, None ->
+        assign_lent ~loc f
+          (Expr.mk_and ~loc
+             [ lent; Expr.mk_not ~loc (Expr.mk_and ~loc (args_agree ~loc f l None)) ])
+    | _, Some (e, rest), Some _ ->
+        let taken =
+          match rest @ args_agree ~loc f l (Some e) with
+          | [] -> Expr.mk_bool ~loc false
+          | cs ->
+              Expr.mk_and ~loc [ mem ~loc lent e; Expr.mk_not ~loc (Expr.mk_and ~loc cs) ]
+        in
+        assign_lent ~loc f (Expr.mk_mapupdate ~loc lent e taken)
+    | _, None, Some key ->
         let jv = fresh_var ~loc "$key" key.var_type in
         let j = var_expr jv in
         set_compr ~loc jv
@@ -1282,10 +1317,6 @@ let take ~loc ~assigned state (l : loan) : (Stmt.t list * state) Rewriter.t =
                  (Expr.mk_and ~loc (in_loan ~loc l j :: args_agree ~loc f l (Some j)));
              ])
         |> assign_lent ~loc f
-    | _ ->
-        assign_lent ~loc f
-          (Expr.mk_and ~loc
-             [ lent; Expr.mk_not ~loc (Expr.mk_and ~loc (args_agree ~loc f l None)) ])
   in
   (* Only a loan of the same family at the same key leaves the bound. *)
   let key = single_key ~loc ~assigned ~exact:true l in
