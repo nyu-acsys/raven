@@ -1,6 +1,7 @@
 (** The back end: lowering, the generation of verification conditions and their checking
     with an SMT solver. *)
 
+module ExpressionMatching = ExpressionMatching
 module Lowering = Lowering
 module ResourceProgram = ResourceProgram
 module Smt = Smt

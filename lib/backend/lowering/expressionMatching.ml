@@ -46,6 +46,9 @@ let match_up_expr ?(partial = false) ~(printers : Rewriter.printers) (expr1 : ex
 
         let expr_match = Map.find_exn var_map var_iden in
         match expr_match.expr with
+        | None
+          when not (Type.subtype_of (Expr.to_type expr2) expr_match.var_decl.var_type) ->
+            None
         | None ->
             let var_map =
               Map.set var_map ~key:var_iden ~data:{ expr_match with expr = Some expr2 }

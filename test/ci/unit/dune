@@ -282,3 +282,8 @@
  (name assertion_failure)
  (modules assertion_failure)
  (libraries raven base))
+
+(test
+ (name expression_matching)
+ (modules expression_matching)
+ (libraries raven base))
