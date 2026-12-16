@@ -188,7 +188,24 @@ let rec rewrite_inline_preds_expr seen (expr : expr) : expr Rewriter.t =
           rewrite_inline_preds_expr (Set.add seen qual_ident) new_body
       | _ -> Rewriter.Expr.descend expr ~f:(rewrite_inline_preds_expr seen)
     end
-  | _ -> Rewriter.Expr.descend expr ~f:(rewrite_inline_preds_expr seen)
+  | _ ->
+      let+ expr = Rewriter.Expr.descend expr ~f:(rewrite_inline_preds_expr seen) in
+      retype_pure expr
+
+(* A connective or quantifier typed [Perm] for a predicate application among its operands
+   is [Bool] again once the inlined operands are all pure. *)
+and retype_pure (expr : expr) =
+  let is_bool e = Type.equal (Expr.to_type e) Type.bool in
+  let operands =
+    match expr with
+    | App ((And | Or | Impl), es, _) -> Some es
+    | Binder ((Forall | Exists), _, _, body, _) -> Some [ body ]
+    | _ -> None
+  in
+  match operands with
+  | Some es when Type.equal (Expr.to_type expr) Type.perm && List.for_all es ~f:is_bool ->
+      Expr.set_type expr (Type.set_ghost_to (Expr.to_type expr) Type.bool)
+  | _ -> expr
 
 (* The applications of inline predicates in [expr], with their locations. *)
 let inline_applications (expr : expr) =

@@ -1,0 +1,27 @@
+// An inline predicate under a quantifier, beside an iterated separating conjunction
+// whose locations need an inverse function.
+field f: Int
+
+free func loc(a: Int) returns (r: Ref)
+free func addr(r: Ref) returns (a: Int)
+
+free auto lemma addr_loc()
+  ensures forall a: Int :: {loc(a)} addr(loc(a)) == a
+
+inline pred pos(m: Map[Int, Int]) {
+  forall i: Int :: {m[i]} m[i] > 0
+}
+
+pred p(dp: Map[Int, Map[Int, Int]]) {
+  exists m: Map[Int, Int] ::
+    (forall d: Int :: {dp[d]} pos(dp[d])) &&
+    (forall a: Int :: {loc(a)} 0 <= a && a < 3 ==> own(loc(a).f, m[a]))
+}
+
+lemma refold(dp: Map[Int, Map[Int, Int]])
+  requires p(dp)
+  ensures p(dp)
+{
+  unfold p(dp);
+  fold p(dp);
+}
