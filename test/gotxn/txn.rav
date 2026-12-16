@@ -11,7 +11,7 @@ module Blocks : AddrResource {
   import Jrnl.dpt
 
   func covered(a: Int) returns (r: Bool) {
-    0 <= a
+    WalSpec.valid(a)
   }
 
   pred res(a: Int) {
@@ -41,9 +41,10 @@ module Txn {
   import Locks.is_lockmap
 
   // Moves x from object a to object b if a holds at least x.
-  proc transfer(shards: Map[Int, Ref], a: Int, b: Int, x: Int)
+  proc transfer(l: Ref, shards: Map[Int, Ref], a: Int, b: Int, x: Int,
+                implicit ghost w: Ref)
     returns (ok: Bool)
-    requires jrnl_inv() && is_lockmap(shards) && covered(a) && covered(b) && a != b
+    requires Obj.is_obj(l, w) && is_lockmap(shards) && covered(a) && covered(b) && a != b
     crashes with { fold crash(a); fold crash(b); }
   {
     Locks.acquire(shards, a);
@@ -55,21 +56,70 @@ module Txn {
     unfold res(b)[vb := v];
     var op: Ref;
     var vs: Views.T;
-    op, vs := begin();
+    op, vs := begin(l);
+    ghost val m: Map[Int, Int] := { k: Int :: 0 };
     lift(op, a);
+    ghost val da: Set[Int] := {} ++ {a};
+    ghost val ds: Set[Int] := da ++ {b};
+    ghost val m0: Map[Int, Int] := m[a := va][b := vb];
+    crash with {
+      one_dpt(da, m[a := va], a);
+      fold crash(a);
+      fold crash(b);
+    }
     lift(op, b);
-    val ra: Int := read(op, a);
+    crash with {
+      two_dpts(ds, m0, a, b);
+      fold crash(a);
+      fold crash(b);
+    }
+    val ra: Int := read_buf(op, a, l, vs, ds, m0, va, w);
     if (ra < x) {
-      abort(op);
+      crash with {
+        two_dpts(ds, m0, a, b);
+        fold crash(a);
+        fold crash(b);
+      }
+      abort(op, l, vs, ds, m0);
+      two_dpts(ds, m0, a, b);
       ok := false;
     } else {
-      val rb: Int := read(op, b);
-      overwrite(op, a, ra - x);
-      overwrite(op, b, rb + x);
-      ghost val ds: Set[Int] := ({} ++ {a}) ++ {b};
-      ghost val m0: Map[Int, Int] := { k: Int :: 0 }[a := va][b := vb];
-      commit(op, vs, ds, m0, m0[a := ra - x][b := rb + x]);
-      ok := true;
+      crash with {
+        two_dpts(ds, m0, a, b);
+        fold crash(a);
+        fold crash(b);
+      }
+      val rb: Int := read_buf(op, b, l, vs, ds, m0, vb, w);
+      crash with {
+        two_dpts(ds, m0, a, b);
+        fold crash(a);
+        fold crash(b);
+      }
+      overwrite(op, a, ra - x, l, vs, ds, m0, va);
+      crash with {
+        two_dpts(ds, m0, a, b);
+        fold crash(a);
+        fold crash(b);
+      }
+      overwrite(op, b, rb + x, l, vs, ds, m0, vb);
+      ghost val m1: Map[Int, Int] := m0[a := va - x][b := vb + x];
+      crash with {
+        ghost var cc: Bool;
+        ghost var fc: Map[Int, Int];
+        unfold durables_either(ds, m0, m1)[cc := c, fc := fm];
+        fold durables(ds, cc ? m1 : m0)[fm := fc];
+        two_dpts(ds, cc ? m1 : m0, a, b);
+        fold crash(a);
+        fold crash(b);
+      }
+      ok := commit_wait(op, true, l, vs, ds, m0, m1, w);
+      {!
+        if (ok) {
+          two_dpts(ds, m1, a, b);
+        } else {
+          two_dpts(ds, m0, a, b);
+        }
+      !}
     }
     fold res(a);
     fold res(b);
