@@ -1,16 +1,14 @@
-// GoJournal's logical log (WAL) over the circular log of circ.rav. Committers append to
-// the in-memory log under the log's lock; a logger thread appends the in-memory log to
-// the circular log without the lock, making a group of transactions durable at once.
+// GoJournal's write-ahead log (WAL) over the circular log of circ.rav, following
+// go-journal's wal package and Perennial's specification of it.
 //
-// The logical state is a disk, as durable ghost state. `commit_wait` (GoJournal's
-// MemAppend followed by Flush) is logically atomic and takes effect when its transaction
-// becomes durable: its committer registers its atomic update with the log, and the logger
-// commits it at the circular log's commit point. A transaction's addresses are distinct;
-// its ghost map xi inverts its address map xa.
-//
-// A write token of an address says that no transaction in flight writes it. A committer
-// gives its addresses' tokens to the log until its transaction is durable; a reader needs
-// its address's token. A token fixes its address's latest position in the circular log.
+// The logical state is Perennial's log_state: the transactions since the disk was formatted,
+// as each one's position and the disk after it, and lower bounds on the installed and
+// durable transactions. MemAppend appends a transaction to the in-memory log, Flush waits
+// until a transaction is durable, ReadMem reads the in-memory log and ReadInstalled a home
+// block; a crash keeps the transactions up to one at or after the durable bound. A logger
+// thread appends the in-memory log to the circular log and an installer thread copies the
+// circular log to the home blocks. Waiting on a condition variable releases and reacquires
+// the lock.
 
 include "circ.rav"
 
@@ -21,547 +19,321 @@ module WalLog {
   import Circ.logsz
   import Circ.ext
 
-  module Regs = Library.SetRA[Ref]
-  module RA = Library.Auth[Regs]
-  module Pairs = Library.DisjSet[(Int, Int)]
-  module PT = Library.Auth[Pairs]
-  module CM = Library.Auth[Library.MaxNat]
+  module TS = Library.SetRA[(Int, Int)]
+  module TP = Library.Auth[TS]
 
+  // Home blocks follow the circular log's blocks.
+  val dstart: Int = 1024
   // A durable location for the logical state.
-  val whdr: Int = 2048
-  // The home block of address a >= 0 is dbase + a, past the circular log's blocks.
-  val dbase: Int = 4096
+  val whdr: Int = 0
 
-  // The logical disk, and each address's latest position in the circular log.
-  durable ghost field ldisk: Map[Int, Int]
-  durable ghost field llp: Map[Int, Int]
-
-  pred wal_state(m: Map[Int, Int]) {
-    own(loc(whdr).ldisk, m, 0.5)
+  func valid(a: Int) returns (r: Bool) {
+    dstart <= a
   }
 
-  inline pred disk_half(m: Map[Int, Int]) {
-    own(loc(whdr).ldisk, m, 0.5)
+  // Perennial's log_state: the transactions 0 .. sn - 1, each one's position stp and the
+  // disk sdk after it, and the installed and durable lower bounds.
+  type LS = data {
+    case ls(sn: Int, stp: Map[Int, Int], sdk: Map[Int, Map[Int, Int]], sil: Int, sdl: Int)
   }
 
-  // The addresses of a transaction with n updates xa, xv, and its effect on a disk.
-  func in_txn(a: Int, n: Int, xa: Map[Int, Int], xi: Map[Int, Int]) returns (r: Bool) {
-    0 <= xi[a] && xi[a] < n && xa[xi[a]] == a
+  func last(s: LS) returns (m: Map[Int, Int]) {
+    s.sdk[s.sn - 1]
   }
 
-  func addrs(n: Int, xa: Map[Int, Int], xi: Map[Int, Int]) returns (s: Set[Int]) {
-    { a: Int :: in_txn(a, n, xa, xi) }
+  // A transaction's k updates xa, xv; xi maps each address to its last update.
+  func in_txn(a: Int, k: Int, xa: Map[Int, Int], xi: Map[Int, Int]) returns (r: Bool) {
+    0 <= xi[a] && xi[a] < k && xa[xi[a]] == a
   }
 
-  func apply(m: Map[Int, Int], n: Int, xa: Map[Int, Int], xv: Map[Int, Int],
+  inline pred last_ix(k: Int, xa: Map[Int, Int], xi: Map[Int, Int]) {
+    forall i: Int :: {xa[i]} 0 <= i && i < k ==>
+      i <= xi[xa[i]] && xi[xa[i]] < k && xa[xi[xa[i]]] == xa[i]
+  }
+
+  func apply(m: Map[Int, Int], k: Int, xa: Map[Int, Int], xv: Map[Int, Int],
              xi: Map[Int, Int]) returns (r: Map[Int, Int]) {
-    { a: Int :: in_txn(a, n, xa, xi) ? xv[xi[a]] : m[a] }
+    { a: Int :: in_txn(a, k, xa, xi) ? xv[xi[a]] : m[a] }
   }
 
-  inline pred well_formed(n: Int, xa: Map[Int, Int], xi: Map[Int, Int]) {
-    forall i: Int :: {xa[i]} 0 <= i && i < n ==> 0 <= xa[i] && xi[xa[i]] == i
+  func appended(s: LS, pos: Int, m: Map[Int, Int]) returns (r: LS) {
+    ls(s.sn + 1, s.stp[s.sn := pos], s.sdk[s.sn := m], s.sil, s.sdl)
   }
 
-  // The home blocks.
+  func with_lbs(s: LS, il: Int, dl: Int) returns (r: LS) {
+    ls(s.sn, s.stp, s.sdk, il, dl)
+  }
+
+  func crashed(s: LS, c: Int) returns (r: LS) {
+    ls(c + 1, s.stp, s.sdk, s.sil, c)
+  }
+
+  inline pred no_updates_since(s: LS, a: Int, i: Int) {
+    forall j: Int :: {s.sdk[j]} i <= j && j < s.sn ==> s.sdk[j][a] == s.sdk[i][a]
+  }
+
+  // The logical state, half the client's and half the log's; each address's latest
+  // position in the circular log; the transaction the circular log's end and start
+  // stand for; each logged position's group, the transaction ending its commit group; and
+  // the transaction whose value each home block holds.
+  durable ghost field lst: LS
+  durable ghost field llp: Map[Int, Int]
+  durable ghost field lcr: Int
+  durable ghost field lgs: Int
+  durable ghost field lgrp: Map[Int, Int]
+  durable ghost field lhi: Map[Int, Int]
+
+  pred wal_state(s: LS) {
+    own(loc(whdr).lst, s, 0.5)
+  }
+
   pred homes(h: Map[Int, Int]) {
-    forall a: Int :: 0 <= a ==> own(loc(dbase + a).blk, h[a])
+    forall a: Int :: valid(a) ==> own(loc(a).blk, h[a])
   }
 
-  // The logical disk is the circular log's latest updates over the home blocks.
+  // The disk m is the circular log's latest updates over the home blocks.
   inline pred logical(m: Map[Int, Int], lp: Map[Int, Int], h: Map[Int, Int], cs: Int, ce: Int,
                       cas: Map[Int, Int], cvs: Map[Int, Int]) {
-    (forall a: Int :: {m[a]} 0 <= a ==> m[a] == (cs <= lp[a] ? cvs[lp[a]] : h[a])) &&
+    (forall a: Int :: {m[a]} valid(a) ==> m[a] == (cs <= lp[a] ? cvs[lp[a]] : h[a])) &&
     (forall a: Int :: {lp[a]} cs <= lp[a] ==> lp[a] < ce && cas[lp[a]] == a) &&
-    (forall p: Int :: {cas[p]} cs <= p && p < ce ==> p <= lp[cas[p]] && 0 <= cas[p])
+    (forall p: Int :: {cas[p]} cs <= p && p < ce ==> p <= lp[cas[p]] && valid(cas[p]))
   }
 
-  // The log's durable state, its invariant's crash part.
+  // What recovery needs of the durable state: the transaction c the circular log stands
+  // for, at or after the durable bound; the home blocks' values; and the transactions
+  // since the start's transaction gs, which write an address only up to its latest
+  // position's group.
+  inline pred durable_ok(s: LS, lp: Map[Int, Int], h: Map[Int, Int], cs: Int, ce: Int,
+                         cas: Map[Int, Int], cvs: Map[Int, Int], c: Int, gs: Int,
+                         grp: Map[Int, Int], hi: Map[Int, Int]) {
+    0 <= s.sil && s.sil <= s.sdl && s.sdl <= c && c < s.sn && s.sil <= gs && gs <= c &&
+    (forall i: Int :: {s.stp[i]} 0 <= i && i <= c ==> s.stp[i] <= ce) &&
+    logical(s.sdk[c], lp, h, cs, ce, cas, cvs) &&
+    (forall a: Int :: {hi[a]}
+       valid(a) ==> gs <= hi[a] && hi[a] <= c && s.sdk[hi[a]][a] == h[a]) &&
+    (forall i: Int, a: Int :: {s.sdk[i][a]}
+       valid(a) && (cs <= lp[a] ? grp[lp[a]] : gs) <= i && i <= c ==>
+       s.sdk[i][a] == s.sdk[c][a]) &&
+    (forall p: Int :: {cas[p]} {grp[p]}
+       cs <= p && p < ce ==> gs <= grp[p] && grp[p] <= c && s.sdk[grp[p]][cas[p]] == cvs[p])
+  }
+
   inline pred wal_crash() {
-    exists m: Map[Int, Int], lp: Map[Int, Int], h: Map[Int, Int],
-           cs: Int, ce: Int, cas: Map[Int, Int], cvs: Map[Int, Int] ::
-      disk_half(m) && own(loc(whdr).llp, lp) && homes(h) &&
-      Circ.circ_state(cs, ce, cas, cvs) && logical(m, lp, h, cs, ce, cas, cvs)
+    exists s: LS, lp: Map[Int, Int], h: Map[Int, Int],
+           cs: Int, ce: Int, cas: Map[Int, Int], cvs: Map[Int, Int],
+           c: Int, gs: Int, grp: Map[Int, Int], hi: Map[Int, Int] ::
+      own(loc(whdr).lst, s, 0.5) && own(loc(whdr).llp, lp) && homes(h) &&
+      Circ.circ_state(cs, ce, cas, cvs) && own(loc(whdr).lcr, c) && own(loc(whdr).lgs, gs) &&
+      own(loc(whdr).lgrp, grp) && own(loc(whdr).lhi, hi) &&
+      durable_ok(s, lp, h, cs, ce, cas, cvs, c, gs, grp, hi)
   }
 
-  // A committer's record: its transaction's end position, atomic update, size, updates
-  // and inverse, and whether it has collected the update's completion. Half is the
-  // committer's, half the log's.
-  type Info = data {
-    case info(ipos: Int, itk: AtomicToken<commit_wait>, isz: Int, ixa: Map[Int, Int],
-              ixv: Map[Int, Int], ixi: Map[Int, Int], icol: Bool)
-  }
-
-  ghost field ri: Info
-
-  // The in-memory state, under the lock: the circular log's handle, the in-memory log
-  // [ms, me) and its end on disk de, the logger's bound mu, whether a flush is due, and
-  // each address's latest position in the in-memory log.
+  // The in-memory state, under the lock: the circular log's handle; the sliding log
+  // [mstart, mem_end) with its mutable part from mutable on, whether a flush is due, and
+  // addrPos, each address's latest position (-1 if none); the disk end; shutdown.
   field circ: Ref
   field held: Bool
-  field disk_end: Int
-  field mem_end: Int
   field mstart: Int
+  field mem_end: Int
   field mutable: Int
   field need_flush: Bool
   field ma: Map[Int, Int]
   field mv: Map[Int, Int]
   field apos: Map[Int, Int]
+  field disk_end: Int
+  field shutdown: Bool
+  field nthread: Int
 
-  // Ghost state, half under the lock and half in the log's invariant: the transactions
-  // since boot, from gb on, of which gd are durable as far as the lock knows.
-  ghost field gb: Int
-  ghost field gn: Int
-  ghost field gends: Map[Int, Int]
-  ghost field gas: Map[Int, Int]
-  ghost field gvs: Map[Int, Int]
-  ghost field gap: Map[Int, Int]
-  ghost field gms: Int
-  ghost field gd: Int
-  ghost field gmu: Int
-  // Whether the logger is out with the circular log's end: half under the lock, half the
-  // logger thread's.
-  ghost field lout: Bool
+  // A ghost copy of the in-memory state, half under the lock and half in the log's
+  // invariant, with the transactions at the start, the mutable bound and the disk end,
+  // and each address's latest position before the mutable bound and the disk end.
+  type Mem = data {
+    case mem(ems: Int, eme: Int, emu: Int, ede: Int, ema: Map[Int, Int], emv: Map[Int, Int],
+             eap: Map[Int, Int], ets: Int, etm: Int, etd: Int, elpm: Map[Int, Int],
+             elpd: Map[Int, Int])
+  }
 
-  // The logger's state while it appends without the lock, half in the log's invariant:
-  // whether it is out and has committed, the disk end lde it appends at, its target
-  // transaction lm and that one's end lme, and the updates it appends. The lock keeps a
-  // quarter of lm, to bound it by the group's end.
-  ghost field lbusy: Bool
-  ghost field lc: Bool
+  ghost field gmem: Mem
+
+  // The logger's state, half its thread's and half in the log's invariant: whether it is
+  // out appending the in-memory log's positions [ld, lm), whether that is committed, and
+  // the updates it appends.
+  type Lg = data {
+    case lg(lb: Bool, lc: Bool, ld: Int, lm: Int, lxa: Map[Int, Int], lxv: Map[Int, Int])
+  }
+
+  ghost field lgst: Lg
+  // The disk end, half under the lock and half the logger's.
   ghost field lde: Int
-  ghost field lm: Int
-  ghost field lme: Int
-  ghost field lxa: Map[Int, Int]
-  ghost field lxv: Map[Int, Int]
 
-  inline pred lhalf(w: Ref, lb: Bool, lc: Bool, lde: Int, lme: Int, lxa: Map[Int, Int],
-                    lxv: Map[Int, Int]) {
-    own(w.lbusy, lb, 0.5) && own(w.lc, lc, 0.5) && own(w.lde, lde, 0.5) &&
-    own(w.lme, lme, 0.5) && own(w.lxa, lxa, 0.5) && own(w.lxv, lxv, 0.5)
+  // The installer's state, half its thread's and half in the log's invariant: whether it
+  // is out installing [start, ie), up to iq, whether it has advanced the circular log's
+  // start to ie, the transaction itx at ie, each address's latest position before ie, and
+  // the updates it installs.
+  type Ins = data {
+    case ins(ib: Bool, iad: Bool, ist: Int, iq: Int, ie: Int, itx: Int, ilp: Map[Int, Int],
+             ixa: Map[Int, Int], ixv: Map[Int, Int])
   }
 
-  // The committers' records: those registered, the record of each transaction since
-  // boot and the transaction of each record, the records' contents, and the record of
-  // each atomic update not yet collected.
-  ghost field regs: RA
-  ghost field recs: Map[Int, Ref]
-  ghost field rtx: Map[Ref, Int]
-  ghost field infos: Map[Ref, Info]
-  ghost field tkr: Map[AtomicToken<commit_wait>, Ref]
-
-  // The write tokens, the durable transactions' count, the addresses whose tokens the log
-  // holds and the transaction holding each.
-  ghost field lpt: PT
-  ghost field gdd: Int
-  ghost field gheld: Set[Int]
-  ghost field aown: Map[Int, Int]
-  // Lower bounds on the circular log's start and on the disk end.
-  ghost field csm: CM
-  ghost field dem: CM
-
-  // The installer's state, half its thread's and half in the log's invariant: the
-  // circular log's start, and whether it is out installing [start, ie), up to iq, with a
-  // snapshot of the circular log's updates.
+  ghost field igst: Ins
+  // The circular log's start, half in the log's invariant and half the installer's.
   ghost field istart: Int
-  ghost field ibusy: Bool
-  ghost field iq: Int
-  ghost field ie: Int
-  ghost field isa: Map[Int, Int]
-  ghost field isv: Map[Int, Int]
 
-  inline pred ihalf(w: Ref, ib: Bool, iq: Int, ie: Int, ixa: Map[Int, Int],
-                    ixv: Map[Int, Int]) {
-    own(w.ibusy, ib, 0.5) && own(w.iq, iq, 0.5) && own(w.ie, ie, 0.5) &&
-    own(w.isa, ixa, 0.5) && own(w.isv, ixv, 0.5)
-  }
+  // The positions of the transactions: Perennial's txn_pos.
+  ghost field tpm: TP
 
   ghost field ctok: Bool
 
-  func all(lp: Map[Int, Int]) returns (s: Set[(Int, Int)]) {
-    { x: (Int, Int) :: 0 <= x#0 && x#1 == lp[x#0] }
+  func txns(n: Int, tp: Map[Int, Int]) returns (t: Set[(Int, Int)]) {
+    { x: (Int, Int) :: 0 <= x#0 && x#0 < n && x#1 == tp[x#0] }
   }
 
-  func pairs(as: Set[Int], lp: Map[Int, Int]) returns (s: Set[(Int, Int)]) {
-    { x: (Int, Int) :: x#0 in as && x#1 == lp[x#0] }
+  inline pred txn_pos(w: Ref, tid: Int, pos: Int) {
+    own(w.tpm, TP.frag(TS.set({(tid, pos)})))
   }
 
-  inline pred wtok(w: Ref, a: Int) {
-    exists l: Int :: own(w.lpt, PT.frag(Pairs.set({(a, l)})))
-  }
-
-  inline pred wtoks(w: Ref, as: Set[Int]) {
-    exists lp: Map[Int, Int] :: own(w.lpt, PT.frag(Pairs.set(pairs(as, lp))))
-  }
-
-  // The logger thread's resources.
-  inline pred logger_tok(w: Ref, c: Ref) {
-    own(w.lout, false, 0.5) && own(w.circ, c, 0.2) && Circ.circ_inv(c)
-  }
-
-  // The installer thread's resources.
-  pred installer_tok(w: Ref, c: Ref) {
-    exists s: Int, iq: Int, ie: Int, ixa: Map[Int, Int], ixv: Map[Int, Int] ::
-      own(w.istart, s, 0.5) && ihalf(w, false, iq, ie, ixa, ixv) && Circ.start_is(c, s) &&
-      own(w.circ, c, 0.2) && Circ.circ_inv(c)
-  }
-
-  func shift(m: Map[Int, Int], o: Int) returns (r: Map[Int, Int]) {
-    { q: Int :: m[q + o] }
+  inline pred rep_body(w: Ref, c: Ref, em: Mem, nf: Bool, sd: Bool, nt: Int) {
+    own(w.circ, c, 0.3) && own(w.mstart, em.ems) && own(w.mem_end, em.eme) &&
+    own(w.mutable, em.emu) && own(w.need_flush, nf) && own(w.ma, em.ema) &&
+    own(w.mv, em.emv) && own(w.apos, em.eap) && own(w.disk_end, em.ede) &&
+    own(w.shutdown, sd) && own(w.nthread, nt) &&
+    own(w.gmem, em, 0.5) && own(w.lde, em.ede, 0.5) &&
+    Circ.start_lb(c, em.ems) && Circ.end_lb(c, em.ede)
   }
 
   pred wal_rep(w: Ref) {
-    exists c: Ref, de: Int, me: Int, ms: Int, mu: Int, nf: Bool,
-           ma: Map[Int, Int], mv: Map[Int, Int],
-           b: Int, n: Int, gends: Map[Int, Int], gas: Map[Int, Int], gvs: Map[Int, Int],
-           gap: Map[Int, Int], gd: Int, mi: Int, lo: Bool, lm: Int, lc: Bool, lde: Int,
-           lme: Int, lxa: Map[Int, Int], lxv: Map[Int, Int] ::
-      own(w.circ, c, 0.3) && own(w.disk_end, de) && own(w.mem_end, me) &&
-      own(w.mstart, ms) && own(w.mutable, mu) && own(w.need_flush, nf) &&
-      own(w.ma, ma) && own(w.mv, mv) && own(w.apos, gap) &&
-      own(w.gb, b, 0.5) && own(w.gn, n, 0.5) && own(w.gends, gends, 0.5) &&
-      own(w.gas, gas, 0.5) && own(w.gvs, gvs, 0.5) && own(w.gap, gap, 0.5) &&
-      own(w.gms, ms, 0.5) && own(w.gd, gd, 0.5) &&
-      own(w.gmu, mi) && own(w.lout, lo, 0.5) && own(w.lm, lm, 0.25) &&
-      (lo ? lm <= mi
-          : own(w.lm, lm, 0.25) && lhalf(w, false, lc, lde, lme, lxa, lxv) &&
-            Circ.end_is(c, de)) &&
-      Circ.start_lb(c, ms) && Circ.end_lb(c, de) &&
-      b <= gd && gd <= mi && mi <= n &&
-      de == gends[gd] && mu == gends[mi] && me == gends[n] && ms <= de &&
-      (forall p: Int :: {ma[p]} {gas[p]} ms <= p && p < me ==> ma[p] == gas[p]) &&
-      (forall p: Int :: {mv[p]} {gvs[p]} ms <= p && p < me ==> mv[p] == gvs[p])
+    exists c: Ref, em: Mem, nf: Bool, sd: Bool, nt: Int :: rep_body(w, c, em, nf, sd, nt)
   }
 
-  // The transactions' ends since boot increase. Kept folded: the lemmas below use it.
-  pred sorted(gends: Map[Int, Int], b: Int, n: Int) {
-    forall t: Int, u: Int :: {gends[t], gends[u]} b <= t && t < u && u <= n ==> gends[t] < gends[u]
+  // The lock with room for k more updates past the disk end.
+  pred wal_room(w: Ref, k: Int) {
+    exists c: Ref, em: Mem, nf: Bool, sd: Bool, nt: Int ::
+      rep_body(w, c, em, nf, sd, nt) && em.eme - em.ede + k <= logsz
   }
 
-  lemma sorted_lt(gends: Map[Int, Int], b: Int, n: Int, t: Int, u: Int)
-    requires sorted(gends, b, n) && b <= t && t < u && u <= n
-    ensures sorted(gends, b, n) && gends[t] < gends[u]
-  {
-    unfold sorted(gends, b, n);
-    fold sorted(gends, b, n);
+  // The lock with the disk end at or past pos.
+  pred wal_durable(w: Ref, pos: Int) {
+    exists c: Ref, em: Mem, nf: Bool, sd: Bool, nt: Int ::
+      rep_body(w, c, em, nf, sd, nt) && pos <= em.ede
   }
 
-  lemma sorted_ext(gends: Map[Int, Int], b: Int, n: Int, pos: Int)
-    requires sorted(gends, b, n) && b <= n && gends[n] < pos
-    ensures sorted(gends[n + 1 := pos], b, n + 1)
-  {
-    unfold sorted(gends, b, n);
-    fold sorted(gends[n + 1 := pos], b, n + 1);
+  // The lock with the in-memory log fitting in the circular log.
+  pred wal_fits(w: Ref) {
+    exists c: Ref, em: Mem, nf: Bool, sd: Bool, nt: Int ::
+      rep_body(w, c, em, nf, sd, nt) && em.eme - em.ems <= logsz
   }
 
-  // The in-memory log holds each transaction's updates. Kept folded: the lemmas below use it.
-  pred contents(b: Int, n: Int, gends: Map[Int, Int], gas: Map[Int, Int], gvs: Map[Int, Int],
-                recs: Map[Int, Ref], infos: Map[Ref, Info]) {
-    (forall t: Int, p: Int :: {recs[t], gas[p]}
-       b < t && t <= n && gends[t - 1] <= p && p < gends[t] ==>
-       gas[p] == infos[recs[t]].ixa[p - gends[t - 1]]) &&
-    (forall t: Int, p: Int :: {recs[t], gvs[p]}
-       b < t && t <= n && gends[t - 1] <= p && p < gends[t] ==>
-       gvs[p] == infos[recs[t]].ixv[p - gends[t - 1]])
+  // A latest-position map lp of the positions [ms, e).
+  inline pred latest(lp: Map[Int, Int], ms: Int, e: Int, ma: Map[Int, Int]) {
+    (forall a: Int :: {lp[a]} ms <= lp[a] ==> lp[a] < e && ma[lp[a]] == a) &&
+    (forall p: Int :: {ma[p]} ms <= p && p < e ==> p <= lp[ma[p]] && valid(ma[p]))
   }
 
-  lemma contents_ext(b: Int, n: Int, gends: Map[Int, Int], gas: Map[Int, Int],
-                     gvs: Map[Int, Int], recs: Map[Int, Ref], infos: Map[Ref, Info], r: Ref,
-                     i: Info)
-    requires contents(b, n, gends, gas, gvs, recs, infos)
-    requires forall t: Int :: {gends[t]} b <= t && t <= n ==> gends[t] <= gends[n]
-    requires forall t: Int :: {recs[t]} b < t && t <= n ==> recs[t] != r
-    requires b <= n && 0 < i.isz
-    ensures contents(b, n + 1, gends[n + 1 := gends[n] + i.isz],
-                     ext(gas, gends[n], i.isz, i.ixa), ext(gvs, gends[n], i.isz, i.ixv),
-                     recs[n + 1 := r], infos[r := i])
-  {
-    unfold contents(b, n, gends, gas, gvs, recs, infos);
-    fold contents(b, n + 1, gends[n + 1 := gends[n] + i.isz],
-                  ext(gas, gends[n], i.isz, i.ixa), ext(gvs, gends[n], i.isz, i.ixv),
-                  recs[n + 1 := r], infos[r := i]);
+  // The circular log agrees with the in-memory log.
+  inline pred circ_agrees(em: Mem, cs: Int, ce: Int, cas: Map[Int, Int], cvs: Map[Int, Int]) {
+    forall p: Int :: {cas[p]} {cvs[p]}
+      cs <= p && p < ce ==> cas[p] == em.ema[p] && cvs[p] == em.emv[p]
   }
 
-  // A transaction's records keep their contents when another record changes.
-  lemma contents_frame(b: Int, n: Int, gends: Map[Int, Int], gas: Map[Int, Int],
-                       gvs: Map[Int, Int], recs: Map[Int, Ref], infos: Map[Ref, Info], r: Ref,
-                       i: Info)
-    requires contents(b, n, gends, gas, gvs, recs, infos)
-    requires i.ixa == infos[r].ixa && i.ixv == infos[r].ixv
-    ensures contents(b, n, gends, gas, gvs, recs, infos[r := i])
-  {
-    unfold contents(b, n, gends, gas, gvs, recs, infos);
-    fold contents(b, n, gends, gas, gvs, recs, infos[r := i]);
-  }
-
-  lemma contents_get(b: Int, n: Int, gends: Map[Int, Int], gas: Map[Int, Int],
-                     gvs: Map[Int, Int], recs: Map[Int, Ref], infos: Map[Ref, Info], t: Int)
-    requires contents(b, n, gends, gas, gvs, recs, infos) && b < t && t <= n
-    ensures contents(b, n, gends, gas, gvs, recs, infos)
-    ensures forall p: Int :: {gas[p]} gends[t - 1] <= p && p < gends[t] ==>
-      gas[p] == infos[recs[t]].ixa[p - gends[t - 1]]
-    ensures forall p: Int :: {gvs[p]} gends[t - 1] <= p && p < gends[t] ==>
-      gvs[p] == infos[recs[t]].ixv[p - gends[t - 1]]
-  {
-    unfold contents(b, n, gends, gas, gvs, recs, infos);
-    fold contents(b, n, gends, gas, gvs, recs, infos);
-  }
-
-  // The committers' records: those of the transactions since boot, from b on, their
-  // updates, their atomic updates while not durable and completions until collected, and
-  // the addresses whose tokens the log holds for them.
-  pred waiters(w: Ref, b: Int, n: Int, d: Int, gends: Map[Int, Int], gas: Map[Int, Int],
-               gvs: Map[Int, Int], gap: Map[Int, Int], regs: Set[Ref], hs: Set[Int]) {
-    exists recs: Map[Int, Ref], rtx: Map[Ref, Int], infos: Map[Ref, Info],
-           tkr: Map[AtomicToken<commit_wait>, Ref], aown: Map[Int, Int] ::
-      own(w.recs, recs) && own(w.rtx, rtx) && own(w.infos, infos) && own(w.tkr, tkr) &&
-      own(w.aown, aown) &&
-      (forall t: Int :: {recs[t]} b < t && t <= n ==> recs[t] in regs && rtx[recs[t]] == t) &&
-      (forall r: Ref :: {infos[r]}
-         r in regs ==> b < rtx[r] && rtx[r] <= n && recs[rtx[r]] == r &&
-         infos[r].ipos == gends[rtx[r]] && infos[r].isz == gends[rtx[r]] - gends[rtx[r] - 1] &&
-         0 < infos[r].isz) &&
-      (forall r: Ref :: {infos[r]} r in regs ==> well_formed(infos[r].isz, infos[r].ixa, infos[r].ixi)) &&
-      contents(b, n, gends, gas, gvs, recs, infos) &&
-      (forall r: Ref :: {r in regs} r in regs ==> own(r.ri, infos[r], 0.5)) &&
-      // A record not yet collected holds its update or its completion: their tokens differ.
-      (forall r: Ref :: {infos[r]} r in regs && !(infos[r].icol) ==> tkr[infos[r].itk] == r) &&
-      (forall r: Ref :: {infos[r]} r in regs && d < rtx[r] ==> !(infos[r].icol)) &&
-      (forall t: AtomicToken<commit_wait> :: {tkr[t]}
-         tkr[t] in regs && infos[tkr[t]].itk == t && !(infos[tkr[t]].icol) && d < rtx[tkr[t]] ==>
-         au<commit_wait>(t, (w, infos[tkr[t]].isz, infos[tkr[t]].ixa, infos[tkr[t]].ixv,
-                             infos[tkr[t]].ixi))) &&
-      (forall t: AtomicToken<commit_wait> :: {tkr[t]}
-         tkr[t] in regs && infos[tkr[t]].itk == t && !(infos[tkr[t]].icol) && rtx[tkr[t]] <= d ==>
-         auCommit<commit_wait>(t, (w, infos[tkr[t]].isz, infos[tkr[t]].ixa, infos[tkr[t]].ixv,
-                                   infos[tkr[t]].ixi), ())) &&
-      // The log holds the tokens of the records not yet collected; each address's record
-      // last wrote it.
-      (forall a: Int :: {aown[a]}
-         a in hs ==> b < aown[a] && aown[a] <= n && recs[aown[a]] in regs &&
-         !(infos[recs[aown[a]]].icol) &&
-         in_txn(a, infos[recs[aown[a]]].isz, infos[recs[aown[a]]].ixa, infos[recs[aown[a]]].ixi) &&
-         gends[aown[a] - 1] <= gap[a] && gap[a] < gends[aown[a]]) &&
-      (forall r: Ref :: {infos[r]}
-         r in regs && !(infos[r].icol) ==>
-         (forall a: Int :: {in_txn(a, infos[r].isz, infos[r].ixa, infos[r].ixi)}
-            in_txn(a, infos[r].isz, infos[r].ixa, infos[r].ixi) ==> a in hs && aown[a] == rtx[r]))
-  }
-
-  // A transaction's latest positions of its addresses, written from position e on.
-  func reindex(lp: Map[Int, Int], e: Int, n: Int, xa: Map[Int, Int], xi: Map[Int, Int])
-    returns (r: Map[Int, Int])
-  {
-    { a: Int :: in_txn(a, n, xa, xi) ? e + xi[a] : lp[a] }
-  }
-
-  // A committer's tokens join those the log holds.
-  lemma join_toks(w: Ref, n: Int, xa: Map[Int, Int], xi: Map[Int, Int], lp: Map[Int, Int],
-                  hs: Set[Int], lpc: Map[Int, Int])
-    requires own(w.lpt, PT.auth_frag(Pairs.set(all(lp)), Pairs.set(pairs(hs, lp))))
-    requires own(w.lpt, PT.frag(Pairs.set(pairs(addrs(n, xa, xi), lpc))))
-    requires well_formed(n, xa, xi)
-    ensures own(w.lpt, PT.auth_frag(Pairs.set(all(lp)),
-                                   Pairs.set(pairs(hs ++ addrs(n, xa, xi), lp))))
-    ensures forall a: Int :: {in_txn(a, n, xa, xi)} in_txn(a, n, xa, xi) ==> !(a in hs)
-  {
-    assert forall a: Int :: {in_txn(a, n, xa, xi)}
-      in_txn(a, n, xa, xi) ==> (a, lpc[a]) in pairs(addrs(n, xa, xi), lpc) && 0 <= a;
-    assert forall a: Int :: {in_txn(a, n, xa, xi)}
-      in_txn(a, n, xa, xi) ==> lpc[a] == lp[a] && !(a in hs);
-    assert Pairs.set(pairs(hs ++ addrs(n, xa, xi), lp)) ==
-      Pairs.comp(Pairs.set(pairs(hs, lp)), Pairs.set(pairs(addrs(n, xa, xi), lpc)));
-  }
-
-  // The log hands a committer's tokens back.
-  lemma split_toks(w: Ref, as: Set[Int], lp: Map[Int, Int], hs: Set[Int])
-    requires own(w.lpt, PT.auth_frag(Pairs.set(all(lp)), Pairs.set(pairs(hs, lp))))
-    requires as subseteq hs
-    ensures own(w.lpt, PT.auth_frag(Pairs.set(all(lp)), Pairs.set(pairs(hs -- as, lp))))
-    ensures own(w.lpt, PT.frag(Pairs.set(pairs(as, lp))))
-  {
-    assert Pairs.set(pairs(hs, lp)) ==
-      Pairs.comp(Pairs.set(pairs(hs -- as, lp)), Pairs.set(pairs(as, lp)));
-  }
-
-  // Registers a committer's record, atomic update and tokens for the next transaction,
-  // whose updates go to the in-memory log at me.
-  lemma register(w: Ref, b: Int, gn: Int, d: Int, gends: Map[Int, Int], gas: Map[Int, Int],
-                 gvs: Map[Int, Int], gap: Map[Int, Int], regs: Set[Ref], hs: Set[Int], r: Ref,
-                 i: Info, me: Int)
-    requires waiters(w, b, gn, d, gends, gas, gvs, gap, regs, hs)
-    requires own(r.ri, i, 1.0) && au<commit_wait>(i.itk, (w, i.isz, i.ixa, i.ixv, i.ixi))
-    requires !(i.icol) && b <= gn && d <= gn && 0 < i.isz && me == gends[gn] &&
-      i.ipos == me + i.isz && well_formed(i.isz, i.ixa, i.ixi)
-    requires forall t: Int :: {gends[t]} b <= t && t <= gn ==> gends[t] <= gends[gn]
-    requires forall a: Int :: {in_txn(a, i.isz, i.ixa, i.ixi)}
-      in_txn(a, i.isz, i.ixa, i.ixi) ==> !(a in hs)
-    ensures waiters(w, b, gn + 1, d, gends[gn + 1 := i.ipos], ext(gas, me, i.isz, i.ixa),
-                    ext(gvs, me, i.isz, i.ixv), reindex(gap, me, i.isz, i.ixa, i.ixi),
-                    regs ++ {r}, hs ++ addrs(i.isz, i.ixa, i.ixi))
-    ensures own(r.ri, i, 0.5)
-  {
-    unfold waiters(w, b, gn, d, gends, gas, gvs, gap, regs, hs);
-    ghost val recs: Map[Int, Ref] := w.recs;
-    ghost val rtx: Map[Ref, Int] := w.rtx;
-    ghost val infos: Map[Ref, Info] := w.infos;
-    ghost val tkr: Map[AtomicToken<commit_wait>, Ref] := w.tkr;
-    ghost val aown: Map[Int, Int] := w.aown;
-    assert !(r in regs);
-    // The new update's token is not one held here.
-    assert forall r1: Ref :: {infos[r1]} r1 in regs && !(infos[r1].icol) && d < rtx[r1] ==>
-      infos[r1].itk != i.itk;
-    assert forall r1: Ref :: {infos[r1]} r1 in regs && !(infos[r1].icol) && rtx[r1] <= d ==>
-      infos[r1].itk != i.itk;
-    assert forall t: Int :: {recs[t]} b < t && t <= gn ==> recs[t] != r;
-    contents_ext(b, gn, gends, gas, gvs, recs, infos, r, i);
-    w.recs := recs[gn + 1 := r];
-    w.rtx := rtx[r := gn + 1];
-    w.infos := infos[r := i];
-    w.tkr := tkr[i.itk := r];
-    w.aown := { a: Int :: in_txn(a, i.isz, i.ixa, i.ixi) ? gn + 1 : aown[a] };
-    fold waiters(w, b, gn + 1, d, gends[gn + 1 := i.ipos], ext(gas, me, i.isz, i.ixa),
-                 ext(gvs, me, i.isz, i.ixv), reindex(gap, me, i.isz, i.ixa, i.ixi),
-                 regs ++ {r}, hs ++ addrs(i.isz, i.ixa, i.ixi));
-  }
-
-  // Collects the completion of a durable transaction's atomic update, and its tokens.
-  lemma collect(w: Ref, b: Int, gn: Int, d: Int, gd: Int, gends: Map[Int, Int],
-                gas: Map[Int, Int], gvs: Map[Int, Int], gap: Map[Int, Int], regs: Set[Ref],
-                hs: Set[Int], r: Ref, i: Info)
-    requires waiters(w, b, gn, d, gends, gas, gvs, gap, regs, hs) && sorted(gends, b, gn)
-    requires own(r.ri, i, 0.5) && r in regs && !(i.icol)
-    requires b <= gd && gd <= d && d <= gn && i.ipos <= gends[gd]
-    ensures waiters(w, b, gn, d, gends, gas, gvs, gap, regs, hs -- addrs(i.isz, i.ixa, i.ixi))
-    ensures sorted(gends, b, gn)
-    ensures addrs(i.isz, i.ixa, i.ixi) subseteq hs
-    ensures forall a: Int :: {gap[a]} in_txn(a, i.isz, i.ixa, i.ixi) ==> gap[a] < gends[d]
-    ensures own(r.ri, info(i.ipos, i.itk, i.isz, i.ixa, i.ixv, i.ixi, true), 0.5)
-    ensures auCommit<commit_wait>(i.itk, (w, i.isz, i.ixa, i.ixv, i.ixi), ())
-  {
-    unfold waiters(w, b, gn, d, gends, gas, gvs, gap, regs, hs);
-    ghost val recs: Map[Int, Ref] := w.recs;
-    ghost val rtx: Map[Ref, Int] := w.rtx;
-    ghost val infos: Map[Ref, Info] := w.infos;
-    if (d < rtx[r]) {
-      sorted_lt(gends, b, gn, gd, rtx[r]);
-    }
-    if (rtx[r] < d) {
-      sorted_lt(gends, b, gn, rtx[r], d);
-    }
-    ghost val j: Info := info(i.ipos, i.itk, i.isz, i.ixa, i.ixv, i.ixi, true);
-    r.ri := j;
-    w.infos := infos[r := j];
-    contents_frame(b, gn, gends, gas, gvs, recs, infos, r, j);
-    fold waiters(w, b, gn, d, gends, gas, gvs, gap, regs, hs -- addrs(i.isz, i.ixa, i.ixi));
-  }
-
-  // Commits the atomic updates of the transactions (d, lm], in order, whose updates the
-  // circular log cas2, cvs2 holds: the logical disk then has them.
-  lemma commit_upto(w: Ref, b: Int, n: Int, d: Int, lm: Int, gends: Map[Int, Int],
-                    gas: Map[Int, Int], gvs: Map[Int, Int], gap: Map[Int, Int], regs: Set[Ref],
-                    hs: Set[Int], m: Map[Int, Int], lp: Map[Int, Int], h: Map[Int, Int], cs: Int,
-                    cas2: Map[Int, Int], cvs2: Map[Int, Int])
-    returns (m1: Map[Int, Int], lp1: Map[Int, Int])
-    requires waiters(w, b, n, d, gends, gas, gvs, gap, regs, hs) && sorted(gends, b, n)
-    requires disk_half(m) && own(loc(whdr).llp, lp)
-    requires own(w.lpt, PT.auth_frag(Pairs.set(all(lp)), Pairs.set(pairs(hs, lp))))
-    requires b <= d && d <= lm && lm <= n && cs <= gends[d]
-    requires logical(m, lp, h, cs, gends[d], cas2, cvs2)
-    requires forall p: Int :: {cas2[p]} gends[d] <= p && p < gends[lm] ==> cas2[p] == gas[p]
-    requires forall p: Int :: {cvs2[p]} gends[d] <= p && p < gends[lm] ==> cvs2[p] == gvs[p]
-    ensures waiters(w, b, n, lm, gends, gas, gvs, gap, regs, hs) && sorted(gends, b, n)
-    ensures disk_half(m1) && own(loc(whdr).llp, lp1)
-    ensures own(w.lpt, PT.auth_frag(Pairs.set(all(lp1)), Pairs.set(pairs(hs, lp1))))
-    ensures logical(m1, lp1, h, cs, gends[lm], cas2, cvs2)
-    ensures forall a: Int :: {lp1[a]} lp1[a] == lp[a] || gends[d] <= lp1[a]
-    decreases lm - d
-  {
-    if (d == lm) {
-      m1 := m;
-      lp1 := lp;
-      return;
-    }
-    if (d + 1 < lm) {
-      sorted_lt(gends, b, n, d + 1, lm);
-    }
-    sorted_lt(gends, b, n, d, d + 1);
-    unfold waiters(w, b, n, d, gends, gas, gvs, gap, regs, hs);
-    ghost val recs: Map[Int, Ref] := w.recs;
-    ghost val infos: Map[Ref, Info] := w.infos;
-    ghost val r: Ref := recs[d + 1];
-    ghost val i: Info := infos[r];
-    contents_get(b, n, gends, gas, gvs, recs, infos, d + 1);
-    ghost var m0: Map[Int, Int];
-    m0 := openAU(i.itk, (w, i.isz, i.ixa, i.ixv, i.ixi));
-    unfold wal_state(m0);
-    ghost val m2: Map[Int, Int] := apply(m, i.isz, i.ixa, i.ixv, i.ixi);
-    ghost val lp2: Map[Int, Int] := reindex(lp, gends[d], i.isz, i.ixa, i.ixi);
-    loc(whdr).ldisk := m2;
-    loc(whdr).llp := lp2;
-    fold wal_state(m2);
-    commitAU(i.itk, (w, i.isz, i.ixa, i.ixv, i.ixi), ());
-    fpu(w.lpt, PT.auth_frag(Pairs.set(all(lp)), Pairs.set(pairs(hs, lp))),
-        PT.auth_frag(Pairs.set(all(lp2)), Pairs.set(pairs(hs, lp2))));
-    fold waiters(w, b, n, d + 1, gends, gas, gvs, gap, regs, hs);
-    assert forall a: Int :: {lp2[a]} cs <= lp2[a] ==> lp2[a] < gends[d + 1] && cas2[lp2[a]] == a;
-    assert forall p: Int :: {cas2[p]} cs <= p && p < gends[d + 1] ==>
-      p <= lp2[cas2[p]] && 0 <= cas2[p];
-    assert forall a: Int :: {m2[a]} 0 <= a ==> m2[a] == (cs <= lp2[a] ? cvs2[lp2[a]] : h[a]);
-    m1, lp1 := commit_upto(w, b, n, d + 1, lm, gends, gas, gvs, gap, regs, hs, m2, lp2, h, cs,
-                           cas2, cvs2);
+  // The in-memory state's relation to the logical state.
+  inline pred mem_ok(s: LS, em: Mem, h: Map[Int, Int], cs: Int, ce: Int, cr: Int, gs: Int,
+                     grp: Map[Int, Int], hi: Map[Int, Int], lp: Map[Int, Int], lt: Lg, it: Ins) {
+    0 <= em.ems && em.ems <= cs && cs <= em.ede && em.ede <= ce && ce <= em.emu &&
+    em.emu <= em.eme &&
+    s.sil <= em.ets && em.ets <= gs && gs <= em.etd && s.sdl <= em.etd && em.etd <= em.etm &&
+    em.etm < s.sn &&
+    // The transactions' positions; those at the disk end and the mutable bound.
+    (forall i: Int :: {s.stp[i]} 0 <= i && i < s.sn ==>
+       s.stp[i] <= em.eme && ((s.stp[i] <= em.ede) == (i <= em.etd)) &&
+       ((s.stp[i] <= em.emu) == (i <= em.etm))) &&
+    // The latest positions.
+    latest(em.eap, em.ems, em.eme, em.ema) && latest(em.elpm, em.ems, em.emu, em.ema) &&
+    latest(em.elpd, em.ems, em.ede, em.ema) &&
+    (forall a: Int :: {em.eap[a]} em.eap[a] == -1 || em.ems <= em.eap[a]) &&
+    (forall p: Int :: {em.ema[p]} em.emu <= p && p < em.eme ==> em.eap[em.ema[p]] == p) &&
+    // The disks after the last transaction, the mutable bound's and the disk end's.
+    (forall a: Int :: {em.eap[a]}
+       valid(a) ==> s.sdk[s.sn - 1][a] == (em.ems <= em.eap[a] ? em.emv[em.eap[a]] : h[a])) &&
+    (forall a: Int :: {em.elpm[a]}
+       valid(a) ==> s.sdk[em.etm][a] == (em.ems <= em.elpm[a] ? em.emv[em.elpm[a]] : h[a])) &&
+    (forall a: Int :: {em.elpd[a]}
+       valid(a) ==> s.sdk[em.etd][a] == (em.ems <= em.elpd[a] ? em.emv[em.elpd[a]] : h[a])) &&
+    // The transactions write an address only up to its latest position's group.
+    (forall i: Int, a: Int :: {s.sdk[i][a]}
+       valid(a) &&
+       (em.ems <= em.eap[a] ? (em.eap[a] < em.emu ? grp[em.eap[a]] : s.sn - 1) : em.ets) <= i &&
+       i < s.sn ==> s.sdk[i][a] == s.sdk[s.sn - 1][a]) &&
+    (forall i: Int, a: Int :: {s.sdk[i][a]}
+       valid(a) && (em.ems <= em.elpm[a] ? grp[em.elpm[a]] : em.ets) <= i && i <= em.etm ==>
+       s.sdk[i][a] == s.sdk[em.etm][a]) &&
+    (forall i: Int, a: Int :: {s.sdk[i][a]}
+       valid(a) && (em.ems <= em.elpd[a] ? grp[em.elpd[a]] : em.ets) <= i && i <= em.etd ==>
+       s.sdk[i][a] == s.sdk[em.etd][a]) &&
+    // The groups of the positions before the mutable bound.
+    (forall p: Int :: {grp[p]}
+       em.ems <= p && p < em.emu ==>
+       em.ets <= grp[p] && grp[p] <= em.etm && s.sdk[grp[p]][em.ema[p]] == em.emv[p] &&
+       (p < em.ede ==> grp[p] <= em.etd) && (em.ede <= p ==> em.etd <= grp[p]) &&
+       (p < cs ==> grp[p] <= gs) && (cs <= p ==> gs <= grp[p])) &&
+    // The home blocks: their transactions, and the installed positions before the
+    // circular log's start.
+    (forall a: Int :: {hi[a]} valid(a) ==> hi[a] <= (it.ib ? it.itx : em.etd)) &&
+    (forall a: Int :: {em.eap[a]}
+       em.ems <= em.eap[a] && em.eap[a] < cs ==> h[a] == em.emv[em.eap[a]]) &&
+    (forall a: Int :: {em.elpm[a]}
+       em.ems <= em.elpm[a] && em.elpm[a] < cs ==> h[a] == em.emv[em.elpm[a]]) &&
+    (forall a: Int :: {em.elpd[a]}
+       em.ems <= em.elpd[a] && em.elpd[a] < cs ==> h[a] == em.emv[em.elpd[a]]) &&
+    // The logger: the circular log's end is the disk end, or the mutable bound once the
+    // logger has committed.
+    (lt.lc ==> lt.lb) &&
+    (lt.lc ? ce == em.emu && cr == em.etm && lp == em.elpm
+          : ce == em.ede && cr == em.etd && lp == em.elpd) &&
+    (lt.lb ==> lt.ld == em.ede && lt.lm == em.emu) &&
+    (lt.lb ==> (forall p: Int :: {lt.lxa[p]} {lt.lxv[p]} em.ede <= p && p < em.emu ==>
+                 lt.lxa[p] == em.ema[p] && lt.lxv[p] == em.emv[p])) &&
+    // The installer: out installing [start, ie), or advanced to ie, else idle.
+    (it.iad ==> it.ib) &&
+    (it.ib ? it.ist == em.ems && em.ems <= it.iq && it.iq <= it.ie && it.ie <= em.ede &&
+            em.ets <= it.itx &&
+            it.itx <= em.etd && s.sil <= it.itx &&
+            (it.iad ? cs == it.ie && gs == it.itx && it.iq == it.ie
+                    : cs == em.ems && gs == em.ets) &&
+            latest(it.ilp, em.ems, it.ie, em.ema) &&
+            (forall p: Int :: {it.ixa[p]} {it.ixv[p]} it.iq <= p && p < it.ie ==>
+               it.ixa[p] == em.ema[p] && it.ixv[p] == em.emv[p]) &&
+            (forall p: Int :: {grp[p]}
+               em.ems <= p && p < em.emu ==> (p < it.ie ==> grp[p] <= it.itx) &&
+               (it.ie <= p ==> it.itx <= grp[p])) &&
+            (forall i: Int, a: Int :: {s.sdk[i][a]}
+               valid(a) && (em.ems <= it.ilp[a] ? grp[it.ilp[a]] : em.ets) <= i && i <= it.itx ==>
+               s.sdk[i][a] == s.sdk[it.itx][a]) &&
+            (forall a: Int :: {it.ilp[a]}
+               valid(a) && em.ems <= it.ilp[a] && it.ilp[a] < it.iq ==>
+               h[a] == em.emv[it.ilp[a]] && grp[it.ilp[a]] <= hi[a])
+          : cs == em.ems && gs == em.ets)
   }
 
   inv wal_inv(w: Ref)
     crashes wal_crash() with w.ctok
   {
-    exists c: Ref, d: Int, m: Map[Int, Int], lp: Map[Int, Int], h: Map[Int, Int],
+    exists c: Ref, s: LS, lp: Map[Int, Int], h: Map[Int, Int],
            cs: Int, ce: Int, cas: Map[Int, Int], cvs: Map[Int, Int],
-           b: Int, n: Int, gends: Map[Int, Int], gas: Map[Int, Int], gvs: Map[Int, Int],
-           gap: Map[Int, Int], gms: Int, gd: Int,
-           lb: Bool, lc: Bool, lde: Int, lm: Int, lme: Int,
-           lxa: Map[Int, Int], lxv: Map[Int, Int], regs: Set[Ref], hs: Set[Int],
-           ib: Bool, iq: Int, ie: Int, ixa: Map[Int, Int], ixv: Map[Int, Int] ::
+           cr: Int, gs: Int, grp: Map[Int, Int], hi: Map[Int, Int], em: Mem, lt: Lg, it: Ins ::
       own(w.circ, c, 0.3) && Circ.circ_inv(c) &&
-      disk_half(m) && own(loc(whdr).llp, lp) && homes(h) && Circ.circ_state(cs, ce, cas, cvs) &&
-      logical(m, lp, h, cs, ce, cas, cvs) &&
-      own(w.gdd, d) && own(w.gheld, hs) && own(w.csm, CM.auth_frag(cs, cs)) &&
-      own(w.dem, CM.auth_frag(gends[gd], gends[gd])) &&
-      own(w.istart, cs, 0.5) && ihalf(w, ib, iq, ie, ixa, ixv) &&
-      own(w.lpt, PT.auth_frag(Pairs.set(all(lp)), Pairs.set(pairs(hs, lp)))) &&
-      own(w.gb, b, 0.5) && own(w.gn, n, 0.5) && own(w.gends, gends, 0.5) &&
-      own(w.gas, gas, 0.5) && own(w.gvs, gvs, 0.5) && own(w.gap, gap, 0.5) &&
-      own(w.gms, gms, 0.5) && own(w.gd, gd, 0.5) &&
-      lhalf(w, lb, lc, lde, lme, lxa, lxv) && own(w.lm, lm, 0.5) &&
-      own(w.regs, RA.auth(Regs.set(regs))) &&
-      // The durable transactions, among those since boot.
-      b <= gd && gd <= d && d <= n &&
-      (lb ? gd <= lm && lm <= n && gends[lm] == lme && (lc ? d == lm : d == gd && ce == lde)
-          : d == gd) &&
-      ce == gends[d] && gms <= cs && cs <= gends[gd] && gends[gd] <= ce &&
-      // The installer's progress: the home blocks below iq hold their latest durable value.
-      (ib ? cs <= iq && iq <= ie && ie <= gends[gd] : gms == cs && iq == cs) &&
-      (forall a: Int :: {lp[a]} cs <= lp[a] && lp[a] < iq ==> h[a] == cvs[lp[a]]) &&
-      (ib ==> (forall p: Int :: {ixa[p]} iq <= p && p < ie ==> ixa[p] == cas[p])) &&
-      (ib ==> (forall p: Int :: {ixv[p]} iq <= p && p < ie ==> ixv[p] == cvs[p])) &&
-      (forall p: Int :: {cas[p]} {gas[p]} cs <= p && p < ce ==> cas[p] == gas[p]) &&
-      (forall p: Int :: {cvs[p]} {gvs[p]} cs <= p && p < ce ==> cvs[p] == gvs[p]) &&
-      sorted(gends, b, n) &&
-      (forall t: Int :: {gends[t]} b <= t && t <= n ==> gends[t] <= gends[n]) &&
-      // The logger's updates are the in-memory log's.
-      (lb ==> (forall p: Int :: {lxa[p]} {gas[p]} lde <= p && p < lme ==> lxa[p] == gas[p])) &&
-      (lb ==> (forall p: Int :: {lxv[p]} {gvs[p]} lde <= p && p < lme ==> lxv[p] == gvs[p])) &&
-      // The in-memory log's latest position of each address; its installed part is on the
-      // home blocks unless logged again.
-      (forall a: Int :: {gap[a]} gms <= gap[a] ==> gap[a] < gends[n] && gas[gap[a]] == a) &&
-      (forall p: Int :: {gas[p]} gms <= p && p < gends[n] ==> p <= gap[gas[p]] && 0 <= gas[p]) &&
-      (forall a: Int :: {gap[a]} gms <= gap[a] && gap[a] < cs ==> cs <= lp[a] || h[a] == gvs[gap[a]]) &&
-      // Only durable transactions write the addresses whose tokens the log does not hold.
-      (forall a: Int :: {gap[a]} 0 <= a && !(a in hs) ==> gap[a] < ce) &&
-      waiters(w, b, n, d, gends, gas, gvs, gap, regs, hs)
+      own(loc(whdr).lst, s, 0.5) && own(loc(whdr).llp, lp) && homes(h) &&
+      Circ.circ_state(cs, ce, cas, cvs) && own(loc(whdr).lcr, cr) && own(loc(whdr).lgs, gs) &&
+      own(loc(whdr).lgrp, grp) && own(loc(whdr).lhi, hi) &&
+      durable_ok(s, lp, h, cs, ce, cas, cvs, cr, gs, grp, hi) &&
+      own(w.gmem, em, 0.5) && own(w.lgst, lt, 0.5) && own(w.igst, it, 0.5) &&
+      own(w.istart, cs, 0.5) &&
+      own(w.tpm, TP.auth_frag(TS.set(txns(s.sn, s.stp)), TS.set(txns(s.sn, s.stp)))) &&
+      circ_agrees(em, cs, ce, cas, cvs) &&
+      mem_ok(s, em, h, cs, ce, cr, gs, grp, hi, lp, lt, it)
   }
 
   inv lock_inv(w: Ref) {
-    exists h: Bool :: own(w.held, h) && (h ? true : wal_rep(w))
+    exists b: Bool :: own(w.held, b) && (b ? true : wal_rep(w))
   }
 
   inline pred is_wal(w: Ref) {
@@ -588,436 +360,1102 @@ module WalLog {
     fold lock_inv(w);
   }
 
-  // GoJournal's MemAppend followed by Flush; takes effect when the transaction is durable.
-  proc commit_wait(w: Ref, n: Int, xa: Map[Int, Int], xv: Map[Int, Int],
-                   ghost xi: Map[Int, Int], implicit ghost m: Map[Int, Int])
-    requires is_wal(w) && 0 < n && n <= logsz && well_formed(n, xa, xi)
-    requires wtoks(w, addrs(n, xa, xi))
-    ensures wtoks(w, addrs(n, xa, xi))
-    atomic requires wal_state(m)
-    atomic ensures wal_state(apply(m, n, xa, xv, xi))
+  // sliding.memWrite on the log's maps: absorbs an update into the mutable part's
+  // position of its address, else appends it.
+  proc mem_write(ms: Int, mu: Int, me: Int, ma: Map[Int, Int], mv: Map[Int, Int],
+                 ap: Map[Int, Int], k: Int, xa: Map[Int, Int], xv: Map[Int, Int])
+    returns (me1: Int, ma1: Map[Int, Int], mv1: Map[Int, Int], ap1: Map[Int, Int],
+             ghost xi: Map[Int, Int])
+    requires 0 <= ms && ms <= mu && mu <= me && 0 <= k
+    requires forall i: Int :: {xa[i]} 0 <= i && i < k ==> valid(xa[i])
+    requires latest(ap, ms, me, ma)
+    requires forall a: Int :: {ap[a]} ap[a] == -1 || ms <= ap[a]
+    requires forall p: Int :: {ma[p]} mu <= p && p < me ==> ap[ma[p]] == p
+    ensures me <= me1 && me1 <= me + k && last_ix(k, xa, xi)
+    ensures latest(ap1, ms, me1, ma1)
+    ensures forall a: Int :: {ap1[a]} ap1[a] == -1 || ms <= ap1[a]
+    ensures forall p: Int :: {ma1[p]} mu <= p && p < me1 ==> ap1[ma1[p]] == p
+    ensures forall p: Int :: {ma1[p]} {mv1[p]} p < mu ==> ma1[p] == ma[p] && mv1[p] == mv[p]
+    ensures forall p: Int :: {ma1[p]} p < me ==> ma1[p] == ma[p]
+    ensures forall a: Int :: {ap1[a]}
+      in_txn(a, k, xa, xi) ==> mu <= ap1[a] && mv1[ap1[a]] == xv[xi[a]]
+    ensures forall a: Int :: {ap1[a]} {ap[a]}
+      !(in_txn(a, k, xa, xi)) ==> ap1[a] == ap[a] && (ms <= ap[a] ==> mv1[ap[a]] == mv[ap[a]])
   {
-    ghost val phi := bindAU();
-    var pos: Int;
-    ghost var r: Ref;
-    pos, r := mem_append(w, n, xa, xv, xi, phi);
-    flush(w, pos, n, xa, xv, xi, phi, r);
-  }
-
-  // GoJournal's addrPos update: the transaction's addresses' latest positions from me on.
-  proc index(ap: Map[Int, Int], me: Int, n: Int, xa: Map[Int, Int], ghost xi: Map[Int, Int])
-    returns (r: Map[Int, Int])
-    requires 0 <= n && well_formed(n, xa, xi)
-    ensures r == reindex(ap, me, n, xa, xi)
-  {
-    r := ap;
-    var k: Int := 0;
-    while (k < n)
-      invariant 0 <= k && k <= n && well_formed(n, xa, xi)
-      invariant forall a: Int :: {r[a]}
-        r[a] == (0 <= xi[a] && xi[a] < k && xa[xi[a]] == a ? me + xi[a] : ap[a])
+    me1 := me;
+    ma1 := ma;
+    mv1 := mv;
+    ap1 := ap;
+    xi := { a: Int :: -1 };
+    var j: Int := 0;
+    while (j < k)
+      invariant 0 <= j && j <= k && me <= me1 && me1 <= me + j && last_ix(j, xa, xi)
+      invariant latest(ap, ms, me, ma)
+      invariant latest(ap1, ms, me1, ma1)
+      invariant forall a: Int :: {ap1[a]} ap1[a] == -1 || ms <= ap1[a]
+      invariant forall p: Int :: {ma1[p]} mu <= p && p < me1 ==> ap1[ma1[p]] == p
+      invariant forall p: Int :: {ma1[p]} {mv1[p]} p < mu ==> ma1[p] == ma[p] && mv1[p] == mv[p]
+      invariant forall p: Int :: {ma1[p]} p < me ==> ma1[p] == ma[p]
+      invariant forall a: Int :: {xi[a]} xi[a] < j
+      invariant forall a: Int :: {ap1[a]}
+        in_txn(a, j, xa, xi) ==> mu <= ap1[a] && mv1[ap1[a]] == xv[xi[a]]
+      invariant forall a: Int :: {ap1[a]} {ap[a]}
+        !(in_txn(a, j, xa, xi)) ==> ap1[a] == ap[a] && (ms <= ap[a] ==> mv1[ap[a]] == mv[ap[a]])
     {
-      r := r[xa[k] := me + k];
-      k := k + 1;
+      val a: Int := xa[j];
+      val oldpos: Int := ap1[a];
+      if (oldpos != -1 && oldpos >= mu) {
+        mv1 := mv1[oldpos := xv[j]];
+      } else {
+        ma1 := ma1[me1 := a];
+        mv1 := mv1[me1 := xv[j]];
+        ap1 := ap1[a := me1];
+        me1 := me1 + 1;
+      }
+      xi := xi[a := j];
+      j := j + 1;
     }
   }
 
-  // GoJournal's MemAppend: appends the transaction to the in-memory log, waiting for the
-  // logger while there is no room, and registers the committer's atomic update and tokens.
-  proc mem_append(w: Ref, n: Int, xa: Map[Int, Int], xv: Map[Int, Int],
-                  ghost xi: Map[Int, Int], ghost phi: AtomicToken<commit_wait>)
-    returns (pos: Int, ghost r: Ref)
-    requires is_wal(w) && 0 < n && n <= logsz && well_formed(n, xa, xi)
-    requires wtoks(w, addrs(n, xa, xi))
-    requires au<commit_wait>(phi, (w, n, xa, xv, xi))
-    ensures own(w.regs, RA.frag(Regs.set({r}))) &&
-      own(r.ri, info(pos, phi, n, xa, xv, xi, false), 0.5)
+
+  // Appending a transaction's position to the positions' authority.
+  lemma tp_ext(w: Ref, n: Int, tp: Map[Int, Int], pos: Int)
+    requires 0 <= n
+    requires own(w.tpm, TP.auth_frag(TS.set(txns(n, tp)), TS.set(txns(n, tp))))
+    ensures own(w.tpm, TP.auth_frag(TS.set(txns(n + 1, tp[n := pos])),
+                                    TS.set(txns(n + 1, tp[n := pos]))))
+    ensures txn_pos(w, n, pos)
   {
-    acquire(w);
+    fpu(w.tpm, TP.auth_frag(TS.set(txns(n, tp)), TS.set(txns(n, tp))),
+        TP.auth_frag(TS.set(txns(n + 1, tp[n := pos])), TS.set(txns(n + 1, tp[n := pos]))));
+  }
+
+  // MemAppend keeps the in-memory state's relation to the logical state.
+  lemma append_durable(s: LS, em: Mem, h: Map[Int, Int], lp: Map[Int, Int], cs: Int, ce: Int,
+                  cas: Map[Int, Int], cvs: Map[Int, Int], cr: Int, gs: Int,
+                  grp: Map[Int, Int], hi: Map[Int, Int], lt: Lg, it: Ins,
+                  k: Int, xa: Map[Int, Int], xv: Map[Int, Int], xi: Map[Int, Int],
+                  me1: Int, ma1: Map[Int, Int], mv1: Map[Int, Int], ap1: Map[Int, Int],
+                  cr1: Int, tm1: Int, td1: Int)
+    requires cr1 == (me1 == ce ? s.sn : cr) && tm1 == (me1 == em.emu ? s.sn : em.etm) &&
+      td1 == (me1 == em.ede ? s.sn : em.etd)
+    requires durable_ok(s, lp, h, cs, ce, cas, cvs, cr, gs, grp, hi)
+    requires circ_agrees(em, cs, ce, cas, cvs)
+    requires mem_ok(s, em, h, cs, ce, cr, gs, grp, hi, lp, lt, it)
+    requires 0 <= k && em.eme <= me1 && me1 <= em.eme + k && last_ix(k, xa, xi)
+    requires latest(ap1, em.ems, me1, ma1)
+    requires forall a: Int :: {ap1[a]} ap1[a] == -1 || em.ems <= ap1[a]
+    requires forall p: Int :: {ma1[p]} em.emu <= p && p < me1 ==> ap1[ma1[p]] == p
+    requires forall p: Int :: {ma1[p]} {mv1[p]}
+      p < em.emu ==> ma1[p] == em.ema[p] && mv1[p] == em.emv[p]
+    requires forall p: Int :: {ma1[p]} p < em.eme ==> ma1[p] == em.ema[p]
+    requires forall a: Int :: {ap1[a]}
+      in_txn(a, k, xa, xi) ==> em.emu <= ap1[a] && mv1[ap1[a]] == xv[xi[a]]
+    requires forall a: Int :: {ap1[a]} {em.eap[a]}
+      !(in_txn(a, k, xa, xi)) ==> ap1[a] == em.eap[a] &&
+      (em.ems <= em.eap[a] ==> mv1[em.eap[a]] == em.emv[em.eap[a]])
+    ensures durable_ok(appended(s, me1, apply(last(s), k, xa, xv, xi)), lp, h, cs, ce, cas,
+                       cvs, cr1, gs, grp, hi)
+    ensures forall p: Int :: {cas[p]} {cvs[p]}
+      cs <= p && p < ce ==> cas[p] == ma1[p] && cvs[p] == mv1[p]
+  {
+    {!
+      if (me1 == ce) {
+        assert forall a: Int :: {ap1[a]} {in_txn(a, k, xa, xi)}
+          ap1[a] < em.emu || !(in_txn(a, k, xa, xi));
+      }
+    !}
+  }
+
+  lemma append_mem(s: LS, em: Mem, h: Map[Int, Int], lp: Map[Int, Int], cs: Int, ce: Int,
+                  cas: Map[Int, Int], cvs: Map[Int, Int], cr: Int, gs: Int,
+                  grp: Map[Int, Int], hi: Map[Int, Int], lt: Lg, it: Ins,
+                  k: Int, xa: Map[Int, Int], xv: Map[Int, Int], xi: Map[Int, Int],
+                  me1: Int, ma1: Map[Int, Int], mv1: Map[Int, Int], ap1: Map[Int, Int],
+                  cr1: Int, tm1: Int, td1: Int)
+    requires cr1 == (me1 == ce ? s.sn : cr) && tm1 == (me1 == em.emu ? s.sn : em.etm) &&
+      td1 == (me1 == em.ede ? s.sn : em.etd)
+    requires durable_ok(s, lp, h, cs, ce, cas, cvs, cr, gs, grp, hi)
+    requires circ_agrees(em, cs, ce, cas, cvs)
+    requires mem_ok(s, em, h, cs, ce, cr, gs, grp, hi, lp, lt, it)
+    requires 0 <= k && em.eme <= me1 && me1 <= em.eme + k && last_ix(k, xa, xi)
+    requires latest(ap1, em.ems, me1, ma1)
+    requires forall a: Int :: {ap1[a]} ap1[a] == -1 || em.ems <= ap1[a]
+    requires forall p: Int :: {ma1[p]} em.emu <= p && p < me1 ==> ap1[ma1[p]] == p
+    requires forall p: Int :: {ma1[p]} {mv1[p]}
+      p < em.emu ==> ma1[p] == em.ema[p] && mv1[p] == em.emv[p]
+    requires forall p: Int :: {ma1[p]} p < em.eme ==> ma1[p] == em.ema[p]
+    requires forall a: Int :: {ap1[a]}
+      in_txn(a, k, xa, xi) ==> em.emu <= ap1[a] && mv1[ap1[a]] == xv[xi[a]]
+    requires forall a: Int :: {ap1[a]} {em.eap[a]}
+      !(in_txn(a, k, xa, xi)) ==> ap1[a] == em.eap[a] &&
+      (em.ems <= em.eap[a] ==> mv1[em.eap[a]] == em.emv[em.eap[a]])
+    ensures mem_ok(appended(s, me1, apply(last(s), k, xa, xv, xi)),
+                   mem(em.ems, me1, em.emu, em.ede, ma1, mv1, ap1, em.ets, tm1, td1, em.elpm,
+                       em.elpd),
+                   h, cs, ce, cr1, gs, grp, hi, lp, lt, it)
+  {
+    {!
+      if (me1 == em.emu) {
+        assert forall a: Int :: {ap1[a]} {in_txn(a, k, xa, xi)}
+          ap1[a] < em.emu || !(in_txn(a, k, xa, xi));
+      }
+    !}
+  }
+
+  // Waits for room for k updates, asking the logger to flush: MemAppend's loop.
+  proc wait_room(w: Ref, k: Int)
+    requires is_wal(w) && wal_rep(w)
+    ensures wal_room(w, k)
+  {
     unfold wal_rep(w);
     val me: Int := w.mem_end;
     val de: Int := w.disk_end;
-    if (me - de + n > logsz) {
-      w.need_flush := true;
-      fold wal_rep(w);
-      release(w);
-      pos, r := mem_append(w, n, xa, xv, xi, phi);
+    if (me - de + k <= logsz) {
+      fold wal_room(w, k);
       return;
     }
+    // endGroupTxn, then condLogger.Wait.
+    w.need_flush := true;
+    fold wal_rep(w);
+    release(w);
+    acquire(w);
+    wait_room(w, k);
+  }
+
+  // GoJournal's MemAppend: appends the transaction to the in-memory log, unless it is
+  // larger than the log.
+  proc mem_append(w: Ref, k: Int, xa: Map[Int, Int], xv: Map[Int, Int], implicit ghost s: LS)
+    returns (pos: Int, ok: Bool, ghost tid: Int, ghost xi: Map[Int, Int])
+    requires is_wal(w) && 0 <= k
+    requires forall i: Int :: {xa[i]} 0 <= i && i < k ==> valid(xa[i])
+    ensures ok ==> txn_pos(w, tid, pos)
+    atomic requires wal_state(s)
+    atomic ensures ok
+      ? wal_state(appended(s, pos, apply(last(s), k, xa, xv, xi))) && tid == s.sn &&
+        last_ix(k, xa, xi) && (forall i: Int :: {s.stp[i]} 0 <= i && i < s.sn ==> s.stp[i] <= pos)
+      : wal_state(s)
+  {
+    ghost val phi := bindAU();
+    if (k > logsz) {
+      {!
+        ghost var s0: LS := openAU(phi);
+        commitAU(phi, (0, false, 0, xa));
+      !}
+      return 0, false, 0, xa;
+    }
+    acquire(w);
+    wait_room(w, k);
+    unfold wal_room(w, k);
+    val ms: Int := w.mstart;
+    val mu: Int := w.mutable;
+    val me: Int := w.mem_end;
     val ma: Map[Int, Int] := w.ma;
     val mv: Map[Int, Int] := w.mv;
-    w.ma := ext(ma, me, n, xa);
-    w.mv := ext(mv, me, n, xv);
-    w.mem_end := me + n;
-    val ap0: Map[Int, Int] := w.apos;
-    val ap1: Map[Int, Int] := index(ap0, me, n, xa, xi);
+    val ap: Map[Int, Int] := w.apos;
+    {!
+      ghost var em0: Mem;
+      unfold wal_inv(w)[em0 := em];
+      fold wal_inv(w);
+    !}
+    var me1: Int;
+    var ma1: Map[Int, Int];
+    var mv1: Map[Int, Int];
+    var ap1: Map[Int, Int];
+    me1, ma1, mv1, ap1, xi := mem_write(ms, mu, me, ma, mv, ap, k, xa, xv);
+    w.mem_end := me1;
+    w.ma := ma1;
+    w.mv := mv1;
     w.apos := ap1;
-    pos := me + n;
-    ghost val i: Info := info(pos, phi, n, xa, xv, xi, false);
-    r := new(ri: i);
-    ghost var lpc: Map[Int, Int];
-    lpc :| own(w.lpt, PT.frag(Pairs.set(pairs(addrs(n, xa, xi), lpc))));
-    ghost var regs: Set[Ref];
-    ghost var d: Int;
-    ghost var hs: Set[Int];
+    pos := me1;
+    // The linearization point.
+    ghost var s0: LS;
+    ghost var em: Mem;
+    ghost var cr: Int;
+    ghost var ce: Int;
+    ghost var h: Map[Int, Int];
     ghost var lp: Map[Int, Int];
-    unfold wal_inv(w)[regs := regs, d := d, hs := hs, lp := lp];
-    join_toks(w, n, xa, xi, lp, hs, lpc);
-    ghost val b: Int := w.gb;
-    ghost val gn: Int := w.gn;
-    ghost val gends: Map[Int, Int] := w.gends;
-    ghost val gas: Map[Int, Int] := w.gas;
-    ghost val gvs: Map[Int, Int] := w.gvs;
-    register(w, b, gn, d, gends, gas, gvs, ap0, regs, hs, r, i, me);
-    sorted_ext(gends, b, gn, pos);
-    w.gn := gn + 1;
-    w.gends := gends[gn + 1 := pos];
-    w.gas := ext(gas, me, n, xa);
-    w.gvs := ext(gvs, me, n, xv);
-    w.gap := ap1;
-    w.gheld := hs ++ addrs(n, xa, xi);
-    fpu(w.regs, RA.auth(Regs.set(regs)), RA.auth_frag(Regs.set(regs ++ {r}), Regs.set({r})));
-    fold wal_inv(w)[regs := regs ++ {r}, d := d, hs := hs ++ addrs(n, xa, xi), lp := lp];
+    ghost var cs: Int;
+    ghost var cas: Map[Int, Int];
+    ghost var cvs: Map[Int, Int];
+    ghost var gs: Int;
+    ghost var grp: Map[Int, Int];
+    ghost var hi: Map[Int, Int];
+    ghost var lt: Lg;
+    ghost var it: Ins;
+    unfold wal_inv(w)[em := em, cr := cr, ce := ce, h := h, lp := lp, cs := cs, cas := cas,
+                      cvs := cvs, gs := gs, grp := grp, hi := hi, lt := lt, it := it];
+    s0 := openAU(phi);
+    unfold wal_state(s0);
+    ghost val n: Int := s0.sn;
+    ghost val m1: Map[Int, Int] := apply(last(s0), k, xa, xv, xi);
+    ghost val s1: LS := appended(s0, pos, m1);
+    loc(whdr).lst := s1;
+    ghost val td1: Int := me1 == em.ede ? n : em.etd;
+    ghost val tm1: Int := me1 == em.emu ? n : em.etm;
+    ghost val cr1: Int := me1 == ce ? n : cr;
+    {!
+      if (me1 == ce) {
+        loc(whdr).lcr := n;
+      }
+    !}
+    w.gmem := mem(ms, me1, mu, em.ede, ma1, mv1, ap1, em.ets, tm1, td1, em.elpm, em.elpd);
+    tp_ext(w, n, s0.stp, pos);
+    append_durable(s0, em, h, lp, cs, ce, cas, cvs, cr, gs, grp, hi, lt, it, k, xa, xv, xi, me1,
+                   ma1, mv1, ap1, cr1, tm1, td1);
+    append_mem(s0, em, h, lp, cs, ce, cas, cvs, cr, gs, grp, hi, lt, it, k, xa, xv, xi, me1, ma1,
+               mv1, ap1, cr1, tm1, td1);
+    fold wal_state(s1);
+    commitAU(phi, (pos, true, n, xi));
+    fold wal_inv(w)[s := s1,
+                    em := mem(ms, me1, mu, em.ede, ma1, mv1, ap1, em.ets, tm1, td1, em.elpm,
+                              em.elpd),
+                    cr := cr1, h := h, lp := lp, cs := cs, ce := ce, cas := cas,
+                    cvs := cvs, gs := gs, grp := grp, hi := hi, lt := lt, it := it];
+    tid := n;
+    ok := true;
     fold wal_rep(w);
     release(w);
   }
 
-  // GoJournal's Flush: wakes the logger and waits until the position is on disk; then
-  // collects the completion of the committer's atomic update, and its tokens.
-  proc flush(w: Ref, pos: Int, n: Int, xa: Map[Int, Int], xv: Map[Int, Int],
-             ghost xi: Map[Int, Int], ghost phi: AtomicToken<commit_wait>, ghost r: Ref)
-    requires is_wal(w)
-    requires own(w.regs, RA.frag(Regs.set({r}))) &&
-      own(r.ri, info(pos, phi, n, xa, xv, xi, false), 0.5)
-    ensures wtoks(w, addrs(n, xa, xi))
-    ensures auCommit<commit_wait>(phi, (w, n, xa, xv, xi), ())
+  // Waits until the disk end reaches pos: Flush's loop.
+  proc wait_durable(w: Ref, pos: Int)
+    requires is_wal(w) && wal_rep(w)
+    ensures wal_durable(w, pos)
   {
+    unfold wal_rep(w);
+    val de: Int := w.disk_end;
+    if (pos <= de) {
+      fold wal_durable(w, pos);
+      return;
+    }
+    fold wal_rep(w);
+    release(w);
+    acquire(w);
+    wait_durable(w, pos);
+  }
+
+  // GoJournal's Flush: waits until the transaction at pos is durable.
+  proc flush(w: Ref, pos: Int, ghost tid: Int, implicit ghost s: LS)
+    returns (ghost nd: Int)
+    requires is_wal(w) && txn_pos(w, tid, pos)
+    atomic requires wal_state(s)
+    atomic ensures wal_state(with_lbs(s, s.sil, nd)) && s.sdl <= nd && tid <= nd && nd < s.sn
+  {
+    ghost val phi := bindAU();
     acquire(w);
     unfold wal_rep(w);
     val mu: Int := w.mutable;
     if (pos > mu) {
       w.need_flush := true;
     }
-    val de: Int := w.disk_end;
-    if (pos <= de) {
-      ghost var regs: Set[Ref];
-      ghost var d: Int;
-      ghost var hs: Set[Int];
-      ghost var lp: Map[Int, Int];
-      unfold wal_inv(w)[regs := regs, d := d, hs := hs, lp := lp];
-      ghost val b: Int := w.gb;
-      ghost val gn: Int := w.gn;
-      ghost val gd: Int := w.gd;
-      ghost val gends: Map[Int, Int] := w.gends;
-      ghost val gas: Map[Int, Int] := w.gas;
-      ghost val gvs: Map[Int, Int] := w.gvs;
-      ghost val gap: Map[Int, Int] := w.gap;
-      collect(w, b, gn, d, gd, gends, gas, gvs, gap, regs, hs, r,
-              info(pos, phi, n, xa, xv, xi, false));
-      split_toks(w, addrs(n, xa, xi), lp, hs);
-      w.gheld := hs -- addrs(n, xa, xi);
-      fold wal_inv(w)[regs := regs, d := d, hs := hs -- addrs(n, xa, xi), lp := lp];
-      fold wal_rep(w);
-      release(w);
+    fold wal_rep(w);
+    wait_durable(w, pos);
+    unfold wal_durable(w, pos);
+    // The linearization point.
+    ghost var s0: LS;
+    ghost var em: Mem;
+    unfold wal_inv(w)[em := em];
+    s0 := openAU(phi);
+    unfold wal_state(s0);
+    assert (tid, pos) in txns(s0.sn, s0.stp);
+    nd := em.etd;
+    ghost val s1: LS := with_lbs(s0, s0.sil, nd);
+    loc(whdr).lst := s1;
+    fold wal_state(s1);
+    commitAU(phi, nd);
+    fold wal_inv(w);
+    fold wal_rep(w);
+    release(w);
+  }
+
+  // A ReadMem miss: the address is unwritten since the start's transaction, and the
+  // installed and durable bounds may move to the start's and the disk end's transactions.
+  lemma read_miss(s: LS, em: Mem, h: Map[Int, Int], lp: Map[Int, Int], cs: Int, ce: Int,
+                  cas: Map[Int, Int], cvs: Map[Int, Int], cr: Int, gs: Int,
+                  grp: Map[Int, Int], hi: Map[Int, Int], lt: Lg, it: Ins, a: Int)
+    requires durable_ok(s, lp, h, cs, ce, cas, cvs, cr, gs, grp, hi)
+    requires mem_ok(s, em, h, cs, ce, cr, gs, grp, hi, lp, lt, it)
+    requires valid(a) && em.eap[a] == -1
+    ensures no_updates_since(s, a, em.ets)
+    ensures s.sdl <= em.etd && em.etd < s.sn && s.sil <= em.ets && em.ets <= em.etd
+    ensures durable_ok(with_lbs(s, em.ets, em.etd), lp, h, cs, ce, cas, cvs, cr, gs, grp, hi)
+    ensures mem_ok(with_lbs(s, em.ets, em.etd), em, h, cs, ce, cr, gs, grp, hi, lp, lt, it)
+  {
+    assert forall j: Int :: {s.sdk[j]} em.ets <= j && j < s.sn ==>
+      s.sdk[j][a] == s.sdk[s.sn - 1][a];
+  }
+
+  // GoJournal's ReadMem: the address's latest update in the in-memory log. On a miss, the
+  // installed bound moves to the start's transaction, after which the address is unwritten.
+  proc read_mem(w: Ref, a: Int, implicit ghost s: LS)
+    returns (v: Int, ok: Bool, ghost nd: Int, ghost ni: Int)
+    requires is_wal(w) && valid(a)
+    atomic requires wal_state(s)
+    atomic ensures ok
+      ? wal_state(s) && v == last(s)[a]
+      : wal_state(with_lbs(s, ni, nd)) && s.sdl <= nd && nd < s.sn && s.sil <= ni &&
+        ni <= nd && no_updates_since(s, a, ni)
+  {
+    ghost val phi := bindAU();
+    acquire(w);
+    unfold wal_rep(w);
+    val ap: Map[Int, Int] := w.apos;
+    val pos: Int := ap[a];
+    ghost var s0: LS;
+    ghost var em: Mem;
+    ghost var h: Map[Int, Int];
+    ghost var lp: Map[Int, Int];
+    ghost var cs: Int;
+    ghost var ce: Int;
+    ghost var cas: Map[Int, Int];
+    ghost var cvs: Map[Int, Int];
+    ghost var cr: Int;
+    ghost var gs: Int;
+    ghost var grp: Map[Int, Int];
+    ghost var hi: Map[Int, Int];
+    ghost var lt: Lg;
+    ghost var it: Ins;
+    if (pos != -1) {
+      val mv: Map[Int, Int] := w.mv;
+      v := mv[pos];
+      ok := true;
+    } else {
+      v := 0;
+      ok := false;
+    }
+    // The linearization point.
+    unfold wal_inv(w)[s0 := s, em := em, h := h, lp := lp, cs := cs, ce := ce, cas := cas,
+                      cvs := cvs, cr := cr, gs := gs, grp := grp, hi := hi, lt := lt, it := it];
+    {!
+      if (ok) {
+        assert em.ems <= em.eap[a];
+        assert last(s0)[a] == v;
+      } else {
+        read_miss(s0, em, h, lp, cs, ce, cas, cvs, cr, gs, grp, hi, lt, it, a);
+      }
+    !}
+    nd := em.etd;
+    ni := em.ets;
+    ghost val s1: LS := ok ? s0 : with_lbs(s0, ni, nd);
+    s0 := openAU(phi);
+    unfold wal_state(s0);
+    loc(whdr).lst := s1;
+    fold wal_state(s1);
+    commitAU(phi, (v, ok, nd, ni));
+    fold wal_inv(w)[s := s1, em := em, h := h, lp := lp, cs := cs, ce := ce, cas := cas,
+                    cvs := cvs, cr := cr, gs := gs, grp := grp, hi := hi, lt := lt, it := it];
+    fold wal_rep(w);
+    release(w);
+  }
+
+  // GoJournal's ReadInstalled: the address's home block, the value at the transaction the
+  // block holds, which is at or after the installed bound.
+  proc read_installed(w: Ref, a: Int, implicit ghost s: LS)
+    returns (v: Int, ghost i: Int)
+    requires is_wal(w) && valid(a)
+    atomic requires wal_state(s)
+    atomic ensures wal_state(s) && s.sil <= i && i < s.sn && v == s.sdk[i][a]
+  {
+    ghost val phi := bindAU();
+    ghost var h: Map[Int, Int];
+    ghost var hi: Map[Int, Int];
+    unfold wal_inv(w)[h := h, hi := hi];
+    unfold homes(h);
+    v := Disk.read(a);
+    fold homes(h);
+    ghost var s0: LS := openAU(phi);
+    unfold wal_state(s0);
+    fold wal_state(s0);
+    i := hi[a];
+    commitAU(phi, (v, i));
+    fold wal_inv(w);
+  }
+
+  func cmap(x: Int) returns (m: Map[Int, Int]) {
+    { a: Int :: x }
+  }
+
+  func regroup(grp: Map[Int, Int], lo: Int, hi: Int, t: Int) returns (r: Map[Int, Int]) {
+    { p: Int :: lo <= p && p < hi ? t : grp[p] }
+  }
+
+  // The logger's resources.
+  pred logger_tok(w: Ref, c: Ref) {
+    exists e: Int, d: Int, m: Int, xa: Map[Int, Int], xv: Map[Int, Int] ::
+      own(w.lde, e, 0.5) && Circ.end_is(c, e) && own(w.lgst, lg(false, false, d, m, xa, xv), 0.5) &&
+      own(w.circ, c, 0.2) && Circ.circ_inv(c)
+  }
+
+  // clearMutable: the in-memory log's end becomes a commit group's end.
+  lemma clear_ok(s: LS, em: Mem, h: Map[Int, Int], lp: Map[Int, Int], cs: Int, ce: Int,
+                 cas: Map[Int, Int], cvs: Map[Int, Int], cr: Int, gs: Int,
+                 grp: Map[Int, Int], hi: Map[Int, Int], lt: Lg, it: Ins)
+    requires durable_ok(s, lp, h, cs, ce, cas, cvs, cr, gs, grp, hi)
+    requires circ_agrees(em, cs, ce, cas, cvs)
+    requires mem_ok(s, em, h, cs, ce, cr, gs, grp, hi, lp, lt, it) && !(lt.lb)
+    ensures durable_ok(s, lp, h, cs, ce, cas, cvs, cr, gs,
+                       regroup(grp, em.emu, em.eme, s.sn - 1), hi)
+    ensures mem_ok(s, mem(em.ems, em.eme, em.eme, em.ede, em.ema, em.emv, em.eap, em.ets,
+                          s.sn - 1, em.etd, em.eap, em.elpd),
+                   h, cs, ce, cr, gs, regroup(grp, em.emu, em.eme, s.sn - 1), hi, lp, lt, it)
+  {}
+
+  // The logger's commit: the circular log's end moves to the mutable bound.
+  lemma commit_ok(s: LS, em: Mem, h: Map[Int, Int], lp: Map[Int, Int], cs: Int, ce: Int,
+                  cas: Map[Int, Int], cvs: Map[Int, Int], cr: Int, gs: Int,
+                  grp: Map[Int, Int], hi: Map[Int, Int], d: Int, m: Int, xa: Map[Int, Int],
+                  xv: Map[Int, Int], it: Ins)
+    requires durable_ok(s, lp, h, cs, ce, cas, cvs, cr, gs, grp, hi)
+    requires circ_agrees(em, cs, ce, cas, cvs)
+    requires mem_ok(s, em, h, cs, ce, cr, gs, grp, hi, lp, lg(true, false, d, m, xa, xv), it)
+    ensures durable_ok(s, em.elpm, h, cs, em.emu,
+                       ext(cas, em.ede, em.emu - em.ede, shift(xa, em.ede)),
+                       ext(cvs, em.ede, em.emu - em.ede, shift(xv, em.ede)), em.etm, gs, grp, hi)
+    ensures circ_agrees(em, cs, em.emu, ext(cas, em.ede, em.emu - em.ede, shift(xa, em.ede)),
+                        ext(cvs, em.ede, em.emu - em.ede, shift(xv, em.ede)))
+    ensures mem_ok(s, em, h, cs, em.emu, em.etm, gs, grp, hi, em.elpm,
+                   lg(true, true, d, m, xa, xv), it)
+  {}
+
+  // The logger's return under the lock: the disk end moves to the mutable bound.
+  lemma relock_ok(s: LS, em: Mem, h: Map[Int, Int], lp: Map[Int, Int], cs: Int, ce: Int,
+                  cas: Map[Int, Int], cvs: Map[Int, Int], cr: Int, gs: Int,
+                  grp: Map[Int, Int], hi: Map[Int, Int], d: Int, m: Int, xa: Map[Int, Int],
+                  xv: Map[Int, Int], it: Ins)
+    requires durable_ok(s, lp, h, cs, ce, cas, cvs, cr, gs, grp, hi)
+    requires circ_agrees(em, cs, ce, cas, cvs)
+    requires mem_ok(s, em, h, cs, ce, cr, gs, grp, hi, lp, lg(true, true, d, m, xa, xv), it)
+    ensures mem_ok(s, mem(em.ems, em.eme, em.emu, em.emu, em.ema, em.emv, em.eap, em.ets,
+                          em.etm, em.etm, em.elpm, em.elpm),
+                   h, cs, ce, cr, gs, grp, hi, lp, lg(false, false, d, m, xa, xv), it)
+  {}
+
+  func shift(m: Map[Int, Int], o: Int) returns (r: Map[Int, Int]) {
+    { q: Int :: m[q + o] }
+  }
+
+  // Waits until the in-memory log fits in the circular log: the logger's waitForSpace.
+  proc wait_space(w: Ref)
+    requires is_wal(w) && wal_rep(w)
+    ensures wal_fits(w)
+  {
+    unfold wal_rep(w);
+    val ms: Int := w.mstart;
+    val me: Int := w.mem_end;
+    if (me - ms <= logsz) {
+      fold wal_fits(w);
       return;
     }
     fold wal_rep(w);
     release(w);
-    flush(w, pos, n, xa, xv, xi, phi, r);
+    acquire(w);
+    wait_space(w);
   }
 
-  // One iteration of GoJournal's logger: under the lock, ends the current group if a
-  // flush is due and takes the updates [disk end, group end) unless the in-memory log is
-  // over its size; appends them to the circular log without the lock, committing the
-  // atomic updates of their transactions at the append's commit point; then advances the
-  // disk end under the lock.
-  proc log_once(w: Ref, c: Ref)
-    requires is_wal(w) && logger_tok(w, c)
-    ensures logger_tok(w, c)
+  // The logger out with the in-memory log's positions [de, mu), committed or not.
+  inline pred logger_out(w: Ref, c: Ref, de: Int, mu: Int, ms: Int, ma: Map[Int, Int],
+                         mv: Map[Int, Int], cm: Bool) {
+    own(w.lde, de, 0.5) && own(w.lgst, lg(true, cm, de, mu, ma, mv), 0.5) &&
+    own(w.circ, c, 0.2) && Circ.circ_inv(c) && Circ.start_lb(c, ms) &&
+    (cm ? Circ.end_is(c, mu) && Circ.end_lb(c, mu) : Circ.end_is(c, de)) &&
+    de < mu && mu <= ms + logsz
+  }
+
+  // The logger's flushIfNeeded: ends the commit group if a flush is due.
+  proc flush_if_needed(w: Ref, c: Ref)
+    requires is_wal(w) && wal_fits(w) && logger_tok(w, c)
+    ensures wal_fits(w) && logger_tok(w, c)
   {
-    acquire(w);
-    unfold wal_rep(w);
+    unfold wal_fits(w);
+    unfold logger_tok(w, c);
     val nf: Bool := w.need_flush;
     if (nf) {
       val me0: Int := w.mem_end;
       w.mutable := me0;
       w.need_flush := false;
-      ghost val n0: Int := w.gn;
-      w.gmu := n0;
+      {!
+        ghost var s0: LS;
+        ghost var em: Mem;
+        ghost var h: Map[Int, Int];
+        ghost var lp: Map[Int, Int];
+        ghost var cs: Int;
+        ghost var ce: Int;
+        ghost var cas: Map[Int, Int];
+        ghost var cvs: Map[Int, Int];
+        ghost var cr: Int;
+        ghost var gs: Int;
+        ghost var grp: Map[Int, Int];
+        ghost var hi: Map[Int, Int];
+        ghost var lt: Lg;
+        ghost var it: Ins;
+        unfold wal_inv(w)[s0 := s, em := em, h := h, lp := lp, cs := cs, ce := ce, cas := cas,
+                          cvs := cvs, cr := cr, gs := gs, grp := grp, hi := hi, lt := lt,
+                          it := it];
+        clear_ok(s0, em, h, lp, cs, ce, cas, cvs, cr, gs, grp, hi, lt, it);
+        ghost val grp1: Map[Int, Int] := regroup(grp, em.emu, em.eme, s0.sn - 1);
+        ghost val em1: Mem := mem(em.ems, em.eme, em.eme, em.ede, em.ema, em.emv, em.eap,
+                                  em.ets, s0.sn - 1, em.etd, em.eap, em.elpd);
+        loc(whdr).lgrp := grp1;
+        w.gmem := em1;
+        fold wal_inv(w)[s := s0, em := em1, h := h, lp := lp, cs := cs, ce := ce, cas := cas,
+                        cvs := cvs, cr := cr, gs := gs, grp := grp1, hi := hi, lt := lt,
+                        it := it];
+      !}
     }
-    val de: Int := w.disk_end;
-    val mu: Int := w.mutable;
-    val ms: Int := w.mstart;
-    val me: Int := w.mem_end;
-    if (mu == de || me - ms > logsz) {
+    fold wal_fits(w);
+    fold logger_tok(w, c);
+  }
+
+  // Takes the in-memory log's positions [de, mu) for the circular log, unless empty.
+  proc take(w: Ref, c: Ref)
+    returns (de: Int, mu: Int, ms: Int, ma: Map[Int, Int], mv: Map[Int, Int])
+    requires is_wal(w) && wal_fits(w) && logger_tok(w, c)
+    ensures de == mu ? wal_rep(w) && logger_tok(w, c) : logger_out(w, c, de, mu, ms, ma, mv, false)
+  {
+    unfold wal_fits(w);
+    unfold logger_tok(w, c);
+    de := w.disk_end;
+    mu := w.mutable;
+    ms := w.mstart;
+    ma := w.ma;
+    mv := w.mv;
+    if (mu - de == 0) {
       fold wal_rep(w);
-      release(w);
+      fold logger_tok(w, c);
       return;
     }
-    val ma: Map[Int, Int] := w.ma;
-    val mv: Map[Int, Int] := w.mv;
-    ghost val mi: Int := w.gmu;
-    ghost val gas0: Map[Int, Int] := w.gas;
-    ghost val gvs0: Map[Int, Int] := w.gvs;
-    w.lout := true;
-    unfold wal_inv(w);
-    ghost val b0: Int := w.gb;
-    ghost val n0: Int := w.gn;
-    ghost val gd0: Int := w.gd;
-    ghost val gends0: Map[Int, Int] := w.gends;
     {!
-      if (gd0 < mi) {
-        sorted_lt(gends0, b0, n0, gd0, mi);
-      }
+      unfold wal_inv(w);
+      w.lgst := lg(true, false, de, mu, ma, mv);
+      fold wal_inv(w);
     !}
-    assert gends0[mi] <= gends0[n0];
-    w.lbusy := true;
-    w.lc := false;
-    w.lde := de;
-    w.lm := mi;
-    w.lme := mu;
-    w.lxa := gas0;
-    w.lxv := gvs0;
-    fold wal_inv(w);
     fold wal_rep(w);
     release(w);
+  }
 
-    val k: Int := mu - de;
-    ghost var d: Int;
-    ghost var m: Map[Int, Int];
-    ghost var lp: Map[Int, Int];
+  // The circular log's append, committing the group at its commit point.
+  proc append_commit(w: Ref, c: Ref, de: Int, mu: Int, ms: Int, ma: Map[Int, Int],
+                     mv: Map[Int, Int])
+    requires is_wal(w) && logger_out(w, c, de, mu, ms, ma, mv, false)
+    ensures logger_out(w, c, de, mu, ms, ma, mv, true)
+  {
+    ghost var s0: LS;
+    ghost var em: Mem;
     ghost var h: Map[Int, Int];
-    ghost var regs: Set[Ref];
-    ghost var hs: Set[Int];
+    ghost var lp: Map[Int, Int];
     ghost var cs: Int;
     ghost var ce: Int;
     ghost var cas: Map[Int, Int];
     ghost var cvs: Map[Int, Int];
-    unfold wal_inv(w)[d := d, m := m, lp := lp, h := h, regs := regs, hs := hs, cs := cs,
-                      ce := ce, cas := cas, cvs := cvs];
-    Circ.append(c, de, ms, k, shift(ma, de), shift(mv, de));
-    ghost val cas2: Map[Int, Int] := ext(cas, de, k, shift(ma, de));
-    ghost val cvs2: Map[Int, Int] := ext(cvs, de, k, shift(mv, de));
-    ghost val b: Int := w.gb;
-    ghost val gn: Int := w.gn;
-    ghost val gends: Map[Int, Int] := w.gends;
-    ghost val gas: Map[Int, Int] := w.gas;
-    ghost val gvs: Map[Int, Int] := w.gvs;
-    ghost val gap: Map[Int, Int] := w.gap;
-    ghost var m1: Map[Int, Int];
-    ghost var lp1: Map[Int, Int];
-    m1, lp1 := commit_upto(w, b, gn, d, mi, gends, gas, gvs, gap, regs, hs, m, lp, h, cs,
-                           cas2, cvs2);
-    ghost val gdc: Int := w.gd;
-    {!
-      if (gdc < mi) {
-        sorted_lt(gends, b, gn, gdc, mi);
-      }
-    !}
-    w.lc := true;
-    w.gdd := mi;
-    fold wal_inv(w)[d := mi, m := m1, lp := lp1, h := h, regs := regs, hs := hs, cs := cs,
-                    ce := mu, cas := cas2, cvs := cvs2];
-
+    ghost var cr: Int;
+    ghost var gs: Int;
+    ghost var grp: Map[Int, Int];
+    ghost var hi: Map[Int, Int];
+    ghost var it: Ins;
+    unfold wal_inv(w)[s0 := s, em := em, h := h, lp := lp, cs := cs, ce := ce, cas := cas,
+                      cvs := cvs, cr := cr, gs := gs, grp := grp, hi := hi, it := it];
+    Circ.append(c, de, ms, mu - de, shift(ma, de), shift(mv, de));
+    commit_ok(s0, em, h, lp, cs, ce, cas, cvs, cr, gs, grp, hi, de, mu, ma, mv, it);
+    ghost val cas2: Map[Int, Int] := ext(cas, de, mu - de, shift(ma, de));
+    ghost val cvs2: Map[Int, Int] := ext(cvs, de, mu - de, shift(mv, de));
+    loc(whdr).lcr := em.etm;
+    loc(whdr).llp := em.elpm;
+    w.lgst := lg(true, true, de, mu, ma, mv);
+    fold wal_inv(w)[s := s0, em := em, h := h, lp := em.elpm, cs := cs, ce := mu, cas := cas2,
+                    cvs := cvs2, cr := em.etm, gs := gs, grp := grp, hi := hi,
+                    lt := lg(true, true, de, mu, ma, mv), it := it];
     Circ.end_bound(c, mu);
+  }
+
+  // The logger back under the lock: the disk end moves to the group's end.
+  proc relock(w: Ref, c: Ref, de: Int, mu: Int, ms: Int, ma: Map[Int, Int], mv: Map[Int, Int])
+    requires is_wal(w) && logger_out(w, c, de, mu, ms, ma, mv, true)
+    ensures wal_rep(w) && logger_tok(w, c)
+  {
     acquire(w);
     unfold wal_rep(w);
     w.disk_end := mu;
-    unfold wal_inv(w);
-    ghost val b1: Int := w.gb;
-    ghost val n1: Int := w.gn;
-    ghost val gd1: Int := w.gd;
-    ghost val gends1: Map[Int, Int] := w.gends;
     {!
-      if (gd1 < mi) {
-        sorted_lt(gends1, b1, n1, gd1, mi);
-      }
+      ghost var s0: LS;
+      ghost var em: Mem;
+      ghost var h: Map[Int, Int];
+      ghost var lp: Map[Int, Int];
+      ghost var cs: Int;
+      ghost var ce: Int;
+      ghost var cas: Map[Int, Int];
+      ghost var cvs: Map[Int, Int];
+      ghost var cr: Int;
+      ghost var gs: Int;
+      ghost var grp: Map[Int, Int];
+      ghost var hi: Map[Int, Int];
+      ghost var it: Ins;
+      unfold wal_inv(w)[s0 := s, em := em, h := h, lp := lp, cs := cs, ce := ce, cas := cas,
+                        cvs := cvs, cr := cr, gs := gs, grp := grp, hi := hi, it := it];
+      relock_ok(s0, em, h, lp, cs, ce, cas, cvs, cr, gs, grp, hi, de, mu, ma, mv, it);
+      ghost val em1: Mem := mem(em.ems, em.eme, em.emu, em.emu, em.ema, em.emv, em.eap, em.ets,
+                                em.etm, em.etm, em.elpm, em.elpm);
+      w.gmem := em1;
+      w.lde := mu;
+      w.lgst := lg(false, false, de, mu, ma, mv);
+      fold wal_inv(w)[s := s0, em := em1, h := h, lp := lp, cs := cs, ce := ce, cas := cas,
+                      cvs := cvs, cr := cr, gs := gs, grp := grp, hi := hi,
+                      lt := lg(false, false, de, mu, ma, mv), it := it];
     !}
-    fpu(w.dem, CM.auth_frag(gends1[gd1], gends1[gd1]), CM.auth_frag(gends1[mi], gends1[mi]));
-    w.gd := mi;
-    w.lbusy := false;
-    w.lc := false;
-    fold wal_inv(w);
-    w.lout := false;
-    fold wal_rep(w)[de := mu, gd := mi, lo := false, lm := mi, lc := false, lde := de,
-                    lme := mu, lxa := gas0, lxv := gvs0];
-    release(w);
-  }
-
-  // GoJournal's read: the in-memory log's latest update of the address under the lock
-  // (ReadMem), else its home block without the lock (ReadInstalled).
-  proc read(w: Ref, a: Int, implicit ghost m: Map[Int, Int])
-    returns (v: Int)
-    requires is_wal(w) && 0 <= a && wtok(w, a)
-    ensures wtok(w, a)
-    atomic requires wal_state(m)
-    atomic ensures wal_state(m) && v == m[a]
-  {
-    ghost val phi := bindAU();
-    ghost var l: Int;
-    l :| own(w.lpt, PT.frag(Pairs.set({(a, l)})));
-    acquire(w);
-    unfold wal_rep(w);
-    val ms: Int := w.mstart;
-    val ap: Map[Int, Int] := w.apos;
-    val p: Int := ap[a];
-    if (ms <= p) {
-      val mv: Map[Int, Int] := w.mv;
-      v := mv[p];
-      {!
-
-        ghost var lp: Map[Int, Int];
-        ghost var cs: Int;
-        ghost var cas: Map[Int, Int];
-        unfold wal_inv(w)[lp := lp, cs := cs, cas := cas];
-        ghost val gas: Map[Int, Int] := w.gas;
-        assert (a, l) in all(lp);
-        if (cs <= lp[a]) {
-          assert gas[lp[a]] == a;
-        }
-        if (cs <= p) {
-          assert cas[p] == a;
-        }
-        ghost var m0: Map[Int, Int];
-        m0 := openAU(phi);
-        unfold wal_state(m0);
-        fold wal_state(m0);
-        commitAU(phi, v);
-        fold wal_inv(w);
-      !}
-      fold wal_rep(w);
-      release(w);
-      return;
-    }
-    // Not in the in-memory log: the address's latest position is before the start.
-    ghost var lp0: Map[Int, Int];
-    ghost var cs0: Int;
-    ghost var ce0: Int;
-    unfold wal_inv(w)[lp0 := lp, cs0 := cs, ce0 := ce];
-    ghost val gas0: Map[Int, Int] := w.gas;
-    assert (a, l) in all(lp0);
-    {!
-      if (cs0 <= l) {
-        assert gas0[l] == a;
-      }
-    !}
-    assert l < cs0;
-    fold wal_inv(w);
     fold wal_rep(w);
-    release(w);
-    ghost var h: Map[Int, Int];
-    ghost var lp: Map[Int, Int];
-    ghost var cs: Int;
-    unfold wal_inv(w)[h := h, lp := lp, cs := cs];
-    assert (a, l) in all(lp);
-    unfold homes(h);
-    v := Disk.read(dbase + a);
-    fold homes(h);
-    ghost var m0: Map[Int, Int];
-    m0 := openAU(phi);
-    unfold wal_state(m0);
-    fold wal_state(m0);
-    commitAU(phi, v);
-    fold wal_inv(w);
+    fold logger_tok(w, c);
   }
 
-  // Writes the update at position p to its home block.
-  proc install_one(w: Ref, p: Int, e: Int, a: Int, v: Int, ghost ixa: Map[Int, Int],
-                   ghost ixv: Map[Int, Int])
-    requires is_wal(w) && p < e && a == ixa[p] && v == ixv[p]
-    requires own(w.ibusy, true, 0.5) && own(w.iq, p, 0.5) && own(w.ie, e, 0.5) &&
-      own(w.isa, ixa, 0.5) && own(w.isv, ixv, 0.5)
-    ensures own(w.ibusy, true, 0.5) && own(w.iq, p + 1, 0.5) && own(w.ie, e, 0.5) &&
-      own(w.isa, ixa, 0.5) && own(w.isv, ixv, 0.5)
+  // The logger's logAppend, under the lock: ends the group if a flush is due, then appends
+  // the in-memory log up to the mutable bound to the circular log without the lock.
+  // Returns whether there was anything to append.
+  proc log_append(w: Ref, c: Ref)
+    returns (progress: Bool)
+    requires is_wal(w) && logger_tok(w, c) && wal_rep(w)
+    ensures logger_tok(w, c) && wal_rep(w)
   {
-    ghost var h: Map[Int, Int];
-    unfold wal_inv(w)[h := h];
-    unfold homes(h);
-    Disk.write(dbase + a, v);
-    fold homes(h[a := v]);
-    w.iq := p + 1;
-    fold wal_inv(w)[h := h[a := v]];
-  }
-
-  // GoJournal's installBlocks: writes the updates [p, e) to their home blocks, in order.
-  proc install(w: Ref, p: Int, e: Int, ia: Map[Int, Int], iv: Map[Int, Int],
-               ghost ixa: Map[Int, Int], ghost ixv: Map[Int, Int])
-    requires is_wal(w) && p <= e
-    requires own(w.ibusy, true, 0.5) && own(w.iq, p, 0.5) && own(w.ie, e, 0.5) &&
-      own(w.isa, ixa, 0.5) && own(w.isv, ixv, 0.5)
-    requires forall q: Int :: {ia[q]} {ixa[q]} p <= q && q < e ==> ia[q] == ixa[q]
-    requires forall q: Int :: {iv[q]} {ixv[q]} p <= q && q < e ==> iv[q] == ixv[q]
-    ensures own(w.ibusy, true, 0.5) && own(w.iq, e, 0.5) && own(w.ie, e, 0.5) &&
-      own(w.isa, ixa, 0.5) && own(w.isv, ixv, 0.5)
-  {
-    if (p == e) {
-      return;
+    wait_space(w);
+    flush_if_needed(w, c);
+    var de: Int;
+    var mu: Int;
+    var ms: Int;
+    var ma: Map[Int, Int];
+    var mv: Map[Int, Int];
+    de, mu, ms, ma, mv := take(w, c);
+    if (de == mu) {
+      return false;
     }
-    install_one(w, p, e, ia[p], iv[p], ixa, ixv);
-    install(w, p + 1, e, ia, iv, ixa, ixv);
+    append_commit(w, c, de, mu, ms, ma, mv);
+    relock(w, c, de, mu, ms, ma, mv);
+    progress := true;
   }
 
-  // One iteration of GoJournal's installer: under the lock, takes the in-memory log's
-  // updates up to the disk end; installs them on the home blocks without the lock;
-  // advances the circular log's start past them; then drops them from the in-memory log
-  // under the lock.
-  proc install_once(w: Ref, c: Ref)
-    requires is_wal(w) && installer_tok(w, c)
-    ensures installer_tok(w, c)
+  // The installer's resources.
+  pred installer_tok(w: Ref, c: Ref) {
+    exists cs: Int, b: Int, q: Int, e: Int, x: Int, l: Map[Int, Int], ya: Map[Int, Int],
+           yv: Map[Int, Int] ::
+      own(w.istart, cs, 0.5) && Circ.start_is(c, cs) &&
+      own(w.igst, ins(false, false, b, q, e, x, l, ya, yv), 0.5) &&
+      own(w.circ, c, 0.2) && Circ.circ_inv(c)
+  }
+
+  // The installer out with the positions [ms, ie), installed up to iq, advanced or not.
+  inline pred installer_out(w: Ref, c: Ref, ms: Int, ie: Int, itx: Int, ilp: Map[Int, Int],
+                            ia: Map[Int, Int], iv: Map[Int, Int], iq: Int, adv: Bool) {
+    own(w.istart, adv ? ie : ms, 0.5) && Circ.start_is(c, adv ? ie : ms) &&
+    own(w.igst, ins(true, adv, ms, iq, ie, itx, ilp, ia, iv), 0.5) &&
+    own(w.circ, c, 0.2) && Circ.circ_inv(c) && Circ.end_lb(c, ie) && ms <= iq && iq <= ie &&
+    (adv ==> Circ.start_lb(c, ie))
+  }
+
+  // The installer takes the positions up to the disk end.
+  lemma install_start_ok(s: LS, em: Mem, h: Map[Int, Int], lp: Map[Int, Int], cs: Int,
+                         ce: Int, cas: Map[Int, Int], cvs: Map[Int, Int], cr: Int, gs: Int,
+                         grp: Map[Int, Int], hi: Map[Int, Int], lt: Lg, it: Ins)
+    requires durable_ok(s, lp, h, cs, ce, cas, cvs, cr, gs, grp, hi)
+    requires circ_agrees(em, cs, ce, cas, cvs)
+    requires mem_ok(s, em, h, cs, ce, cr, gs, grp, hi, lp, lt, it) && !(it.ib)
+    ensures mem_ok(s, em, h, cs, ce, cr, gs, grp, hi, lp, lt,
+                   ins(true, false, em.ems, em.ems, em.ede, em.etd, em.elpd, em.ema, em.emv))
+  {}
+
+  // The installer writes position p's update to its home block.
+  lemma install_one_ok(s: LS, em: Mem, h: Map[Int, Int], lp: Map[Int, Int], cs: Int,
+                       ce: Int, cas: Map[Int, Int], cvs: Map[Int, Int], cr: Int, gs: Int,
+                       grp: Map[Int, Int], hi: Map[Int, Int], lt: Lg, ms: Int, p: Int, ie: Int,
+                       itx: Int, ilp: Map[Int, Int], ia: Map[Int, Int], iv: Map[Int, Int])
+    requires durable_ok(s, lp, h, cs, ce, cas, cvs, cr, gs, grp, hi)
+    requires circ_agrees(em, cs, ce, cas, cvs)
+    requires mem_ok(s, em, h, cs, ce, cr, gs, grp, hi, lp, lt,
+                    ins(true, false, ms, p, ie, itx, ilp, ia, iv))
+    requires p < ie
+    ensures durable_ok(s, lp, h[ia[p] := iv[p]], cs, ce, cas, cvs, cr, gs, grp,
+                       hi[ia[p] := grp[p]])
+    ensures mem_ok(s, em, h[ia[p] := iv[p]], cs, ce, cr, gs, grp, hi[ia[p] := grp[p]], lp, lt,
+                   ins(true, false, ms, p + 1, ie, itx, ilp, ia, iv))
+    ensures valid(ia[p])
+  {}
+
+  // The installer advances the circular log's start to ie.
+  lemma advance_ok(s: LS, em: Mem, h: Map[Int, Int], lp: Map[Int, Int], cs: Int, ce: Int,
+                   cas: Map[Int, Int], cvs: Map[Int, Int], cr: Int, gs: Int,
+                   grp: Map[Int, Int], hi: Map[Int, Int], lt: Lg, ms: Int, ie: Int, itx: Int,
+                   ilp: Map[Int, Int], ia: Map[Int, Int], iv: Map[Int, Int])
+    requires durable_ok(s, lp, h, cs, ce, cas, cvs, cr, gs, grp, hi)
+    requires circ_agrees(em, cs, ce, cas, cvs)
+    requires mem_ok(s, em, h, cs, ce, cr, gs, grp, hi, lp, lt,
+                    ins(true, false, ms, ie, ie, itx, ilp, ia, iv))
+    ensures durable_ok(s, lp, h, ie, ce, cas, cvs, cr, itx, grp, cmap(itx))
+    ensures circ_agrees(em, ie, ce, cas, cvs)
+    ensures mem_ok(s, em, h, ie, ce, cr, itx, grp, cmap(itx), lp, lt,
+                   ins(true, true, ms, ie, ie, itx, ilp, ia, iv))
   {
-    unfold installer_tok(w, c);
-    acquire(w);
+    assert forall a: Int :: {s.sdk[itx][a]}
+      valid(a) ==> (em.ems <= ilp[a] ? s.sdk[grp[ilp[a]]][a] == s.sdk[itx][a]
+                                     : s.sdk[hi[a]][a] == s.sdk[itx][a]);
+    assert forall a: Int :: {s.sdk[itx][a]} valid(a) ==> s.sdk[itx][a] == h[a];
+  }
+
+  // The installer drops the installed positions from the in-memory log.
+  lemma cut_ok(s: LS, em: Mem, h: Map[Int, Int], lp: Map[Int, Int], cs: Int, ce: Int,
+               cas: Map[Int, Int], cvs: Map[Int, Int], cr: Int, gs: Int,
+               grp: Map[Int, Int], hi: Map[Int, Int], lt: Lg, ms: Int, ie: Int, itx: Int,
+               ilp: Map[Int, Int], ia: Map[Int, Int], iv: Map[Int, Int], ap1: Map[Int, Int])
+    requires durable_ok(s, lp, h, cs, ce, cas, cvs, cr, gs, grp, hi)
+    requires circ_agrees(em, cs, ce, cas, cvs)
+    requires mem_ok(s, em, h, cs, ce, cr, gs, grp, hi, lp, lt,
+                    ins(true, true, ms, ie, ie, itx, ilp, ia, iv))
+    requires forall a: Int :: {ap1[a]} {em.eap[a]}
+      ap1[a] == (em.eap[a] != -1 && em.eap[a] < ie ? -1 : em.eap[a])
+    ensures mem_ok(s, mem(ie, em.eme, em.emu, em.ede, em.ema, em.emv, ap1, itx, em.etm, em.etd,
+                          em.elpm, em.elpd),
+                   h, cs, ce, cr, gs, grp, hi, lp, lt,
+                   ins(false, false, ie, ie, ie, itx, ilp, ia, iv))
+  {}
+
+  // sliding.deleteFrom on addrPos: drops the addresses whose latest position is before ns.
+  proc delete_from(ms: Int, ns: Int, ma: Map[Int, Int], ap: Map[Int, Int])
+    returns (ap1: Map[Int, Int])
+    requires ms <= ns
+    requires forall a: Int :: {ap[a]} ap[a] == -1 || ms <= ap[a]
+    requires forall a: Int :: {ap[a]} ms <= ap[a] ==> ma[ap[a]] == a
+    requires forall p: Int :: {ma[p]} ms <= p && p < ns ==> p <= ap[ma[p]]
+    ensures forall a: Int :: {ap1[a]} {ap[a]} ap1[a] == (ap[a] != -1 && ap[a] < ns ? -1 : ap[a])
+  {
+    ap1 := ap;
+    var pos: Int := ms;
+    while (pos < ns)
+      invariant ms <= pos && pos <= ns
+      invariant forall a: Int :: {ap[a]} ap[a] == -1 || ms <= ap[a]
+      invariant forall a: Int :: {ap[a]} ms <= ap[a] ==> ma[ap[a]] == a
+      invariant forall p: Int :: {ma[p]} ms <= p && p < ns ==> p <= ap[ma[p]]
+      invariant forall a: Int :: {ap1[a]} {ap[a]}
+        ap1[a] == (ap[a] != -1 && ap[a] < pos ? -1 : ap[a])
+    {
+      val blkno: Int := ma[pos];
+      val oldpos: Int := ap1[blkno];
+      if (oldpos != -1 && oldpos <= pos) {
+        ap1 := ap1[blkno := -1];
+      }
+      pos := pos + 1;
+    }
+  }
+
+  // Takes the in-memory log's positions up to the disk end for installation, unless none.
+  proc install_take(w: Ref, c: Ref)
+    returns (ms: Int, ie: Int, ma: Map[Int, Int], mv: Map[Int, Int], ghost itx: Int,
+             ghost ilp: Map[Int, Int])
+    requires is_wal(w) && wal_rep(w) && installer_tok(w, c)
+    ensures ms == ie ? wal_rep(w) && installer_tok(w, c)
+      : installer_out(w, c, ms, ie, itx, ilp, ma, mv, ms, false)
+  {
     unfold wal_rep(w);
-    val ms: Int := w.mstart;
-    val de: Int := w.disk_end;
-    if (ms == de) {
+    unfold installer_tok(w, c);
+    ie := w.disk_end;
+    ms := w.mstart;
+    ma := w.ma;
+    mv := w.mv;
+    if (ie - ms == 0) {
       fold wal_rep(w);
-      release(w);
       fold installer_tok(w, c);
       return;
     }
-    val ia: Map[Int, Int] := w.ma;
-    val iv: Map[Int, Int] := w.mv;
+    {!
+      ghost var s0: LS;
+      ghost var em: Mem;
+      ghost var h: Map[Int, Int];
+      ghost var lp: Map[Int, Int];
+      ghost var cs: Int;
+      ghost var ce: Int;
+      ghost var cas: Map[Int, Int];
+      ghost var cvs: Map[Int, Int];
+      ghost var cr: Int;
+      ghost var gs: Int;
+      ghost var grp: Map[Int, Int];
+      ghost var hi: Map[Int, Int];
+      ghost var lt: Lg;
+      ghost var it: Ins;
+      unfold wal_inv(w)[s0 := s, em := em, h := h, lp := lp, cs := cs, ce := ce, cas := cas,
+                        cvs := cvs, cr := cr, gs := gs, grp := grp, hi := hi, lt := lt,
+                        it := it];
+      install_start_ok(s0, em, h, lp, cs, ce, cas, cvs, cr, gs, grp, hi, lt, it);
+      itx := em.etd;
+      ilp := em.elpd;
+      ghost val it1: Ins := ins(true, false, ms, ms, ie, itx, ilp, ma, mv);
+      w.igst := it1;
+      fold wal_inv(w)[s := s0, em := em, h := h, lp := lp, cs := cs, ce := ce, cas := cas,
+                      cvs := cvs, cr := cr, gs := gs, grp := grp, hi := hi, lt := lt, it := it1];
+    !}
+    fold wal_rep(w);
+    release(w);
+  }
+
+  // Writes position p's update to its home block.
+  proc install_one(w: Ref, c: Ref, ms: Int, p: Int, ie: Int, ghost itx: Int,
+                   ghost ilp: Map[Int, Int],
+                   ia: Map[Int, Int], iv: Map[Int, Int])
+    requires is_wal(w) && installer_out(w, c, ms, ie, itx, ilp, ia, iv, p, false) && p < ie
+    ensures installer_out(w, c, ms, ie, itx, ilp, ia, iv, p + 1, false)
+  {
+    ghost var s0: LS;
+    ghost var em: Mem;
+    ghost var h: Map[Int, Int];
+    ghost var lp: Map[Int, Int];
+    ghost var cs: Int;
+    ghost var ce: Int;
     ghost var cas: Map[Int, Int];
     ghost var cvs: Map[Int, Int];
-    unfold wal_inv(w)[cas := cas, cvs := cvs];
-    w.ibusy := true;
-    w.iq := ms;
-    w.ie := de;
-    w.isa := cas;
-    w.isv := cvs;
-    fold wal_inv(w);
-    fold wal_rep(w);
-    release(w);
-    install(w, ms, de, ia, iv, cas, cvs);
-    unfold wal_inv(w);
-    Circ.advance(c, ms, de, de);
-    fpu(w.csm, CM.auth_frag(ms, ms), CM.auth_frag(de, de));
-    w.istart := de;
-    fold wal_inv(w);
+    ghost var cr: Int;
+    ghost var gs: Int;
+    ghost var grp: Map[Int, Int];
+    ghost var hi: Map[Int, Int];
+    ghost var lt: Lg;
+    unfold wal_inv(w)[s0 := s, em := em, h := h, lp := lp, cs := cs, ce := ce, cas := cas,
+                      cvs := cvs, cr := cr, gs := gs, grp := grp, hi := hi, lt := lt];
+    install_one_ok(s0, em, h, lp, cs, ce, cas, cvs, cr, gs, grp, hi, lt, ms, p, ie, itx, ilp, ia,
+                   iv);
+    unfold homes(h);
+    Disk.write(ia[p], iv[p]);
+    fold homes(h[ia[p] := iv[p]]);
+    ghost val hi1: Map[Int, Int] := hi[ia[p] := grp[p]];
+    loc(whdr).lhi := hi1;
+    ghost val it1: Ins := ins(true, false, ms, p + 1, ie, itx, ilp, ia, iv);
+    w.igst := it1;
+    fold wal_inv(w)[s := s0, em := em, h := h[ia[p] := iv[p]], lp := lp, cs := cs, ce := ce,
+                    cas := cas, cvs := cvs, cr := cr, gs := gs, grp := grp, hi := hi1, lt := lt,
+                    it := it1];
+  }
+
+  // GoJournal's installBlocks: writes the updates [ms, ie) to their home blocks, in order.
+  proc install_blocks(w: Ref, c: Ref, ms: Int, ie: Int, ghost itx: Int, ghost ilp: Map[Int, Int],
+                      ia: Map[Int, Int], iv: Map[Int, Int])
+    requires is_wal(w) && installer_out(w, c, ms, ie, itx, ilp, ia, iv, ms, false)
+    ensures installer_out(w, c, ms, ie, itx, ilp, ia, iv, ie, false)
+  {
+    var p: Int := ms;
+    while (p < ie)
+      invariant is_wal(w) && installer_out(w, c, ms, ie, itx, ilp, ia, iv, p, false)
+    {
+      install_one(w, c, ms, p, ie, itx, ilp, ia, iv);
+      p := p + 1;
+    }
+  }
+
+  // GoJournal's Advance: frees the circular log's positions before ie.
+  proc install_advance(w: Ref, c: Ref, ms: Int, ie: Int, ghost itx: Int, ghost ilp: Map[Int, Int],
+                       ia: Map[Int, Int], iv: Map[Int, Int])
+    requires is_wal(w) && installer_out(w, c, ms, ie, itx, ilp, ia, iv, ie, false)
+    ensures installer_out(w, c, ms, ie, itx, ilp, ia, iv, ie, true)
+  {
+    ghost var s0: LS;
+    ghost var em: Mem;
+    ghost var h: Map[Int, Int];
+    ghost var lp: Map[Int, Int];
+    ghost var cs: Int;
+    ghost var ce: Int;
+    ghost var cas: Map[Int, Int];
+    ghost var cvs: Map[Int, Int];
+    ghost var cr: Int;
+    ghost var gs: Int;
+    ghost var grp: Map[Int, Int];
+    ghost var hi: Map[Int, Int];
+    ghost var lt: Lg;
+    unfold wal_inv(w)[s0 := s, em := em, h := h, lp := lp, cs := cs, ce := ce, cas := cas,
+                      cvs := cvs, cr := cr, gs := gs, grp := grp, hi := hi, lt := lt];
+    advance_ok(s0, em, h, lp, cs, ce, cas, cvs, cr, gs, grp, hi, lt, ms, ie, itx, ilp, ia, iv);
+    Circ.advance(c, ms, ie, ie);
+    loc(whdr).lgs := itx;
+    loc(whdr).lhi := cmap(itx);
+    w.istart := ie;
+    ghost val it1: Ins := ins(true, true, ms, ie, ie, itx, ilp, ia, iv);
+    w.igst := it1;
+    fold wal_inv(w)[s := s0, em := em, h := h, lp := lp, cs := ie, ce := ce, cas := cas,
+                    cvs := cvs, cr := cr, gs := itx, grp := grp, hi := cmap(itx),
+                    lt := lt, it := it1];
+  }
+
+  // Back under the lock, GoJournal's cutMemLog: drops the installed positions.
+  proc install_cut(w: Ref, c: Ref, ms: Int, ie: Int, ghost itx: Int, ghost ilp: Map[Int, Int],
+                   ia: Map[Int, Int], iv: Map[Int, Int])
+    requires is_wal(w) && installer_out(w, c, ms, ie, itx, ilp, ia, iv, ie, true)
+    ensures wal_rep(w) && installer_tok(w, c)
+  {
     acquire(w);
     unfold wal_rep(w);
-    w.mstart := de;
-    unfold wal_inv(w);
-    w.gms := de;
-    w.ibusy := false;
-    fold wal_inv(w);
+    val ma: Map[Int, Int] := w.ma;
+    val ap: Map[Int, Int] := w.apos;
+    ghost var s0: LS;
+    ghost var em: Mem;
+    ghost var h: Map[Int, Int];
+    ghost var lp: Map[Int, Int];
+    ghost var cs: Int;
+    ghost var ce: Int;
+    ghost var cas: Map[Int, Int];
+    ghost var cvs: Map[Int, Int];
+    ghost var cr: Int;
+    ghost var gs: Int;
+    ghost var grp: Map[Int, Int];
+    ghost var hi: Map[Int, Int];
+    ghost var lt: Lg;
+    {!
+      unfold wal_inv(w)[s0 := s, em := em, h := h, lp := lp, cs := cs, ce := ce, cas := cas,
+                        cvs := cvs, cr := cr, gs := gs, grp := grp, hi := hi, lt := lt];
+      fold wal_inv(w)[s := s0, em := em, h := h, lp := lp, cs := cs, ce := ce, cas := cas,
+                      cvs := cvs, cr := cr, gs := gs, grp := grp, hi := hi, lt := lt,
+                      it := ins(true, true, ms, ie, ie, itx, ilp, ia, iv)];
+    !}
+    val ap1: Map[Int, Int] := delete_from(ms, ie, ma, ap);
+    w.apos := ap1;
+    w.mstart := ie;
+    unfold wal_inv(w)[s0 := s, em := em, h := h, lp := lp, cs := cs, ce := ce, cas := cas,
+                      cvs := cvs, cr := cr, gs := gs, grp := grp, hi := hi, lt := lt];
+    cut_ok(s0, em, h, lp, cs, ce, cas, cvs, cr, gs, grp, hi, lt, ms, ie, itx, ilp, ia, iv, ap1);
+    ghost val em1: Mem := mem(ie, em.eme, em.emu, em.ede, em.ema, em.emv, ap1, itx, em.etm,
+                              em.etd, em.elpm, em.elpd);
+    w.gmem := em1;
+    ghost val it1: Ins := ins(false, false, ie, ie, ie, itx, ilp, ia, iv);
+    w.igst := it1;
+    fold wal_inv(w)[s := s0, em := em1, h := h, lp := lp, cs := cs, ce := ce, cas := cas,
+                    cvs := cvs, cr := cr, gs := gs, grp := grp, hi := hi, lt := lt, it := it1];
     fold wal_rep(w);
-    release(w);
     fold installer_tok(w, c);
   }
 
-  // GoJournal's addrPos after recovery: each address's latest position in [s, e).
+  // The installer's logInstall, under the lock: installs the in-memory log up to the disk
+  // end on the home blocks without the lock, then drops it. Returns the number of updates
+  // installed and the new start.
+  proc log_install(w: Ref, c: Ref)
+    returns (n: Int, ie: Int)
+    requires is_wal(w) && installer_tok(w, c) && wal_rep(w)
+    ensures installer_tok(w, c) && wal_rep(w)
+  {
+    var ms: Int;
+    var ia: Map[Int, Int];
+    var iv: Map[Int, Int];
+    ghost var itx: Int;
+    ghost var ilp: Map[Int, Int];
+    ms, ie, ia, iv, itx, ilp := install_take(w, c);
+    n := ie - ms;
+    if (n == 0) {
+      return;
+    }
+    install_blocks(w, c, ms, ie, itx, ilp, ia, iv);
+    // The disk barrier, then Advance.
+    install_advance(w, c, ms, ie, itx, ilp, ia, iv);
+    install_cut(w, c, ms, ie, itx, ilp, ia, iv);
+  }
+
+  // GoJournal's logger thread: appends until shutdown, waiting when there is nothing to do.
+  proc logger(w: Ref, c: Ref)
+    requires is_wal(w) && logger_tok(w, c)
+  {
+    acquire(w);
+    unfold wal_rep(w);
+    val nt: Int := w.nthread;
+    w.nthread := nt + 1;
+    fold wal_rep(w);
+    logger_loop(w, c);
+  }
+
+  proc logger_loop(w: Ref, c: Ref)
+    requires is_wal(w) && logger_tok(w, c) && wal_rep(w)
+  {
+    unfold wal_rep(w);
+    val sd: Bool := w.shutdown;
+    if (sd) {
+      val nt: Int := w.nthread;
+      w.nthread := nt - 1;
+      fold wal_rep(w);
+      release(w);
+      return;
+    }
+    fold wal_rep(w);
+    val progress: Bool := log_append(w, c);
+    if (!progress) {
+      release(w);
+      acquire(w);
+    }
+    logger_loop(w, c);
+  }
+
+  // GoJournal's installer thread: installs until shutdown, waiting when there is nothing
+  // to do.
+  proc installer(w: Ref, c: Ref)
+    requires is_wal(w) && installer_tok(w, c)
+  {
+    acquire(w);
+    unfold wal_rep(w);
+    val nt: Int := w.nthread;
+    w.nthread := nt + 1;
+    fold wal_rep(w);
+    installer_loop(w, c);
+  }
+
+  proc installer_loop(w: Ref, c: Ref)
+    requires is_wal(w) && installer_tok(w, c) && wal_rep(w)
+  {
+    unfold wal_rep(w);
+    val sd: Bool := w.shutdown;
+    if (sd) {
+      val nt: Int := w.nthread;
+      w.nthread := nt - 1;
+      fold wal_rep(w);
+      release(w);
+      return;
+    }
+    fold wal_rep(w);
+    var n: Int;
+    var ie: Int;
+    n, ie := log_install(w, c);
+    if (n <= 0) {
+      release(w);
+      acquire(w);
+    }
+    installer_loop(w, c);
+  }
+
+  // Waits until the logger and installer have stopped.
+  proc wait_threads(w: Ref)
+    requires is_wal(w) && wal_rep(w)
+    ensures wal_rep(w)
+  {
+    unfold wal_rep(w);
+    val nt: Int := w.nthread;
+    if (nt <= 0) {
+      fold wal_rep(w);
+      return;
+    }
+    fold wal_rep(w);
+    release(w);
+    acquire(w);
+    wait_threads(w);
+  }
+
+  // GoJournal's Shutdown: stops the logger and installer.
+  proc shut_down(w: Ref)
+    requires is_wal(w)
+  {
+    acquire(w);
+    unfold wal_rep(w);
+    w.shutdown := true;
+    fold wal_rep(w);
+    wait_threads(w);
+    release(w);
+  }
+
+  // mkSliding's addrPos: each address's latest position in [s, e), -1 if none.
   proc build_index(xa: Map[Int, Int], s: Int, e: Int)
     returns (ap: Map[Int, Int])
-    requires s <= e
+    requires 0 <= s && s <= e
+    ensures forall a: Int :: {ap[a]} ap[a] == -1 || s <= ap[a]
     ensures forall a: Int :: {ap[a]} s <= ap[a] ==> ap[a] < e && xa[ap[a]] == a
     ensures forall q: Int :: {xa[q]} s <= q && q < e ==> q <= ap[xa[q]]
   {
-    ap := { a: Int :: s - 1 };
+    ap := { a: Int :: -1 };
     var p: Int := s;
     while (p < e)
       invariant s <= p && p <= e
+      invariant forall a: Int :: {ap[a]} ap[a] == -1 || s <= ap[a]
       invariant forall a: Int :: {ap[a]} s <= ap[a] ==> ap[a] < p && xa[ap[a]] == a
       invariant forall q: Int :: {xa[q]} s <= q && q < p ==> q <= ap[xa[q]]
     {
@@ -1026,30 +1464,67 @@ module WalLog {
     }
   }
 
-  // GoJournal's recovery: reads the circular log back into the in-memory log, without
-  // replaying it, and allocates a fresh handle, with the logger's and installer's
-  // resources and every address's write token.
-  recovery proc recover(implicit ghost m: Map[Int, Int])
-    returns (w: Ref, c: Ref, ghost lp: Map[Int, Int])
-    requires wal_crash() && Circ.circ_crash() && wal_state(m)
+  // Recovery's state: the durable state after the crash transition to the circular log's
+  // transaction, with the in-memory log read back from the circular log.
+  lemma recover_ok(s: LS, lp: Map[Int, Int], h: Map[Int, Int], cs: Int, ce: Int,
+                   cas: Map[Int, Int], cvs: Map[Int, Int], cr: Int, gs: Int,
+                   grp: Map[Int, Int], hi: Map[Int, Int], xa: Map[Int, Int],
+                   xv: Map[Int, Int], ap: Map[Int, Int])
+    requires durable_ok(s, lp, h, cs, ce, cas, cvs, cr, gs, grp, hi) && 0 <= cs && cs <= ce
+    requires forall p: Int :: {xa[p]} {xv[p]} {cas[p]}
+      cs <= p && p < ce ==> xa[p] == cas[p] && xv[p] == cvs[p]
+    requires forall a: Int :: {ap[a]} ap[a] == -1 || cs <= ap[a]
+    requires forall a: Int :: {ap[a]} cs <= ap[a] ==> ap[a] < ce && xa[ap[a]] == a
+    requires forall q: Int :: {xa[q]} cs <= q && q < ce ==> q <= ap[xa[q]]
+    ensures durable_ok(crashed(s, cr), lp, h, cs, ce, cas, cvs, cr, gs, grp, hi)
+    ensures circ_agrees(mem(cs, ce, ce, ce, xa, xv, ap, gs, cr, cr, lp, lp), cs, ce, cas, cvs)
+    ensures mem_ok(crashed(s, cr), mem(cs, ce, ce, ce, xa, xv, ap, gs, cr, cr, lp, lp),
+                   h, cs, ce, cr, gs, grp, hi, lp, lg(false, false, ce, ce, xa, xv),
+                   ins(false, false, cs, cs, cs, gs, lp, xa, xv))
+  {
+    assert forall a: Int :: {ap[a]} {lp[a]}
+      (cs <= ap[a] ==> ap[a] == lp[a]) && (cs <= lp[a] ==> ap[a] == lp[a]);
+  }
+
+  // The client's state after a crash during recovery: as before, or after the crash
+  // transition.
+  inline pred recovered(s: LS, s2: LS) {
+    s2 == s || (s.sdl <= s2.sdl && s2.sdl < s.sn && s2 == crashed(s, s2.sdl))
+  }
+
+  // GoJournal's mkLog: reads the circular log back into the in-memory log, after the crash
+  // transition to the circular log's transaction, and allocates a fresh handle.
+  recovery proc recover(implicit ghost s: LS)
+    returns (w: Ref, c: Ref, ghost cx: Int)
+    requires wal_crash() && Circ.circ_crash() && wal_state(s)
     ensures is_wal(w) && own(w.ctok, true) && Circ.circ_inv(c) && own(c.Circ.ctok, true)
     ensures logger_tok(w, c) && installer_tok(w, c)
-    ensures own(w.lpt, PT.frag(Pairs.set(pairs({ a: Int :: 0 <= a }, lp))))
-    ensures wal_state(m)
-    crashes wal_crash() && Circ.circ_crash() && wal_state(m)
+    ensures wal_state(crashed(s, cx)) && s.sdl <= cx && cx < s.sn
+    crashes wal_crash() && Circ.circ_crash() && (exists s2: LS :: wal_state(s2) && recovered(s, s2))
     opens Circ.circ_inv(_)
     crashes with {
       crash from Circ.circ_inv(c);
     }
   {
+    ghost var lp: Map[Int, Int];
     ghost var h: Map[Int, Int];
     ghost var cs: Int;
     ghost var ce: Int;
     ghost var cas: Map[Int, Int];
     ghost var cvs: Map[Int, Int];
+    ghost var cr: Int;
+    ghost var gs: Int;
+    ghost var grp: Map[Int, Int];
+    ghost var hi: Map[Int, Int];
     lp :| own(loc(whdr).llp, lp);
     h :| homes(h);
     cs, ce, cas, cvs :| Circ.circ_state(cs, ce, cas, cvs);
+    cr :| own(loc(whdr).lcr, cr);
+    gs :| own(loc(whdr).lgs, gs);
+    grp :| own(loc(whdr).lgrp, grp);
+    hi :| own(loc(whdr).lhi, hi);
+    unfold wal_state(s);
+    fold wal_state(s);
     var s1: Int;
     var e1: Int;
     var xa: Map[Int, Int];
@@ -1058,30 +1533,49 @@ module WalLog {
     c, s1, e1, xa, xv := Circ.recover();
     Circ.end_bound(c, e1);
     val ap: Map[Int, Int] := build_index(xa, s1, e1);
-    ghost var tk0: AtomicToken<commit_wait>;
-    w := new(circ: c, held: false, disk_end: e1, mem_end: e1, mstart: s1, mutable: e1,
-             need_flush: false, ma: xa, mv: xv, apos: ap,
-             gb: 0, gn: 0, gends: { t: Int :: e1 }, gas: xa, gvs: xv, gap: ap, gms: s1, gd: 0,
-             gmu: 0, lout: false, lbusy: false, lc: false, lde: e1, lm: 0, lme: e1, lxa: xa,
-             lxv: xv, regs: RA.auth(Regs.set({})), recs: { t: Int :: c },
-             rtx: { r: Ref :: 0 }, infos: { r: Ref :: info(0, tk0, 0, xa, xa, xa, true) },
-             tkr: { t: AtomicToken<commit_wait> :: c },
-             lpt: PT.auth_frag(Pairs.set(all(lp)), Pairs.set(all(lp))), gdd: 0, gheld: {},
-             aown: { a: Int :: 0 }, csm: CM.auth_frag(s1, s1), dem: CM.auth_frag(e1, e1),
-             istart: s1, ibusy: false, iq: s1, ie: s1, isa: xa, isv: xv, ctok: true);
-    fold contents(0, 0, { t: Int :: e1 }, xa, xv, { t: Int :: c },
-                  { r: Ref :: info(0, tk0, 0, xa, xa, xa, true) });
-    fold sorted({ t: Int :: e1 }, 0, 0);
-    fold waiters(w, 0, 0, 0, { t: Int :: e1 }, xa, xv, ap, {}, {});
-    assert Pairs.set(all(lp)) ==
-      Pairs.comp(Pairs.set(pairs({}, lp)), Pairs.set(pairs({ a: Int :: 0 <= a }, lp)));
-    fold wal_inv(w);
+    recover_ok(s, lp, h, cs, ce, cas, cvs, cr, gs, grp, hi, xa, xv, ap);
+    ghost val s2: LS := crashed(s, cr);
+    ghost val em: Mem := mem(s1, e1, e1, e1, xa, xv, ap, gs, cr, cr, lp, lp);
+    w := new(circ: c, held: false, mstart: s1, mem_end: e1, mutable: e1, need_flush: false,
+             ma: xa, mv: xv, apos: ap, disk_end: e1, shutdown: false, nthread: 0, gmem: em,
+             lgst: lg(false, false, e1, e1, xa, xv), lde: e1,
+             igst: ins(false, false, s1, s1, s1, gs, lp, xa, xv), istart: s1,
+             tpm: TP.auth_frag(TS.set(txns(s2.sn, s2.stp)), TS.set(txns(s2.sn, s2.stp))),
+             ctok: true);
+    unfold wal_state(s);
+    loc(whdr).lst := s2;
+    fold wal_state(s2);
+    fold wal_inv(w)[s := s2, em := em, h := h, lp := lp, cs := cs, ce := ce, cas := cas,
+                    cvs := cvs, cr := cr, gs := gs, grp := grp, hi := hi,
+                    lt := lg(false, false, e1, e1, xa, xv),
+                    it := ins(false, false, s1, s1, s1, gs, lp, xa, xv)];
     fold wal_rep(w);
     fold lock_inv(w);
-    fold installer_tok(w, c)[s := s1, iq := s1, ie := s1, ixa := xa, ixv := xv];
+    fold logger_tok(w, c);
+    fold installer_tok(w, c);
+    cx := cr;
     crash with {
       crash from wal_inv(w);
       crash from Circ.circ_inv(c);
     }
+  }
+
+  // GoJournal's MkLog: recovery, then the logger and installer threads.
+  recovery proc mk_log(implicit ghost s: LS)
+    returns (w: Ref, ghost cx: Int)
+    requires wal_crash() && Circ.circ_crash() && wal_state(s)
+    ensures is_wal(w) && own(w.ctok, true)
+    ensures wal_state(crashed(s, cx)) && s.sdl <= cx && cx < s.sn
+    crashes wal_crash() && Circ.circ_crash() && (exists s2: LS :: wal_state(s2) && recovered(s, s2))
+    opens Circ.circ_inv(_)
+  {
+    var c: Ref;
+    w, c, cx := recover();
+    crash with {
+      crash from wal_inv(w);
+      crash from Circ.circ_inv(c);
+    }
+    spawn logger(w, c);
+    spawn installer(w, c);
   }
 }
