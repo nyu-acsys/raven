@@ -36,7 +36,6 @@ module Blocks {
     requires blocks_inv(c) && own(c.toks, Keys.set({0, 1}))
     ensures own(c.toks, Keys.set({0, 1}))
     crashes block(0) && block(1)
-    crashes with { crash from blocks_inv(c)[0] && blocks_inv(c)[1]; }
   {
     crash with { crash from blocks_inv(c)[1]; }
     write(c, 0, v);

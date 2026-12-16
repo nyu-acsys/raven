@@ -232,6 +232,10 @@ let proof_at ctx ~loc (proof : Stmt.t option) : proof option =
   | None, Some proof_stmt -> Some { proof_stmt; default_at = Some loc }
   | None, None -> None
 
+(** Whether [proof] is the default proof. *)
+let is_default (proof : proof option) =
+  match proof with Some { default_at = Some _; _ } -> true | _ -> false
+
 type state = {
   dirty : bool;
       (** Whether a family of the condition may have changed since the check. *)
@@ -242,6 +246,7 @@ type state = {
           atomic callee commits. *)
   loans : loan list option;  (** The loans outstanding; [None] after a return. *)
   guard_vars : Type.var_decl list;  (** The variables generated for guards. *)
+  default_used : bool;  (** Whether a crash point has used the default proof. *)
 }
 
 and loan = {
@@ -263,6 +268,7 @@ let initial =
     committed_proof = None;
     loans = Some [];
     guard_vars = [];
+    default_used = false;
   }
 
 (** Whether resources of the families [fams] may bear on the condition: a shared family,
@@ -852,7 +858,12 @@ let point ctx state ~loc msg : (Stmt.t * state) Rewriter.t =
       | None -> Rewriter.return (check ctx ~loans ~loc msg, state)
       | proof ->
           let+ stmt = discarded ctx ~loans ~loc ?proof [] msg in
-          (stmt, { state with proof = None }))
+          ( stmt,
+            {
+              state with
+              proof = None;
+              default_used = state.default_used || is_default proof;
+            } ))
 
 let unconsumed_proof (proof : Stmt.t) =
   Error.type_error proof.stmt_loc "No crash point follows this proof"
@@ -1162,7 +1173,15 @@ let rewrite_call ctx state ~loc (call : Stmt.call_desc) (callee : Callable.call_
       frame_check ctx ~loans:kept ~loc pre_lemma call ~args:call.call_args
         ~implicit:call.call_implicit_args ~proof call_msg
     in
-    let state = finish { state with dirty = false; proof = None } in
+    let state =
+      finish
+        {
+          state with
+          dirty = false;
+          proof = None;
+          default_used = state.default_used || is_default proof;
+        }
+    in
     if (not (is_atomic_spec callee)) || call.call_is_spawn then
       Rewriter.return (taken @ [ before ], [], state)
     else if List.length call.call_lhs <> List.length callee.call_decl_returns then
@@ -1191,7 +1210,13 @@ let rewrite_call ctx state ~loc (call : Stmt.call_desc) (callee : Callable.call_
           ~implicit:call.call_implicit_args ~proof call_committed_msg
       in
       Rewriter.return
-        (taken @ [ before ], [ after ], { state with committed_proof = None })
+        ( taken @ [ before ],
+          [ after ],
+          {
+            state with
+            committed_proof = None;
+            default_used = state.default_used || is_default proof;
+          } )
 
 (** Whether [stmt] contains a physical step: a crash point inside an open region is its
     opening. *)
@@ -1351,7 +1376,7 @@ let make_context ~(scope : string) ~decl ~default_proof (specs : Stmt.spec list)
 (** A loop's crash condition: its own, whose frame check is at its entry, or the enclosing
     one. *)
 let loop_context ctx state ~loc (loop : Stmt.loop_desc) :
-    (context * Stmt.t list) Rewriter.t =
+    (context * Stmt.t list * bool) Rewriter.t =
   let open Rewriter.Syntax in
   match
     List.filter_map loop.loop_contract_ext ~f:(function
@@ -1361,7 +1386,7 @@ let loop_context ctx state ~loc (loop : Stmt.loop_desc) :
   | [] -> (
       match state.proof with
       | Some proof -> unconsumed_proof proof
-      | None -> Rewriter.return (ctx, []))
+      | None -> Rewriter.return (ctx, [], false))
   | specs ->
       let body = Stmt.mk_block_stmt ~loc [ loop.loop_prebody; loop.loop_postbody ] in
       let* inner =
@@ -1372,7 +1397,7 @@ let loop_context ctx state ~loc (loop : Stmt.loop_desc) :
       let inner =
         if same then { inner with default_proof = ctx.default_proof } else inner
       in
-      if same && Option.is_none state.proof then Rewriter.return (inner, [])
+      if same && Option.is_none state.proof then Rewriter.return (inner, [], false)
       else
         let give_up =
           List.map loop.loop_contract ~f:(fun spec ->
@@ -1381,7 +1406,7 @@ let loop_context ctx state ~loc (loop : Stmt.loop_desc) :
         let grant = Stmt.mk_inhale_expr ~loc inner.condition in
         let proof = proof_at ctx ~loc state.proof in
         let+ entry = discarded ctx ~loans:[] ~loc ?proof (give_up @ [ grant ]) loop_msg in
-        (inner, [ entry ])
+        (inner, [ entry ], is_default proof)
 
 (** Whether [stmt] lends, repays or calls a procedure that does. *)
 let rec uses_loans (stmt : Stmt.t) : bool Rewriter.t =
@@ -1598,13 +1623,14 @@ let rec rewrite_stmt ctx state (stmt : Stmt.t) : (Stmt.t * state) Rewriter.t =
           committed_proof = None;
           loans;
           guard_vars;
+          default_used = state_then.default_used || state_else.default_used;
         } )
   | Loop loop ->
       (* An iteration may start in any state its invariant allows. *)
       if List.exists (current_loans state) ~f:(fun loan -> Option.is_some loan.guard) then
         Error.unsupported_error loc
           "A loop where a loan may be outstanding or not is not supported yet";
-      let* inner, entry = loop_context ctx state ~loc loop in
+      let* inner, entry, entry_default = loop_context ctx state ~loc loop in
       let* loop_prebody, iteration =
         rewrite_stmt inner
           {
@@ -1630,7 +1656,13 @@ let rec rewrite_stmt ctx state (stmt : Stmt.t) : (Stmt.t * state) Rewriter.t =
         { stmt with stmt_desc = Loop { loop with loop_prebody; loop_postbody } }
       in
       ( (if List.is_empty entry then stmt else Stmt.mk_block_stmt ~loc (entry @ [ stmt ])),
-        { state with dirty = true; proof = None; guard_vars = last.guard_vars } )
+        {
+          state with
+          dirty = true;
+          proof = None;
+          guard_vars = last.guard_vars;
+          default_used = state.default_used || entry_default || last.default_used;
+        } )
   | StmtExt (CrashWith proof) -> (
       match state.proof with
       | Some _ ->
@@ -1795,14 +1827,21 @@ let rewrite_body ctx (body : Stmt.t) : Stmt.t Rewriter.t =
   let loc = body.stmt_loc in
   let* entry_loans = Rewriter.List.map (repays decl) ~f:(make_loan ~loc) in
   let* body, state = rewrite_stmt ctx { initial with loans = Some entry_loans } body in
-  let* exit =
+  let* exit, state =
     if state.dirty then
-      let+ exit, _ = point ctx state ~loc exit_msg in
-      [ exit ]
+      let+ exit, state = point ctx state ~loc exit_msg in
+      ([ exit ], state)
     else
       match state.proof with
       | Some proof -> unconsumed_proof proof
-      | None -> Rewriter.return []
+      | None -> Rewriter.return ([], state)
+  in
+  let* () =
+    match ctx.default_proof with
+    | Some proof when not state.default_used ->
+        Error.type_error proof.stmt_loc
+          "Every crash point has a proof of its own, so this default proof is unused"
+    | _ -> Rewriter.return ()
   in
   let* asserts = exit_loans ctx ~loc decl state in
   let+ decls =

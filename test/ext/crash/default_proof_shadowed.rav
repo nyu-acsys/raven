@@ -1,0 +1,23 @@
+// A default crash proof that no crash point uses: each has a proof of its own.
+include "disk.rav"
+
+module Shadowed {
+  import Disk._
+
+  pred block() {
+    exists v: Int :: own(loc(0).blk, v)
+  }
+
+  proc p()
+    requires block()
+    ensures block()
+    crashes block()
+    crashes with { }
+  {
+    unfold block();
+    crash with { fold block(); }
+    Disk.write(0, 1);
+    fold block();
+    crash with { }
+  }
+}
