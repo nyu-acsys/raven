@@ -134,18 +134,29 @@ module CrashExt (Cont : Ext) = struct
     | Repay = CrashPoints.Repay
 
   let pr_loan_ref (printers : Stmt.ext_printers) ppf (r : CrashPoints.loan_ref) =
+    Option.iter r.over ~f:(fun ((k : Type.var_decl), cond) ->
+        Stdlib.Format.fprintf ppf "forall %a: %a :: %a ==> " Ident.pr k.var_name
+          printers.pr_type k.var_type printers.pr_expr cond);
     printers.pr_expr ppf r.instance;
     Option.iter r.key ~f:(Stdlib.Format.fprintf ppf "[%a]" printers.pr_expr)
 
   let loan_ref_symbols (r : CrashPoints.loan_ref) =
     Set.union_list
       (module QualIdent)
-      (List.map (r.instance :: Option.to_list r.key) ~f:Expr.symbols)
+      (List.map
+         (r.instance :: (Option.to_list r.key @ Option.to_list (Option.map r.over ~f:snd)))
+         ~f:Expr.symbols)
 
   let rewrite_loan_ref ~f (r : CrashPoints.loan_ref) =
     let open Rewriter.Syntax in
-    let+ instance = f r.instance and+ key = Rewriter.Option.map r.key ~f in
-    { CrashPoints.instance; key }
+    let+ instance = f r.instance
+    and+ key = Rewriter.Option.map r.key ~f
+    and+ over =
+      Rewriter.Option.map r.over ~f:(fun (k, cond) ->
+          let+ cond = f cond in
+          (k, cond))
+    in
+    { CrashPoints.instance; key; over }
 
   let pr_stmt_ext (printers : Stmt.ext_printers) ppf stmt_ext =
     match stmt_ext with
@@ -271,16 +282,53 @@ module CrashExt (Cont : Ext) = struct
         && QualIdent.equal (QualIdent.pop field) module_name)
 
   (* A loan's invariant must have a crash part that may be lent, by key if its flag is a
-     map. *)
-  let check_loan ~loc (r : CrashPoints.loan_ref)
+     map. Over keys, [forall k :: c ==> I(args)[k]], its condition and instance are checked
+     under the binder of [k]. *)
+  let check_loan ~loc ?(one = false) (r : CrashPoints.loan_ref)
       (disam_tbl : ProgUtils.DisambiguationTbl.t)
       (type_check_stmt_functs : type_check_stmt_functs) : CrashPoints.loan_ref Rewriter.t
       =
     let open Rewriter.Syntax in
-    let* instance =
-      type_check_stmt_functs.disambiguate_and_check_expr r.instance
-        (Type.set_ghost true Type.perm)
+    let check e typ =
+      type_check_stmt_functs.disambiguate_and_check_expr e (Type.set_ghost true typ)
         disam_tbl
+    in
+    let under (k : Type.var_decl) e typ =
+      let+ checked = check (Expr.mk_binder ~loc ~typ Forall [ k ] e) typ in
+      match checked with
+      | Binder (Forall, [ k ], _, body, _) -> (k, body)
+      | _ -> Error.internal_error loc "A checked binder is no binder"
+    in
+    let* over_instance =
+      match r.over with
+      | None -> Rewriter.return None
+      | Some _ when one -> Error.type_error loc "A lend or repay statement takes one key"
+      | Some (k, cond) ->
+          begin match r.key with
+          | Some (App (Var qi, [], _))
+            when QualIdent.is_local qi && Ident.equal (QualIdent.unqualify qi) k.var_name
+            ->
+              ()
+          | _ ->
+              Error.type_error loc
+                "The key of loans over keys must be the quantified variable: forall k :: \
+                 c ==> I(args)[k]"
+          end;
+          let* k1, cond = under k cond Type.bool in
+          let+ k2, instance = under k r.instance Type.perm in
+          let instance =
+            Expr.alpha_renaming instance
+              (Map.singleton
+                 (module QualIdent)
+                 (QualIdent.from_ident k2.var_name)
+                 (Expr.from_var_decl k1))
+          in
+          Some ((k1, cond), instance)
+    in
+    let* instance =
+      match over_instance with
+      | Some (_, instance) -> Rewriter.return instance
+      | None -> check r.instance Type.perm
     in
     let* callee =
       match instance with
@@ -299,13 +347,15 @@ module CrashExt (Cont : Ext) = struct
       with
       | None, _ ->
           Error.type_error loc "A loan needs an invariant whose crash part may be lent"
-      | Some (App (Map, [ key_type; _ ], _)), Some key ->
-          let+ key =
-            type_check_stmt_functs.disambiguate_and_check_expr key
-              (Type.set_ghost true key_type)
-              disam_tbl
-          in
-          Some key
+      | Some (App (Map, [ key_type; _ ], _)), Some key -> (
+          match over_instance with
+          | Some ((k, _), _) ->
+              if not (Type.equal (Type.set_ghost false k.var_type) key_type) then
+                Error.type_error loc "The quantified key must have the flag's key type";
+              Rewriter.return (Some (Expr.from_var_decl k))
+          | None ->
+              let+ key = check key key_type in
+              Some key)
       | Some (App (Map, _, _)), None ->
           Error.type_error loc
             "A loan of a crash part lent by key needs the key: I(args)[k]"
@@ -313,7 +363,7 @@ module CrashExt (Cont : Ext) = struct
           Error.type_error loc "A loan of a crash part lent as a whole takes no key"
       | Some _, None -> Rewriter.return None
     in
-    { CrashPoints.instance; key }
+    { CrashPoints.instance; key; over = Option.map over_instance ~f:fst }
 
   let type_check_stmt_ext (call_decl : Callable.call_decl) (stmt_ext : Stmt.stmt_ext)
       (loc : location) (disam_tbl : ProgUtils.DisambiguationTbl.t)
@@ -336,10 +386,10 @@ module CrashExt (Cont : Ext) = struct
         let+ _ = CrashPoints.crash_from_parts e in
         (Stmt.StmtExt (CrashFrom e), disam_tbl)
     | Lend e ->
-        let+ e = check_loan ~loc e disam_tbl type_check_stmt_functs in
+        let+ e = check_loan ~loc ~one:true e disam_tbl type_check_stmt_functs in
         (Stmt.StmtExt (Lend e), disam_tbl)
     | Repay e ->
-        let+ e = check_loan ~loc e disam_tbl type_check_stmt_functs in
+        let+ e = check_loan ~loc ~one:true e disam_tbl type_check_stmt_functs in
         (Stmt.StmtExt (Repay e), disam_tbl)
     | _ ->
         Cont.type_check_stmt_ext call_decl stmt_ext loc disam_tbl type_check_stmt_functs
@@ -472,8 +522,11 @@ module CrashExt (Cont : Ext) = struct
         (* The proof is checked as the body of the lemma it goes into. *)
         CrashPart { part = { part with spec_form }; token; lent; proof }
     | (Lends e | Repays e) as clause ->
-        if not (Poly.equal call_decl.call_decl_kind Proc) then
-          Error.type_error loc "Only a procedure can lend or repay";
+        begin match (call_decl.call_decl_kind, clause) with
+        | Proc, _ -> ()
+        | Lemma, Lends _ when call_decl.call_decl_is_loop -> ()
+        | _ -> Error.type_error loc "Only a procedure can lend or repay"
+        end;
         let+ e = check_loan ~loc e disam_tbl type_check_stmt_functs in
         begin match clause with Lends _ -> Lends e | _ -> Repays e
         end

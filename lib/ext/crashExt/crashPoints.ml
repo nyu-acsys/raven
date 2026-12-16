@@ -45,28 +45,44 @@ type Stmt.contract_ext +=
       proof : Stmt.t option;
     }
 
-type loan_ref = { instance : expr; key : expr option }
+type loan_ref = {
+  instance : expr;
+  key : expr option;
+  over : (Type.var_decl * expr) option;
+}
 (** The crash part of [instance], an invariant's application, or with a [key] its part at
-    [key]. *)
+    [key]. With [over], [(k, c)], the parts at each key [k] with [c], the key being [k]:
+    [forall k :: c ==> I(args)[k]], whose [args] may mention [k]. *)
 
-(** [lends I(args)] and [repays I(args)], or [I(args)[k]]: a procedure returns holding a
-    loan of a crash part, or takes one. *)
+(** [lends I(args)] and [repays I(args)], or [I(args)[k]], or
+    [forall k :: c ==> I(args)[k]]: a procedure returns holding loans of crash parts, or
+    takes them; on a loop, the loans its iterations hold. *)
 type Stmt.contract_ext += Lends of loan_ref | Repays of loan_ref
 
 (** [lend I(args);] and [repay I(args);], or [I(args)[k]]: lend a crash part of an
     invariant whose body is open, or take a loan back. *)
 type Stmt.stmt_ext += Lend of loan_ref | Repay of loan_ref
 
-let map_loan_ref ~f { instance; key } = { instance = f instance; key = Option.map key ~f }
+let map_loan_ref ~f { instance; key; over } =
+  {
+    instance = f instance;
+    key = Option.map key ~f;
+    over = Option.map over ~f:(fun (k, cond) -> (k, f cond));
+  }
+
+let is_mixfix_lookup qi =
+  QualIdent.is_local qi && String.equal (Ident.name (QualIdent.unqualify qi)) "_[_]"
 
 (** [e] split into a loan reference: [I(args)[k]] parses as the mixfix [_[_]]. *)
 let loan_ref_of_expr (e : expr) : loan_ref =
   match e with
-  | App (Var qi, [ instance; key ], _)
-    when QualIdent.is_local qi
-         && String.equal (Ident.name (QualIdent.unqualify qi)) "_[_]" ->
-      { instance; key = Some key }
-  | _ -> { instance = e; key = None }
+  | App (Var qi, [ instance; key ], _) when is_mixfix_lookup qi ->
+      { instance; key = Some key; over = None }
+  | Binder
+      (Forall, [ k ], [], App (Impl, [ cond; App (Var qi, [ instance; key ], _) ], _), _)
+    when is_mixfix_lookup qi ->
+      { instance; key = Some key; over = Some (k, cond) }
+  | _ -> { instance = e; key = None; over = None }
 
 (** [crash from A]: in a crash proof, trades the tokens of the crash parts of the
     invariants in the assertion [A] for the parts. *)
@@ -205,6 +221,7 @@ type context = {
   condition_families : QualIdentSet.t;
   decl : Callable.call_decl;  (** The procedure's declaration. *)
   default_proof : Stmt.t option;  (** The proof of points without one of their own. *)
+  assigned : IdentSet.t;  (** The variables the procedure assigns. *)
 }
 (** The procedure being checked: its crash condition and the families it names. *)
 
@@ -244,21 +261,33 @@ type state = {
   committed_proof : Stmt.t option;
       (** The proof of a [crash with] right after a call, for the check after a logically
           atomic callee commits. *)
-  loans : loan list option;  (** The loans outstanding; [None] after a return. *)
-  guard_vars : Type.var_decl list;  (** The variables generated for guards. *)
+  families : family list;  (** The families of the loans so far. *)
+  bounds : expr list option Map.M(Ident).t;
+      (** By a family's variable, the keys it may hold, as written, if known: a bound that
+          decides which checks need its loans. A whole loan's key is [true]. *)
+  loop_invs : QualIdentSet.t;
+      (** In a loop, the invariants whose loans it changes: their bounds are unknown. *)
+  live : bool;  (** Whether a return is still ahead. *)
+  changed : IdentSet.t;  (** The families whose loans changed, by their variables. *)
+  guard_vars : Type.var_decl list;  (** The variables the lowering of loans needs. *)
   default_used : bool;  (** Whether a crash point has used the default proof. *)
 }
 
-and loan = {
+and family = {
   inv : qual_ident;
+  key : Type.var_decl option;
   args : expr list;
-  key : expr option;
   part : expr;
-  guard : expr option;
+  trigs : expr list list;
+  lent : Type.var_decl;
   loan_loc : location;
+  known : expr list option;
 }
-(** A loan of the crash part of [inv(args)], which its holder covers at every crash; with
-    a [guard], only if that holds. *)
+(** Loans of the crash parts of instances of [inv], which their holder covers at every
+    crash. For a part lent by key, the loans of the parts [part] of [inv(args)] at each
+    [key] in the set [lent], with [args] and [part], triggered by [trigs], over [key];
+    otherwise the loan of the part [part] of [inv(args)] if the Boolean [lent] holds. A
+    check needs the parts only at the keys [known], if known. *)
 
 let initial =
   {
@@ -266,7 +295,11 @@ let initial =
     region = 0;
     proof = None;
     committed_proof = None;
-    loans = Some [];
+    families = [];
+    bounds = Map.empty (module Ident);
+    loop_invs = Set.empty (module QualIdent);
+    live = true;
+    changed = Set.empty (module Ident);
     guard_vars = [];
     default_used = false;
   }
@@ -280,15 +313,49 @@ let touches ctx fams =
      && (not (Set.is_empty ctx.condition_families))
      && (abstract fams || abstract ctx.condition_families)
 
-let current_loans state = Option.value state.loans ~default:[]
+let bound state (f : family) =
+  Option.value (Map.find state.bounds f.lent.var_name) ~default:(Some [])
 
-(** Whether a step may change what the checks need: with loans outstanding, any step. *)
-let dirties state touched = touched || not (List.is_empty (current_loans state))
+(** The families that may hold loans, each with the keys it may hold, if known. *)
+let held state =
+  List.filter_map state.families ~f:(fun f ->
+      match bound state f with
+      | Some [] -> None
+      | known -> Some { f with known = Option.map known ~f:List.rev })
+
+(** Whether a step may change what the checks need: with loans, any step. *)
+let dirties state touched = touched || not (List.is_empty (held state))
 
 let is_true (e : expr) = match e with App (Bool true, [], _) -> true | _ -> false
 
 (** Whether a check is trivial: no condition and no loans. *)
-let trivial ctx loans = is_true ctx.condition && List.is_empty loans
+let trivial ctx families = is_true ctx.condition && List.is_empty families
+
+let var_expr (var : Type.var_decl) = Expr.from_var_decl var
+
+let subst_var (var : Type.var_decl) (by : expr) (e : expr) =
+  Expr.alpha_renaming e
+    (Map.singleton (module QualIdent) (QualIdent.from_ident var.var_name) by)
+
+let fresh_var ~loc name typ = Type.mk_var_decl ~ghost:true ~loc (Ident.fresh loc name) typ
+let set_type ~loc key_type = Type.mk_set loc key_type |> Type.set_ghost true
+
+(** The set [{ j :: body }], with [j] of type [key_type]. *)
+let set_compr ~loc (j : Type.var_decl) body =
+  Expr.mk_binder ~loc ~typ:(set_type ~loc j.var_type) Compr [ j ] body
+
+let mem ~loc set (key : expr) = Expr.mk_maplookup ~loc set key
+
+(** [unless cond part]: [part] if [cond] does not hold. *)
+let unless ~loc cond part = Expr.mk_ite ~loc cond (Expr.mk_bool ~loc true) part
+
+(** The part [p] of a family's crash part for its key under [cond]: the condition goes
+    into the guard of [p], where a resource quantifier has it. *)
+let guard_part ~loc cond (p : expr) =
+  match p with
+  | App (Impl, [ guard; body ], attr) ->
+      Expr.App (Impl, [ Expr.mk_and ~loc [ cond; guard ]; body ], attr)
+  | p -> Expr.mk_impl ~loc cond p
 
 let check_errors ctx ~loc msg =
   Stmt.mk_const_spec_error (error_kind, loc, msg)
@@ -300,28 +367,43 @@ let check_errors ctx ~loc msg =
          (Error.RelatedLoc, ctx.condition_loc, "This crash condition may not hold");
      ])
 
-(** The check of the condition and of the crash parts of the [loans]. *)
-let check ctx ~loans ?settled ~loc msg =
+(** The crash parts of the loans of [f] that its holder has, but those [settled]: a set of
+    keys, or a Boolean. *)
+let owed ~loc (f : family) (settled : expr option) =
+  let lent = var_expr f.lent in
+  let cond k =
+    Expr.mk_and ~loc
+      (mem ~loc lent k
+      :: Option.to_list (Option.map settled ~f:(fun s -> Expr.mk_not ~loc (mem ~loc s k)))
+      )
+  in
+  match (f.key, f.known) with
+  | Some key, Some keys ->
+      Expr.mk_and ~loc
+        (List.map keys ~f:(fun k -> guard_part ~loc (cond k) (subst_var key k f.part)))
+  | Some key, None ->
+      Expr.mk_binder ~loc ~typ:(Expr.to_type f.part) ~trigs:f.trigs Forall [ key ]
+        (guard_part ~loc (cond (var_expr key)) f.part)
+  | None, _ ->
+      let cond =
+        Expr.mk_and ~loc
+          (lent :: Option.to_list (Option.map settled ~f:(Expr.mk_not ~loc)))
+      in
+      unless ~loc (Expr.mk_not ~loc cond) f.part
+
+(** The check of the condition and of the crash parts of the loans of [families]. *)
+let check ctx ~families ?settled ~loc msg =
   let errors =
     check_errors ctx ~loc msg
-    @ List.map loans ~f:(fun loan ->
+    @ List.map families ~f:(fun f ->
         Stmt.mk_const_spec_error
-          (Error.RelatedLoc, loan.loan_loc, "The crash part of this loan may not hold"))
-  in
-  let owed loan settled =
-    let unless cond part = Expr.mk_ite ~loc cond (Expr.mk_bool ~loc true) part in
-    let part =
-      match loan.guard with
-      | None -> loan.part
-      | Some guard -> unless (Expr.mk_not ~loc guard) loan.part
-    in
-    Option.value_map settled ~default:part ~f:(fun settled -> unless settled part)
+          (Error.RelatedLoc, f.loan_loc, "The crash part of this loan may not hold"))
   in
   let owed =
     match settled with
-    | None -> List.map loans ~f:(fun loan -> owed loan None)
+    | None -> List.map families ~f:(fun f -> owed ~loc f None)
     | Some settled ->
-        List.map2_exn loans settled ~f:(fun loan settled -> owed loan (Some settled))
+        List.map2_exn families settled ~f:(fun f settled -> owed ~loc f (Some settled))
   in
   let condition =
     match owed with
@@ -406,11 +488,12 @@ type crash_from = {
   given : expr;
   granted : expr;
   opened : Callable.mask_entry list;
-  settles : (int * expr) list;
+  settles : (int * Type.var_decl option * expr) list;
 }
 (** [crash from A] split: [A] with the token of each invariant's crash part added to it,
     [A] with each invariant replaced by its crash part, the invariants it opens, and the
-    conditions under which it settles each loan, by its index among the loans. *)
+    loans it settles, by the index of their family: the keys [j] with [c] for a settle
+    [(i, Some j, c)], or the loan if [c] holds for [(i, None, c)]. *)
 
 type crash_from_path = { guards : expr list; vars : Type.var_decl list; certain : bool }
 (** Where an instance occurs in a [crash from]: the conditions and quantified variables
@@ -490,50 +573,43 @@ let part_at ~loc (part : expr) (key : expr) : expr =
         (Map.singleton (module QualIdent) (QualIdent.from_ident vd.var_name) key)
   | _ -> Error.internal_error loc "A keyed crash part is no quantifier over the key"
 
+(** The arguments of the loans of [f] at the key [k] are [args]. *)
+let family_args_are ~loc (f : family) (k : expr option) (args : expr list) =
+  let at e = match (f.key, k) with Some key, Some k -> subst_var key k e | _ -> e in
+  Expr.mk_and ~loc (List.map2_exn f.args args ~f:(fun fa a -> Expr.mk_eq ~loc (at fa) a))
+
 (** The crash part of an instance [qi(args)], or with [at] its part at that key, that the
-    code holds the [loans] of, which their holder has: the part away from the lent keys,
-    and the conditions under which the instance is the loans'. *)
-let unlent_part ~loc ~(path : crash_from_path) ?(at : expr option) (loans : loan list)
-    (qi : qual_ident) (args : expr list) (part : expr) : expr * (int * expr) list =
+    code holds the loans of [families] of: the part away from the lent keys, and the loans
+    it settles. *)
+let unlent_part ~loc ~(path : crash_from_path) ?(at : expr option)
+    (families : family list) (qi : qual_ident) (args : expr list) (part : expr) :
+    expr * (int * Type.var_decl option * expr) list =
   let matching =
-    List.filter_mapi loans ~f:(fun i (loan : loan) ->
-        if QualIdent.equal loan.inv qi then
-          let same =
-            Expr.mk_and ~loc
-              (Option.to_list loan.guard
-              @ List.map2_exn args loan.args ~f:(fun arg larg -> Expr.mk_eq ~loc arg larg)
-              )
-          in
-          Some (i, loan, same)
-        else None)
+    List.filter_mapi families ~f:(fun i (f : family) ->
+        if QualIdent.equal f.inv qi then Some (i, f) else None)
   in
-  let unless cond part = Expr.mk_ite ~loc cond (Expr.mk_bool ~loc true) part in
-  let keyed, whole =
-    List.partition_tf matching ~f:(fun (_, loan, _) -> Option.is_some loan.key)
-  in
+  let keyed, whole = List.partition_tf matching ~f:(fun (_, f) -> Option.is_some f.key) in
   let part =
     match (keyed, part) with
     | [], part -> part
     | keyed, Binder (Forall, [ vd ], trgs, body, attr) ->
-        (* A fresh key, which the loans' keys cannot capture. *)
+        (* A fresh key, which the families' arguments cannot capture. *)
         let fresh = { vd with var_name = Ident.fresh loc (Ident.name vd.var_name) } in
-        let k = Expr.from_var_decl fresh in
-        let rename e =
-          Expr.alpha_renaming e
-            (Map.singleton (module QualIdent) (QualIdent.from_ident vd.var_name) k)
-        in
+        let k = var_expr fresh in
+        let rename = subst_var vd k in
         let body = rename body in
         let trgs = List.map trgs ~f:(List.map ~f:rename) in
         let lent =
           Expr.mk_or ~loc
-            (List.map keyed ~f:(fun (_, loan, same) ->
-                 Expr.mk_and ~loc [ same; Expr.mk_eq ~loc k (Option.value_exn loan.key) ]))
+            (List.map keyed ~f:(fun (_, f) ->
+                 Expr.mk_and ~loc
+                   [ mem ~loc (var_expr f.lent) k; family_args_are ~loc f (Some k) args ]))
         in
         let body =
           match body with
           | App (Impl, [ guard; body ], battr) ->
-              Expr.App (Impl, [ guard; unless lent body ], battr)
-          | body -> unless lent body
+              Expr.App (Impl, [ guard; unless ~loc lent body ], battr)
+          | body -> unless ~loc lent body
         in
         Binder (Forall, [ fresh ], trgs, body, attr)
     | _ ->
@@ -544,31 +620,46 @@ let unlent_part ~loc ~(path : crash_from_path) ?(at : expr option) (loans : loan
     match whole with
     | [] -> part
     | whole ->
-        unless (Expr.mk_or ~loc (List.map whole ~f:(fun (_, _, same) -> same))) part
-  in
-  (* At a key, only a loan at that key is settled. *)
-  let matching =
-    match at with
-    | None -> matching
-    | Some at ->
-        List.filter_map matching ~f:(fun (i, (loan : loan), same) ->
-            Option.map loan.key ~f:(fun key ->
-                (i, loan, Expr.mk_and ~loc [ same; Expr.mk_eq ~loc key at ])))
+        unless ~loc
+          (Expr.mk_or ~loc
+             (List.map whole ~f:(fun (_, f) ->
+                  Expr.mk_and ~loc [ var_expr f.lent; family_args_are ~loc f None args ])))
+          part
   in
   let settles =
     if not path.certain then []
     else
-      List.map matching ~f:(fun (i, _, same) ->
-          let cond = Expr.mk_and ~loc (List.rev path.guards @ [ same ]) in
-          match path.vars with
-          | [] -> (i, cond)
-          | vars -> (i, Expr.mk_binder ~loc Exists vars cond))
+      List.map matching ~f:(fun (i, f) ->
+          let exists cond =
+            match path.vars with
+            | [] -> cond
+            | vars -> Expr.mk_binder ~loc Exists vars cond
+          in
+          match f.key with
+          | Some key ->
+              let j = fresh_var ~loc "$key" key.var_type in
+              let k = var_expr j in
+              let at_key =
+                Option.value_map at ~default:[] ~f:(fun at -> [ Expr.mk_eq ~loc k at ])
+              in
+              ( i,
+                Some j,
+                exists
+                  (Expr.mk_and ~loc
+                     (List.rev path.guards @ at_key
+                     @ [ family_args_are ~loc f (Some k) args ])) )
+          | None ->
+              ( i,
+                None,
+                exists
+                  (Expr.mk_and ~loc
+                     (List.rev path.guards @ [ family_args_are ~loc f None args ])) ))
   in
   (part, settles)
 
 (** [crash from] of the instance [inst], [qi(args)], of the invariant [decl], or with
     [key] of its keyed part at [key]. *)
-let instance_parts ~loc ~loans ~path ?key decl qi args (inst : expr) :
+let instance_parts ~loc ~families ~path ?key decl qi args (inst : expr) :
     crash_from Rewriter.t =
   let open Rewriter.Syntax in
   let part, token = Option.value_exn (crash_part decl) in
@@ -599,7 +690,7 @@ let instance_parts ~loc ~loans ~path ?key decl qi args (inst : expr) :
   (* An instance that depends on a bound variable opens every instance. *)
   let prefix = if List.exists args ~f:mentions_bound then [] else args in
   let granted, settles =
-    unlent_part ~loc ~path ?at:key loans qi args
+    unlent_part ~loc ~path ?at:key families qi args
       (Expr.alpha_renaming part.spec_form subst)
   in
   Rewriter.return
@@ -610,15 +701,15 @@ let instance_parts ~loc ~loans ~path ?key decl qi args (inst : expr) :
       settles;
     }
 
-(** Splits the assertion [e] of a [crash from] in code that holds the [loans]. Its
-    invariants occur positively: a condition is pure. A loan of an instance it gives up is
-    settled: the loan's part, which the code holds, is the instance's at the lent key,
-    which the crash part it grants leaves out. *)
-let rec split_crash_from ~(loans : loan list) ~(path : crash_from_path) (e : expr) :
+(** Splits the assertion [e] of a [crash from] in code that holds the loans of [families].
+    Its invariants occur positively: a condition is pure. A loan of an instance it gives
+    up is settled: the loan's part, which the code holds, is the instance's at the lent
+    key, which the crash part it grants leaves out. *)
+let rec split_crash_from ~(families : family list) ~(path : crash_from_path) (e : expr) :
     crash_from Rewriter.t =
   let open Rewriter.Syntax in
   let loc = Expr.to_loc e in
-  let split ?(path = path) e = split_crash_from ~loans ~path e in
+  let split ?(path = path) e = split_crash_from ~families ~path e in
   let leaf = { given = e; granted = e; opened = []; settles = [] } in
   let both p1 p2 =
     {
@@ -635,9 +726,9 @@ let rec split_crash_from ~(loans : loan list) ~(path : crash_from_path) (e : exp
     | _ -> Rewriter.return None
   in
   match (invariant, e) with
-  | Some decl, App (Var qi, args, _) -> instance_parts ~loc ~loans ~path decl qi args e
+  | Some decl, App (Var qi, args, _) -> instance_parts ~loc ~families ~path decl qi args e
   | Some decl, App (ExprExt CrashKey, [ (App (Var qi, args, _) as inst); key ], _) ->
-      instance_parts ~loc ~loans ~path ~key decl qi args inst
+      instance_parts ~loc ~families ~path ~key decl qi args inst
   | _, App (((And | Or) as op), es, attr) ->
       let path = { path with certain = (path.certain && Poly.(op = And)) } in
       let+ parts = Rewriter.List.map es ~f:(split ~path) in
@@ -685,10 +776,10 @@ let rec split_crash_from ~(loans : loan list) ~(path : crash_from_path) (e : exp
   | _ -> Rewriter.return leaf
 
 (** [split_crash_from] at the top: the assertion must name an invariant. *)
-let crash_from_parts ?(loans = []) (e : expr) : crash_from Rewriter.t =
+let crash_from_parts ?(families = []) (e : expr) : crash_from Rewriter.t =
   let open Rewriter.Syntax in
   let path = { guards = []; vars = []; certain = true } in
-  let* parts = split_crash_from ~loans ~path e in
+  let* parts = split_crash_from ~families ~path e in
   if List.is_empty parts.opened then
     Error.type_error (Expr.to_loc e) "crash from needs an invariant with a crash part"
   else Rewriter.return parts
@@ -710,10 +801,10 @@ let free_locals (e : expr) : Type.var_decl list =
 (** A lemma that opens the invariants of [crash from e], gives up them and the tokens of
     their crash parts, and grants the parts. As an opening, its calls are checked against
     the mask: the code, or a caller, cannot have the invariants open. *)
-let crash_from_lemma ~loc ~loans ?point (e : expr) :
-    (qual_ident * expr list * (int * expr) list) Rewriter.t =
+let crash_from_lemma ~loc ~families ?point (e : expr) :
+    (qual_ident * expr list * (int * Type.var_decl option * expr) list) Rewriter.t =
   let open Rewriter.Syntax in
-  let* { given; granted; opened; settles } = crash_from_parts ~loans e in
+  let* { given; granted; opened; settles } = crash_from_parts ~families e in
   let formals = free_locals (Expr.mk_and ~loc [ given; granted ]) in
   let error msg =
     Stmt.mk_const_spec_error (error_kind, loc, msg)
@@ -744,20 +835,25 @@ let crash_from_lemma ~loc ~loans ?point (e : expr) :
   (lemma, List.map formals ~f:Expr.from_var_decl, settles)
 
 (** Replaces each [crash from] in a crash proof by a call of its lemma, and records the
-    loans it settles in the variables [settled], one for each of the [loans]. *)
-let rec lower_crash_from ~loans ~(settled : Type.var_decl list) ?point (stmt : Stmt.t) :
-    Stmt.t Rewriter.t =
+    loans it settles in the variables [settled], one for each of the [families]. *)
+let rec lower_crash_from ~families ~(settled : Type.var_decl list) ?point (stmt : Stmt.t)
+    : Stmt.t Rewriter.t =
   let open Rewriter.Syntax in
-  let lower_crash_from = lower_crash_from ~loans ~settled ?point in
+  let lower_crash_from = lower_crash_from ~families ~settled ?point in
   let loc = stmt.stmt_loc in
   match stmt.stmt_desc with
   | StmtExt (CrashFrom e) ->
-      let+ lemma, args, settles = crash_from_lemma ~loc ~loans ?point e in
-      let settle (i, cond) =
+      let+ lemma, args, settles = crash_from_lemma ~loc ~families ?point e in
+      let settle (i, key, cond) =
         let var = List.nth_exn settled i in
-        Stmt.mk_assign ~loc
-          [ QualIdent.from_ident var.Type.var_name ]
-          (Expr.mk_or ~loc [ Expr.from_var_decl var; cond ])
+        let value =
+          match key with
+          | Some j ->
+              set_compr ~loc j
+                (Expr.mk_or ~loc [ mem ~loc (var_expr var) (var_expr j); cond ])
+          | None -> Expr.mk_or ~loc [ var_expr var; cond ]
+        in
+        Stmt.mk_assign ~loc [ QualIdent.from_ident var.Type.var_name ] value
       in
       Stmt.mk_block_stmt ~loc
         (Stmt.mk_call ~loc lemma args ~is_spawn:false :: List.map settles ~f:settle)
@@ -771,22 +867,28 @@ let rec lower_crash_from ~loans ~(settled : Type.var_decl list) ?point (stmt : S
   | _ -> Rewriter.return stmt
 
 (** Checks the caller's crash condition in a branch that runs [stmts] and then ends. *)
-let discarded ctx ~loans ~loc ?(proof : proof option) (stmts : Stmt.t list) msg :
+let discarded ctx ~families ~loc ?(proof : proof option) (stmts : Stmt.t list) msg :
     Stmt.t Rewriter.t =
   let open Rewriter.Syntax in
-  let fresh_bool name =
-    let var = Type.mk_var_decl ~ghost:true ~loc (Ident.fresh loc name) Type.bool in
+  let fresh name typ =
+    let var = fresh_var ~loc name typ in
     let+ () =
       Rewriter.introduce_symbol
         (Module.VarDef { var_decl = var; var_init = None; var_is_free = NotFree })
     in
     var
   in
-  let* settled = Rewriter.List.map loans ~f:(fun _ -> fresh_bool "$settled") in
+  (* The loans a crash proof settles: of each family, a set of keys or a Boolean. *)
+  let* settled =
+    Rewriter.List.map families ~f:(fun (f : family) ->
+        fresh "$settled"
+          (Option.value_map f.key ~default:Type.bool ~f:(fun key ->
+               set_type ~loc key.var_type)))
+  in
   (* A proof's assertions get their errors here: the pass that gives them to the body's
      does not reach into a [crash with]. A default proof's are related to the point. *)
   let lower ?point stmt =
-    let* stmt = lower_crash_from ~loans ~settled ?point stmt in
+    let* stmt = lower_crash_from ~families ~settled ?point stmt in
     Elaboration.rewrite_stmt_error_msg ctx.decl.call_decl_name stmt
   in
   let* stmts = Rewriter.List.map stmts ~f:lower in
@@ -798,12 +900,18 @@ let discarded ctx ~loans ~loc ?(proof : proof option) (stmts : Stmt.t list) msg 
         | Some loc -> default_at ~loc proof_stmt)
   in
   let stmts = stmts @ Option.to_list proof in
-  let+ nondet = fresh_bool "$crash" in
+  let+ nondet = fresh "$crash" Type.bool in
   let unsettled =
-    List.map settled ~f:(fun var ->
-        Stmt.mk_assign ~loc ~is_init:true
-          [ QualIdent.from_ident var.Type.var_name ]
-          (Expr.mk_bool ~loc false))
+    List.map2_exn families settled ~f:(fun (f : family) var ->
+        let none =
+          match f.key with
+          | Some key ->
+              set_compr ~loc
+                (fresh_var ~loc "$key" key.var_type)
+                (Expr.mk_bool ~loc false)
+          | None -> Expr.mk_bool ~loc false
+        in
+        Stmt.mk_assign ~loc ~is_init:true [ QualIdent.from_ident var.Type.var_name ] none)
   in
   let settled = List.map settled ~f:Expr.from_var_decl in
   Stmt.mk_block_stmt ~loc ~kind:Ghost
@@ -814,7 +922,7 @@ let discarded ctx ~loans ~loc ?(proof : proof option) (stmts : Stmt.t list) msg 
         (Stmt.mk_block_stmt ~loc
            (unsettled @ stmts
            @ [
-               check ctx ~loans ~settled ~loc msg;
+               check ctx ~families ~settled ~loc msg;
                Stmt.mk_assume_expr ~loc (Expr.mk_bool ~loc false);
              ]))
         (Stmt.mk_block_stmt ~loc []);
@@ -823,7 +931,7 @@ let discarded ctx ~loans ~loc ?(proof : proof option) (stmts : Stmt.t list) msg 
 (** [F ∗ C' ⊢ C]: the frame of a call together with the callee's crash condition entails
     the caller's, checked in a branch that runs [lemma], which gives up the callee's
     precondition and grants its crash condition. *)
-let frame_check ctx ~loans ~loc (lemma : qual_ident) (call : Stmt.call_desc) ~args
+let frame_check ctx ~families ~loc (lemma : qual_ident) (call : Stmt.call_desc) ~args
     ~implicit ~proof msg : Stmt.t Rewriter.t =
   let call_stmt : Stmt.t =
     {
@@ -842,22 +950,22 @@ let frame_check ctx ~loans ~loc (lemma : qual_ident) (call : Stmt.call_desc) ~ar
       stmt_loc = loc;
     }
   in
-  discarded ctx ~loans ~loc ?proof [ call_stmt ] msg
+  discarded ctx ~families ~loc ?proof [ call_stmt ] msg
 
 (** A crash point: the check, after the pending proof if there is one. *)
 let point ctx state ~loc msg : (Stmt.t * state) Rewriter.t =
   let open Rewriter.Syntax in
-  let loans = current_loans state in
+  let families = held state in
   match state.proof with
-  | Some proof when trivial ctx loans ->
+  | Some proof when trivial ctx families ->
       Error.type_error proof.stmt_loc
         "A crash proof needs a procedure with a crash condition or a loan"
-  | None when trivial ctx loans -> Rewriter.return (Stmt.mk_block_stmt ~loc [], state)
+  | None when trivial ctx families -> Rewriter.return (Stmt.mk_block_stmt ~loc [], state)
   | proof -> (
       match proof_at ctx ~loc proof with
-      | None -> Rewriter.return (check ctx ~loans ~loc msg, state)
+      | None -> Rewriter.return (check ctx ~families ~loc msg, state)
       | proof ->
-          let+ stmt = discarded ctx ~loans ~loc ?proof [] msg in
+          let+ stmt = discarded ctx ~families ~loc ?proof [] msg in
           ( stmt,
             {
               state with
@@ -925,95 +1033,313 @@ let formals_map (decl : Callable.call_decl) args =
     ~f:(fun map formal arg ->
       Map.set map ~key:(QualIdent.from_ident formal.Type.var_name) ~data:arg)
 
-(** The crash part [part] at [key]: the body of its quantifier for the key. *)
-let part_at ~loc (part : expr) (key : expr) : expr =
-  match part with
-  | Binder (Forall, [ vd ], _, body, _) ->
-      Expr.alpha_renaming body
-        (Map.singleton (module QualIdent) (QualIdent.from_ident vd.var_name) key)
-  | _ -> Error.internal_error loc "A crash part lent by key is no quantifier over the key"
+let loan_error ~loc msg = [ Stmt.mk_const_spec_error (error_kind, loc, msg) ]
+
+type keys = Whole | One of expr | Keys of expr
+
+type loan = {
+  l_inv : qual_ident;
+  l_decl : Callable.call_decl;
+  l_key : Type.var_decl option;
+  l_args : expr list;
+  l_keys : keys;
+  l_loc : location;
+}
+(** Loans of the crash parts of [l_inv(l_args)] at the keys [l_key] in [l_keys], one key
+    or those with a condition, with [l_args] over [l_key]; or of the crash part of
+    [l_inv(l_args)] if it is lent as a whole. *)
 
 let make_loan ~loc (r : loan_ref) : loan Rewriter.t =
   let open Rewriter.Syntax in
-  let* inv, args, decl = loan_invariant ~loc r.instance in
-  let part, _ = Option.value_exn (crash_part decl) in
-  let part = Expr.alpha_renaming part.spec_form (formals_map decl args) in
-  let part = Option.value_map r.key ~default:part ~f:(part_at ~loc part) in
-  let+ part = Elaboration.rewrite_inline_preds_expr (Set.empty (module QualIdent)) part in
-  { inv; args; key = r.key; part; guard = None; loan_loc = loc }
+  let+ inv, args, decl = loan_invariant ~loc r.instance in
+  let key_type () =
+    match Expr.to_type (Option.value_exn (lent_flag decl)) |> Type.set_ghost false with
+    | App (Map, [ key_type; _ ], _) -> key_type
+    | _ -> Error.internal_error loc "A loan by key of a part not lent by key"
+  in
+  let key, keys =
+    match (r.over, r.key) with
+    | Some (k, cond), Some _ -> (Some k, Keys cond)
+    | None, Some key -> (Some (fresh_var ~loc "$key" (key_type ())), One key)
+    | None, None -> (None, Whole)
+    | Some _, None -> Error.internal_error loc "A loan over keys without a key"
+  in
+  { l_inv = inv; l_decl = decl; l_key = key; l_args = args; l_keys = keys; l_loc = loc }
 
-let same_loan (l1 : loan) (l2 : loan) =
-  QualIdent.equal l1.inv l2.inv
-  && List.equal Expr.alpha_equal l1.args l2.args
-  && Option.equal Expr.alpha_equal l1.key l2.key
+(** The variables that [l] depends on. *)
+let loan_vars (l : loan) =
+  let keys =
+    match (l.l_keys, l.l_key) with
+    | Whole, _ -> []
+    | One key, _ -> [ key ]
+    | Keys cond, Some k -> [ Expr.mk_binder Exists [ k ] cond ]
+    | Keys cond, None -> [ cond ]
+  in
+  let args =
+    match l.l_key with
+    | Some k ->
+        List.map l.l_args ~f:(fun a -> Expr.mk_binder Exists [ k ] (Expr.mk_eq a a))
+    | None -> l.l_args
+  in
+  Set.union_list (module Ident) (List.map (keys @ args) ~f:Expr.local_vars)
 
-let loan_error ~loc msg = [ Stmt.mk_const_spec_error (error_kind, loc, msg) ]
+(** Whether [l] lends the key [j]. *)
+let in_loan ~loc (l : loan) (j : expr) =
+  match (l.l_keys, l.l_key) with
+  | Whole, _ | _, None -> Expr.mk_bool ~loc true
+  | One key, Some _ -> Expr.mk_eq ~loc j key
+  | Keys cond, Some k -> subst_var k j cond
 
-(** Adds [loan] to [loans]. A guarded loan of the same instance is not outstanding: a
-    crash part is lent at most once. *)
-let add_loan ~loc (loans : loan list) (loan : loan) : loan list =
-  match List.find loans ~f:(same_loan loan) with
-  | Some { guard = None; _ } ->
-      Error.type_error loc
-        (Printf.sprintf
-           !"A loan of %{QualIdent#user} is outstanding here already"
-           loan.inv)
-  | _ -> loan :: List.filter loans ~f:(fun other -> not (same_loan loan other))
+(** The arguments of [l] at the key [j]. *)
+let loan_args (l : loan) (j : expr option) =
+  match (l.l_key, j) with
+  | Some k, Some j -> List.map l.l_args ~f:(subst_var k j)
+  | _ -> l.l_args
 
-(** Takes the loan [e] from [loans]: one of the same invariant, which assertions show is
-    of the same instance unless its arguments are syntactically the same. *)
-let take_loan ~loc (loans : loan list) (r : loan_ref) :
-    (Stmt.t list * loan list) Rewriter.t =
+let same_keying (f : family) (l : loan) =
+  QualIdent.equal f.inv l.l_inv
+  && Bool.equal (Option.is_some f.key) (Option.is_some l.l_key)
+
+(** Whether [l]'s loans are of the family [f] as written. *)
+let same_family (f : family) (l : loan) =
+  same_keying f l
+  && List.equal Expr.alpha_equal f.args (loan_args l (Option.map f.key ~f:var_expr))
+
+(** The arguments of [f] and [l] agree at the key [j]: none as written. *)
+let args_agree ~loc (f : family) (l : loan) (j : expr option) =
+  if same_family f l then [] else [ family_args_are ~loc f j (loan_args l j) ]
+
+let new_family ~loc (l : loan) : family Rewriter.t =
   let open Rewriter.Syntax in
-  let* wanted = make_loan ~loc r in
-  let candidates =
-    List.filter loans ~f:(fun loan -> QualIdent.equal loan.inv wanted.inv)
+  let key = Option.map l.l_key ~f:(fun k -> fresh_var ~loc "$key" k.var_type) in
+  let args = loan_args l (Option.map key ~f:var_expr) in
+  let part, _ = Option.value_exn (crash_part l.l_decl) in
+  (* Inline predicates are expanded while the key is bound, at the arguments' key. *)
+  let part = Expr.alpha_renaming part.spec_form (formals_map l.l_decl args) in
+  let part =
+    match (key, part) with
+    | Some key, Binder (Forall, [ vd ], trigs, body, attr) ->
+        let rename = subst_var vd (var_expr key) in
+        Expr.Binder
+          (Forall, [ key ], List.map trigs ~f:(List.map ~f:rename), rename body, attr)
+    | _, part -> part
   in
-  let taken =
-    match List.find candidates ~f:(same_loan wanted) with
-    | Some loan -> loan
-    | None -> (
-        match candidates with
-        | [ loan ] -> loan
-        | [] ->
-            Error.type_error loc
-              (Printf.sprintf
-                 !"No loan of %{QualIdent#user} is outstanding here"
-                 wanted.inv)
-        | _ ->
-            Error.type_error loc
-              (Printf.sprintf
-                 !"Several loans of %{QualIdent#user} are outstanding here: their \
-                   arguments must be the same as written"
-                 wanted.inv))
+  let* part = Elaboration.rewrite_inline_preds_expr (Set.empty (module QualIdent)) part in
+  let part, trigs =
+    match (key, part) with
+    | Some _, Binder (Forall, [ _ ], trigs, body, _) -> (body, trigs)
+    | Some _, _ ->
+        Error.internal_error loc "A crash part lent by key is no quantifier over the key"
+    | None, part -> (part, [])
   in
-  let outstanding =
-    Option.map taken.guard ~f:(fun guard ->
-        Stmt.mk_assert_expr ~loc
-          ~spec_error:(loan_error ~loc "This loan may not be outstanding here")
-          guard)
+  let lent =
+    fresh_var ~loc "$lent"
+      (Option.value_map key ~default:Type.bool ~f:(fun key -> set_type ~loc key.var_type))
   in
-  let asserts =
-    Option.to_list outstanding
-    @ List.filter_map
-        (List.zip_exn
-           (Option.to_list taken.key @ taken.args)
-           (Option.to_list wanted.key @ wanted.args))
-        ~f:(fun (a, b) ->
-          if Expr.alpha_equal a b then None
-          else
-            Some
-              (Stmt.mk_assert_expr ~loc
-                 ~spec_error:
-                   [
-                     Stmt.mk_const_spec_error
-                       ( error_kind,
-                         loc,
-                         "The loan taken here may be of another instance or key" );
-                   ]
-                 (Expr.mk_eq ~loc a b)))
+  let+ () =
+    Rewriter.introduce_symbol
+      (Module.VarDef { var_decl = lent; var_init = None; var_is_free = NotFree })
   in
-  Rewriter.return (asserts, List.filter loans ~f:(fun loan -> not (phys_equal loan taken)))
+  { inv = l.l_inv; key; args; part; trigs; lent; loan_loc = loc; known = None }
+
+(** The family's initial loans: none. *)
+let no_loans ~loc (f : family) : Stmt.t =
+  let none =
+    match f.key with
+    | Some key ->
+        set_compr ~loc (fresh_var ~loc "$key" key.var_type) (Expr.mk_bool ~loc false)
+    | None -> Expr.mk_bool ~loc false
+  in
+  Stmt.mk_assign ~loc ~is_init:true [ QualIdent.from_ident f.lent.var_name ] none
+
+let assign_lent ~loc (f : family) value =
+  Stmt.mk_assign ~loc [ QualIdent.from_ident f.lent.var_name ] value
+
+(** Whether [e] keeps its value: it reads no heap, and no variable among [assigned], all
+    that the procedure assigns after their declarations. *)
+let stable ~assigned (e : expr) =
+  let rec reads_heap = function
+    | Expr.App ((Read | ExprExt _), _, _) -> true
+    | App (_, es, _) -> List.exists es ~f:reads_heap
+    | Binder (_, _, _, body, _) -> reads_heap body
+  in
+  (not (reads_heap e)) && Set.are_disjoint (Expr.local_vars e) assigned
+
+(** The key of the loans [l], if they are of one key at most, [true] for a whole loan;
+    [exact] if they must be of one key. Only a stable key counts. *)
+let single_key ~loc ~assigned ~exact (l : loan) : expr option =
+  let key =
+    match (l.l_keys, l.l_key) with
+    | Whole, _ -> Some (Expr.mk_bool ~loc true)
+    | One key, _ -> Some key
+    | Keys cond, Some k -> (
+        let kq = QualIdent.from_ident k.var_name in
+        let conjs = conjuncts cond in
+        match fixed_by conjs ~outer:(Set.singleton (module QualIdent) kq) kq with
+        | Some e when (not exact) || List.length conjs = 1 -> Some e
+        | _ -> None)
+    | Keys _, None -> None
+  in
+  Option.filter key ~f:(stable ~assigned)
+
+(** Gives the code the loans [l]: they join their family. *)
+let give ~loc ~assigned state (l : loan) : (Stmt.t * state) Rewriter.t =
+  let open Rewriter.Syntax in
+  let+ f, families, fresh =
+    match List.find state.families ~f:(fun f -> same_family f l) with
+    | Some f -> Rewriter.return (f, state.families, false)
+    | None ->
+        let+ f = new_family ~loc l in
+        (f, state.families @ [ f ], true)
+  in
+  let key = single_key ~loc ~assigned ~exact:false l in
+  let before = if fresh && Set.mem state.loop_invs f.inv then None else bound state f in
+  let add ks k = if List.mem ks k ~equal:Expr.alpha_equal then ks else k :: ks in
+  let after = Option.both before key |> Option.map ~f:(fun (ks, k) -> add ks k) in
+  let lent = var_expr f.lent in
+  let value =
+    match (l.l_keys, f.key) with
+    | Whole, _ | _, None -> Expr.mk_bool ~loc true
+    | One key, Some _ -> Expr.mk_mapupdate ~loc lent key (Expr.mk_bool ~loc true)
+    | Keys _, Some key ->
+        let j = fresh_var ~loc "$key" key.var_type in
+        set_compr ~loc j
+          (Expr.mk_or ~loc [ mem ~loc lent (var_expr j); in_loan ~loc l (var_expr j) ])
+  in
+  ( assign_lent ~loc f value,
+    {
+      state with
+      families;
+      bounds = Map.set state.bounds ~key:f.lent.var_name ~data:after;
+      changed = Set.add state.changed f.lent.var_name;
+    } )
+
+(** A trigger of a quantifier guarded by [cond]: its first conjunct that is an application
+    of a function or a map, maybe negated. *)
+let cond_trigs (cond : expr) =
+  List.find_map (conjuncts cond) ~f:(fun c ->
+      let c = match c with App (Not, [ c ], _) -> c | c -> c in
+      match c with App ((Var _ | MapLookUp), _ :: _, _) -> Some [ [ c ] ] | _ -> None)
+  |> Option.value ~default:[]
+
+(** The families of [families] that may hold [l]'s loans. *)
+let candidates ~loc (families : family list) (l : loan) =
+  match List.filter families ~f:(fun f -> same_keying f l) with
+  | [] ->
+      Error.type_error loc
+        (Printf.sprintf !"No loan of %{QualIdent#user} is outstanding here" l.l_inv)
+  | cands -> cands
+
+(** The code holds the loans [l] in the families [cands]. *)
+let holds ~loc (cands : family list) (l : loan) : expr =
+  let held_at j =
+    Expr.mk_or ~loc
+      (List.map cands ~f:(fun f ->
+           Expr.mk_and ~loc
+             ((match j with
+              | Some j -> mem ~loc (var_expr f.lent) j
+              | None -> var_expr f.lent)
+             :: args_agree ~loc f l j)))
+  in
+  match (l.l_keys, l.l_key) with
+  | Whole, _ | _, None -> held_at None
+  | One key, Some _ -> held_at (Some key)
+  | Keys cond, Some k -> (
+      let kq = QualIdent.from_ident k.var_name in
+      (* One point: a conjunct [k == e] fixes the key. *)
+      match fixed_by (conjuncts cond) ~outer:(Set.singleton (module QualIdent) kq) kq with
+      | Some e -> Expr.mk_impl ~loc (subst_var k e cond) (held_at (Some e))
+      | None ->
+          let k_expr = var_expr k in
+          let trigs =
+            cond_trigs cond
+            @ List.map cands ~f:(fun f -> [ mem ~loc (var_expr f.lent) k_expr ])
+          in
+          Expr.mk_binder ~loc ~trigs Forall [ k ]
+            (Expr.mk_impl ~loc cond (held_at (Some k_expr))))
+
+(** Takes the loans [l] from the code. *)
+let take ~loc ~assigned state (l : loan) : (Stmt.t list * state) Rewriter.t =
+  let cands = candidates ~loc state.families l in
+  let assertion =
+    Stmt.mk_assert_expr ~loc
+      ~spec_error:(loan_error ~loc "This loan may not be outstanding here")
+      (holds ~loc cands l)
+  in
+  let update (f : family) =
+    let lent = var_expr f.lent in
+    match (l.l_keys, f.key) with
+    | One key, Some _ when same_family f l ->
+        assign_lent ~loc f (Expr.mk_mapupdate ~loc lent key (Expr.mk_bool ~loc false))
+    | (One _ | Keys _), Some key ->
+        let jv = fresh_var ~loc "$key" key.var_type in
+        let j = var_expr jv in
+        set_compr ~loc jv
+          (Expr.mk_and ~loc
+             [
+               mem ~loc lent j;
+               Expr.mk_not ~loc
+                 (Expr.mk_and ~loc (in_loan ~loc l j :: args_agree ~loc f l (Some j)));
+             ])
+        |> assign_lent ~loc f
+    | _ ->
+        assign_lent ~loc f
+          (Expr.mk_and ~loc
+             [ lent; Expr.mk_not ~loc (Expr.mk_and ~loc (args_agree ~loc f l None)) ])
+  in
+  (* Only a loan of the same family at the same key leaves the bound. *)
+  let key = single_key ~loc ~assigned ~exact:true l in
+  let shrink bounds (f : family) =
+    match (bound state f, key) with
+    | Some ks, Some key when same_family f l ->
+        let ks = List.filter ks ~f:(fun k -> not (Expr.alpha_equal k key)) in
+        Map.set bounds ~key:f.lent.var_name ~data:(Some ks)
+    | _ -> bounds
+  in
+  Rewriter.return
+    ( assertion :: List.map cands ~f:update,
+      {
+        state with
+        bounds = List.fold cands ~init:state.bounds ~f:shrink;
+        changed =
+          List.fold cands ~init:state.changed ~f:(fun acc f ->
+              Set.add acc f.lent.var_name);
+      } )
+
+(** The loans of [families] are those [declared]: the loans of the families that may hold
+    some, [held], are declared, and each declared loan is held. [undeclared] is the error
+    of a family's loan that is not. *)
+let declared_loans ~loc ~undeclared ~(held : family list) (families : family list)
+    (declared : loan list) : (expr * (qual_ident -> Loc.t -> Error.t) list) list =
+  let covered (f : family) =
+    let ds = List.filter declared ~f:(fun d -> same_keying f d) in
+    let declared_at j =
+      Expr.mk_or ~loc
+        (List.map ds ~f:(fun d ->
+             Expr.mk_and ~loc
+               ((match j with
+                | Some j -> in_loan ~loc d j
+                | None -> Expr.mk_bool ~loc true)
+               :: args_agree ~loc f d j)))
+    in
+    let e =
+      match f.key with
+      | Some key ->
+          let jv = fresh_var ~loc "$key" key.var_type in
+          let j = var_expr jv in
+          Expr.mk_binder ~loc
+            ~trigs:[ [ mem ~loc (var_expr f.lent) j ] ]
+            Forall [ jv ]
+            (Expr.mk_impl ~loc (mem ~loc (var_expr f.lent) j) (declared_at (Some j)))
+      | None -> Expr.mk_impl ~loc (var_expr f.lent) (declared_at None)
+    in
+    (e, loan_error ~loc:f.loan_loc undeclared)
+  in
+  let complete (d : loan) =
+    ( holds ~loc (candidates ~loc:d.l_loc families d) d,
+      loan_error ~loc "A loan declared with lends may not be outstanding here" )
+  in
+  List.map held ~f:covered @ List.map declared ~f:complete
 
 (** The lowering of [lend] or [repay]: the lent flag of the invariant of [r], open here,
     is set or cleared, at the key of [r] if it has one; and the variables the lowering
@@ -1060,22 +1386,30 @@ let flip_flag ~loc (r : loan_ref) ~from : (Stmt.t * Type.var_decl list) Rewriter
 
 (** The explicit formals of [callee] replaced by the arguments of [call] in [e]. *)
 let subst_call_args ~loc (callee : Callable.call_decl) (call : Stmt.call_desc) e =
-  let explicit, implicit =
-    List.partition_tf callee.call_decl_formals ~f:(fun formal ->
-        not formal.Type.var_implicit)
-  in
+  let explicit, _ = Callable.explicit_implicit_formals callee in
+  let implicit = Callable.implicit_arguments callee call in
+  let call = Callable.normalized callee call in
   let vars = Expr.local_vars e in
-  if List.exists implicit ~f:(fun formal -> Set.mem vars formal.var_name) then
-    Error.unsupported_error loc "A loan over an implicit parameter is not supported yet"
+  if
+    List.exists implicit ~f:(fun ((formal : Type.var_decl), arg) ->
+        Option.is_none arg && Set.mem vars formal.var_name)
+  then
+    Error.unsupported_error loc
+      "A loan over an implicit parameter needs the call to give its argument"
   else
     match List.zip explicit call.call_args with
     | Unequal_lengths -> Error.internal_error loc "A call's arguments do not match"
     | Ok pairs ->
+        let pairs =
+          pairs
+          @ List.filter_map implicit ~f:(fun (formal, arg) ->
+              Option.map arg ~f:(fun arg -> (formal, arg)))
+        in
         Expr.alpha_renaming e
           (List.fold pairs
              ~init:(Map.empty (module QualIdent))
-             ~f:(fun map (formal, arg) ->
-               Map.set map ~key:(QualIdent.from_ident formal.Type.var_name) ~data:arg))
+             ~f:(fun map ((formal : Type.var_decl), arg) ->
+               Map.set map ~key:(QualIdent.from_ident formal.var_name) ~data:arg))
 
 (** A physical step: the check before it, and whether the condition's families are dirty
     after it. *)
@@ -1095,30 +1429,46 @@ let step ctx state ~loc ~touched : (Stmt.t list * state) Rewriter.t =
 let rewrite_call ctx state ~loc (call : Stmt.call_desc) (callee : Callable.call_decl) :
     (Stmt.t list * Stmt.t list * state) Rewriter.t =
   let open Rewriter.Syntax in
-  let* taken, kept =
-    Rewriter.List.fold_left (repays callee)
-      ~init:([], current_loans state)
-      ~f:(fun (asserts, loans) e ->
-        let+ more, loans =
-          take_loan ~loc loans (map_loan_ref e ~f:(subst_call_args ~loc callee call))
-        in
-        (asserts @ more, loans))
+  let callee_loan e =
+    make_loan ~loc (map_loan_ref e ~f:(subst_call_args ~loc callee call))
   in
-  let* given =
+  let* takes = Rewriter.List.map (repays callee) ~f:callee_loan in
+  let* gives =
     match lends callee with
     | _ :: _ when call.call_is_spawn ->
         Error.type_error loc "A spawned call cannot return a loan"
-    | es ->
-        Rewriter.List.map es ~f:(fun e ->
-            make_loan ~loc (map_loan_ref e ~f:(subst_call_args ~loc callee call)))
+    | es -> Rewriter.List.map es ~f:callee_loan
   in
-  let loan_call = not (List.is_empty (repays callee) && List.is_empty given) in
-  let finish state =
-    {
-      state with
-      loans =
-        Option.map state.loans ~f:(fun _ -> List.fold given ~init:kept ~f:(add_loan ~loc));
-    }
+  let loan_call = not (List.is_empty takes && List.is_empty gives) in
+  (* The loans the callee returns are of the arguments' values before the call. *)
+  let lhs =
+    List.filter_map call.call_lhs ~f:(fun qi ->
+        Option.some_if (not (QualIdent.is_qualified qi)) (QualIdent.unqualify qi))
+    |> Set.of_list (module Ident)
+  in
+  let* () =
+    match List.find_map gives ~f:(fun l -> Set.choose (Set.inter lhs (loan_vars l))) with
+    | Some var ->
+        Error.unsupported_error loc
+          (Printf.sprintf
+             !"A call that returns a loan cannot assign %{Ident#user}, which the loan \
+               depends on"
+             var)
+    | None -> Rewriter.return ()
+  in
+  let* taken, state =
+    Rewriter.List.fold_left takes ~init:([], state) ~f:(fun (stmts, state) l ->
+        let+ more, state = take ~loc ~assigned:ctx.assigned state l in
+        (stmts @ more, state))
+  in
+  (* The callee's loans join the caller's once it returns. *)
+  let finish ~before ~after state =
+    let+ given, state =
+      Rewriter.List.fold_left gives ~init:([], state) ~f:(fun (stmts, state) l ->
+          let+ stmt, state = give ~loc ~assigned:ctx.assigned state l in
+          (stmts @ [ stmt ], state))
+    in
+    (taken @ before, after @ given, state)
   in
   (* As written: its inline predicates are expanded with the lemma it goes into, where its
      formals are in scope. *)
@@ -1133,33 +1483,34 @@ let rewrite_call ctx state ~loc (call : Stmt.call_desc) (callee : Callable.call_
       (if call.call_is_spawn then callee.call_decl_precond
        else callee.call_decl_precond @ callee.call_decl_postcond)
   in
+  let families = held state in
   let relevant =
     (not (List.is_empty callee_condition))
     || touches ctx spec_fams || loan_call
-    || not (List.is_empty kept)
+    || not (List.is_empty families)
   in
   if Callable.is_physical_atomic callee then
     if loan_call then
       Error.unsupported_error loc "A physically atomic procedure cannot lend or repay"
     else
-      let+ before, state = step ctx state ~loc ~touched:(touches ctx spec_fams) in
-      (taken @ before, [], finish state)
+      let* before, state = step ctx state ~loc ~touched:(touches ctx spec_fams) in
+      finish ~before ~after:[] state
   else if state.region > 0 then
-    if relevant then unsupported_region_call loc
-    else Rewriter.return (taken, [], finish state)
+    if relevant then unsupported_region_call loc else finish ~before:[] ~after:[] state
   else if not relevant then
-    let+ before, state = step ctx state ~loc ~touched:false in
-    (taken @ before, [], finish state)
-  else if trivial ctx kept then
-    let+ () =
+    let* before, state = step ctx state ~loc ~touched:false in
+    finish ~before ~after:[] state
+  else if trivial ctx families then
+    let* () =
       match state.proof with
       | Some proof -> unconsumed_proof proof
       | None -> Rewriter.return ()
     in
-    (taken, [], finish { state with dirty = false })
+    finish ~before:[] ~after:[] { state with dirty = false }
   else if
-    (not call.call_is_spawn) && List.is_empty kept && (not loan_call)
+    (not call.call_is_spawn) && (not loan_call)
     && same_condition ctx callee call
+    && List.is_empty families
   then Rewriter.return ([], [], { state with dirty = false })
   else
     let ensures = callee_condition in
@@ -1170,20 +1521,19 @@ let rewrite_call ctx state ~loc (call : Stmt.call_desc) (callee : Callable.call_
     in
     let proof = proof_at ctx ~loc state.proof in
     let* before =
-      frame_check ctx ~loans:kept ~loc pre_lemma call ~args:call.call_args
+      frame_check ctx ~families ~loc pre_lemma call ~args:call.call_args
         ~implicit:call.call_implicit_args ~proof call_msg
     in
     let state =
-      finish
-        {
-          state with
-          dirty = false;
-          proof = None;
-          default_used = state.default_used || is_default proof;
-        }
+      {
+        state with
+        dirty = false;
+        proof = None;
+        default_used = state.default_used || is_default proof;
+      }
     in
     if (not (is_atomic_spec callee)) || call.call_is_spawn then
-      Rewriter.return (taken @ [ before ], [], state)
+      finish ~before:[ before ] ~after:[] state
     else if List.length call.call_lhs <> List.length callee.call_decl_returns then
       Error.unsupported_error loc
         "A crash check after this call needs all of its results assigned"
@@ -1206,17 +1556,15 @@ let rewrite_call ctx state ~loc (call : Stmt.call_desc) (callee : Callable.call_
       in
       let proof = proof_at ctx ~loc state.committed_proof in
       let* after =
-        frame_check ctx ~loans:kept ~loc post_lemma call ~args:(call.call_args @ lhs)
+        frame_check ctx ~families ~loc post_lemma call ~args:(call.call_args @ lhs)
           ~implicit:call.call_implicit_args ~proof call_committed_msg
       in
-      Rewriter.return
-        ( taken @ [ before ],
-          [ after ],
-          {
-            state with
-            committed_proof = None;
-            default_used = state.default_used || is_default proof;
-          } )
+      finish ~before:[ before ] ~after:[ after ]
+        {
+          state with
+          committed_proof = None;
+          default_used = state.default_used || is_default proof;
+        }
 
 (** Whether [stmt] contains a physical step: a crash point inside an open region is its
     opening. *)
@@ -1371,6 +1719,7 @@ let make_context ~(scope : string) ~decl ~default_proof (specs : Stmt.spec list)
           condition_families;
           decl;
           default_proof;
+          assigned = Set.empty (module Ident);
         }
 
 (** A loop's crash condition: its own, whose frame check is at its entry, or the enclosing
@@ -1394,6 +1743,7 @@ let loop_context ctx state ~loc (loop : Stmt.loop_desc) :
       in
       let same = Expr.alpha_equal inner.source_condition ctx.source_condition in
       (* The default proof proves the procedure's condition. *)
+      let inner = { inner with assigned = ctx.assigned } in
       let inner =
         if same then { inner with default_proof = ctx.default_proof } else inner
       in
@@ -1405,7 +1755,9 @@ let loop_context ctx state ~loc (loop : Stmt.loop_desc) :
         in
         let grant = Stmt.mk_inhale_expr ~loc inner.condition in
         let proof = proof_at ctx ~loc state.proof in
-        let+ entry = discarded ctx ~loans:[] ~loc ?proof (give_up @ [ grant ]) loop_msg in
+        let+ entry =
+          discarded ctx ~families:[] ~loc ?proof (give_up @ [ grant ]) loop_msg
+        in
         (inner, [ entry ], is_default proof)
 
 (** Whether [stmt] lends, repays or calls a procedure that does. *)
@@ -1428,148 +1780,65 @@ let rec uses_loans (stmt : Stmt.t) : bool Rewriter.t =
       | None -> false)
   | _ -> Rewriter.return false
 
-let same_guard g1 g2 = Option.equal Expr.alpha_equal g1 g2
-
-let same_loans l1 l2 =
-  List.length l1 = List.length l2
-  && List.for_all l1 ~f:(fun loan ->
-      List.exists l2 ~f:(fun other ->
-          same_loan loan other && same_guard loan.guard other.guard))
-
-(** The one loan of [loan]'s invariant in [loans] other than those [matched] already. *)
-let sole_other (loans : loan list) ~(matched : loan list) (loan : loan) =
-  match
-    List.filter loans ~f:(fun other ->
-        QualIdent.equal other.inv loan.inv
-        && not (List.exists matched ~f:(same_loan other)))
-  with
-  | [ other ] -> Some other
-  | _ -> None
-
-(** Loans of an invariant that each branch holds one of, named differently: their
-    arguments become fresh variables that the branches set, so that they are one loan
-    after the conditional. Returns the assignments of each branch, the branches' loans,
-    and the variables. *)
-let unify_loans ~loc (l1 : loan list) (l2 : loan list) :
-    (Stmt.t list * Stmt.t list * loan list * loan list * Type.var_decl list) Rewriter.t =
-  let open Rewriter.Syntax in
-  let pairs =
-    List.filter_map l1 ~f:(fun loan ->
-        if List.exists l2 ~f:(same_loan loan) then None
-        else
-          match (sole_other l2 ~matched:l1 loan, sole_other l1 ~matched:l2 loan) with
-          | Some other, Some self
-            when phys_equal self loan
-                 && same_guard loan.guard other.guard
-                 && Bool.equal (Option.is_some loan.key) (Option.is_some other.key) ->
-              Some (loan, other)
-          | _ -> None)
-  in
-  Rewriter.List.fold_left pairs ~init:([], [], l1, l2, [])
-    ~f:(fun (set_then, set_else, l1, l2, vars) (left, right) ->
-      let fresh (e : expr) =
-        Type.mk_var_decl ~ghost:true ~loc (Ident.fresh loc "$loan")
-          (Expr.to_type e |> Type.set_ghost true)
-      in
-      let named l = Option.to_list l.key @ l.args in
-      let new_vars = List.map (named left) ~f:fresh in
-      let set (l : loan) =
-        List.map2_exn new_vars (named l) ~f:(fun v e ->
-            Stmt.mk_assign ~loc [ QualIdent.from_ident v.Type.var_name ] e)
-      in
-      let exprs = List.map new_vars ~f:Expr.from_var_decl in
-      let key, args =
-        match (left.key, exprs) with
-        | Some _, key :: args -> (Some key, args)
-        | _ -> (None, exprs)
-      in
-      let instance = Expr.mk_app ~loc ~typ:Type.perm (Var left.inv) args in
-      let* () =
-        Rewriter.List.iter new_vars ~f:(fun var_decl ->
-            Rewriter.introduce_symbol
-              (Module.VarDef { Stmt.var_decl; var_init = None; var_is_free = NotFree }))
-      in
-      let+ merged = make_loan ~loc:left.loan_loc { instance; key } in
-      let merged = { merged with guard = left.guard } in
-      let replace loans old =
-        merged :: List.filter loans ~f:(fun l -> not (phys_equal l old))
-      in
-      ( set left @ set_then,
-        set right @ set_else,
-        replace l1 left,
-        replace l2 right,
-        new_vars @ vars ))
-
-(** The loans after a conditional, and the assignments that end its branches: a loan the
-    branches disagree on is guarded by a fresh variable that they set. *)
-let merge_loans ~loc (state_then : state) (state_else : state) :
-    (Stmt.t list * Stmt.t list * loan list option * Type.var_decl list) Rewriter.t =
-  let open Rewriter.Syntax in
-  match (state_then.loans, state_else.loans) with
-  | None, loans | loans, None -> Rewriter.return ([], [], loans, state_else.guard_vars)
-  | Some l1, Some l2 ->
-      let+ unify_then, unify_else, l1, l2, unify_vars = unify_loans ~loc l1 l2 in
-      let only_in loans others =
-        List.filter loans ~f:(fun loan -> not (List.exists others ~f:(same_loan loan)))
-      in
-      let pairs =
-        List.map l1 ~f:(fun loan -> (Some loan, List.find l2 ~f:(same_loan loan)))
-        @ List.map (only_in l2 l1) ~f:(fun loan -> (None, Some loan))
-      in
-      let guard_of = function
-        | None -> Expr.mk_bool ~loc false
-        | Some { guard = None; _ } -> Expr.mk_bool ~loc true
-        | Some { guard = Some guard; _ } -> guard
-      in
-      List.fold pairs
-        ~init:(unify_then, unify_else, Some [], unify_vars @ state_else.guard_vars)
-        ~f:(fun (set_then, set_else, loans, vars) (in_then, in_else) ->
-          let loan = Option.value_exn (Option.first_some in_then in_else) in
-          let loans = Option.value_exn loans in
-          match (in_then, in_else) with
-          | Some l, Some r when same_guard l.guard r.guard ->
-              (set_then, set_else, Some (l :: loans), vars)
-          | _ ->
-              let var =
-                Type.mk_var_decl ~ghost:true ~loc (Ident.fresh loc "$lent") Type.bool
-              in
-              let set guard =
-                Stmt.mk_assign ~loc [ QualIdent.from_ident var.var_name ] (guard_of guard)
-              in
-              ( set in_then :: set_then,
-                set in_else :: set_else,
-                Some ({ loan with guard = Some (Expr.from_var_decl var) } :: loans),
-                var :: vars ))
-
 (** At a return, the loans outstanding must be those the procedure declares it returns. *)
-let exit_loans ctx ~loc (decl : Callable.call_decl) state : Stmt.t list Rewriter.t =
+let exit_loans ~loc (decl : Callable.call_decl) state : Stmt.t list Rewriter.t =
   let open Rewriter.Syntax in
-  match state.loans with
-  | None -> Rewriter.return []
-  | Some loans ->
-      let* asserts, rest =
-        Rewriter.List.fold_left (lends decl) ~init:([], loans)
-          ~f:(fun (asserts, loans) e ->
-            let+ more, loans = take_loan ~loc loans e in
-            (asserts @ more, loans))
+  if not state.live then Rewriter.return []
+  else
+    let+ declared = Rewriter.List.map (lends decl) ~f:(make_loan ~loc) in
+    declared_loans ~loc
+      ~undeclared:
+        "This loan may be outstanding on return, which the procedure does not declare \
+         with lends"
+      ~held:(held state) state.families declared
+    |> List.map ~f:(fun (e, spec_error) -> Stmt.mk_assert_expr ~loc ~spec_error e)
+
+(** The bounds after a conditional: those of either branch. *)
+let join_bounds (s1 : state) (s2 : state) =
+  Map.merge s1.bounds s2.bounds ~f:(fun ~key:_ v ->
+      let b1, b2 =
+        match v with
+        | `Both (b1, b2) -> (b1, b2)
+        | `Left b1 -> (b1, Some [])
+        | `Right b2 -> (Some [], b2)
       in
-      let returned loan =
-        match loan.guard with
-        | Some guard ->
-            Stmt.mk_assert_expr ~loc
-              ~spec_error:
-                (loan_error ~loc:loan.loan_loc
-                   "This loan may be outstanding on return, which the procedure does not \
-                    declare with lends")
-              (Expr.mk_app ~loc ~typ:Type.bool Not [ guard ])
-        | None ->
-            Error.type_error loan.loan_loc
-              (Printf.sprintf
-                 !"This loan of %{QualIdent#user} is outstanding when %{Ident#user} \
-                   returns, which does not declare it with lends"
-                 loan.inv ctx.decl.call_decl_name)
-      in
-      Rewriter.return (asserts @ List.map rest ~f:returned)
+      Some
+        (Option.map2 b1 b2 ~f:(fun k1 k2 ->
+             k1 @ List.filter k2 ~f:(fun k -> not (List.mem k1 k ~equal:Expr.alpha_equal)))))
+
+(** The invariants of the loans that [stmt] lends, repays, or calls a procedure that does.
+*)
+let rec loan_invs (stmt : Stmt.t) : QualIdentSet.t Rewriter.t =
+  let open Rewriter.Syntax in
+  let head (r : loan_ref) =
+    match r.instance with
+    | App (Var qi, _, _) -> Set.singleton (module QualIdent) qi
+    | _ -> Set.empty (module QualIdent)
+  in
+  let union stmts =
+    let+ sets = Rewriter.List.map stmts ~f:loan_invs in
+    Set.union_list (module QualIdent) sets
+  in
+  match stmt.stmt_desc with
+  | StmtExt (Lend r | Repay r) -> Rewriter.return (head r)
+  | Block { block_body; _ } -> union block_body
+  | Cond { cond_then; cond_else; _ } -> union [ cond_then; cond_else ]
+  | Loop { loop_prebody; loop_postbody; _ } -> union [ loop_prebody; loop_postbody ]
+  | Basic (Call { call_name; _ }) -> (
+      let+ callee = find_callable call_name in
+      match callee with
+      | Some { call_decl; _ } ->
+          Set.union_list
+            (module QualIdent)
+            (List.map (lends call_decl @ repays call_decl) ~f:head)
+      | None -> Set.empty (module QualIdent))
+  | _ -> Rewriter.return (Set.empty (module QualIdent))
+
+(** The bounds of the families of [invs] become unknown. *)
+let forget_bounds state invs =
+  List.fold state.families ~init:state.bounds ~f:(fun bounds f ->
+      if Set.mem invs f.inv then Map.set bounds ~key:f.lent.var_name ~data:None
+      else bounds)
 
 let rec rewrite_stmt ctx state (stmt : Stmt.t) : (Stmt.t * state) Rewriter.t =
   let open Rewriter.Syntax in
@@ -1592,19 +1861,14 @@ let rec rewrite_stmt ctx state (stmt : Stmt.t) : (Stmt.t * state) Rewriter.t =
   | Cond cond ->
       let* cond_then, state_then = rewrite_stmt ctx state cond.cond_then in
       let* cond_else, state_else =
-        rewrite_stmt ctx { state with guard_vars = state_then.guard_vars } cond.cond_else
+        rewrite_stmt ctx
+          {
+            state with
+            guard_vars = state_then.guard_vars;
+            families = state_then.families;
+          }
+          cond.cond_else
       in
-      let* set_then, set_else, loans, guard_vars =
-        merge_loans ~loc state_then state_else
-      in
-      let extend (branch : Stmt.t) = function
-        | [] -> branch
-        | sets ->
-            Stmt.mk_block_stmt ~loc:branch.stmt_loc
-              [ branch; Stmt.mk_block_stmt ~loc ~kind:Ghost sets ]
-      in
-      let cond_then = extend cond_then set_then in
-      let cond_else = extend cond_else set_else in
       (* A branch consumes its own proofs; one from before stays pending unless both
          branches consume it. *)
       let branch_proof (branch : state) =
@@ -1621,45 +1885,108 @@ let rec rewrite_stmt ctx state (stmt : Stmt.t) : (Stmt.t * state) Rewriter.t =
           region = Int.max state_then.region state_else.region;
           proof = Option.first_some proof_then proof_else;
           committed_proof = None;
-          loans;
-          guard_vars;
+          families = state_else.families;
+          bounds = join_bounds state_then state_else;
+          loop_invs = state.loop_invs;
+          live = state_then.live || state_else.live;
+          changed = Set.union state_then.changed state_else.changed;
+          guard_vars = state_else.guard_vars;
           default_used = state_then.default_used || state_else.default_used;
         } )
   | Loop loop ->
       (* An iteration may start in any state its invariant allows. *)
-      if List.exists (current_loans state) ~f:(fun loan -> Option.is_some loan.guard) then
-        Error.unsupported_error loc
-          "A loop where a loan may be outstanding or not is not supported yet";
       let* inner, entry, entry_default = loop_context ctx state ~loc loop in
+      let* invs = loan_invs stmt in
+      let loop_invs = Set.union state.loop_invs invs in
       let* loop_prebody, iteration =
         rewrite_stmt inner
           {
             initial with
             region = state.region;
-            loans = state.loans;
+            families = state.families;
+            bounds = forget_bounds state invs;
+            loop_invs;
             guard_vars = state.guard_vars;
           }
           loop.loop_prebody
       in
       let* loop_postbody, last = rewrite_stmt inner iteration loop.loop_postbody in
-      let+ () =
+      let* () =
         match last.proof with
         | Some proof -> unconsumed_proof proof
         | None -> Rewriter.return ()
       in
-      begin match (state.loans, last.loans) with
-      | Some before, Some after when not (same_loans before after) ->
-          Error.type_error loc "This loop changes the loans outstanding"
-      | _ -> ()
-      end;
+      let* declared =
+        Rewriter.List.map
+          (List.filter_map loop.loop_contract_ext ~f:(function
+            | Lends r -> Some r
+            | _ -> None))
+          ~f:(make_loan ~loc)
+      in
+      let declares (f : family) =
+        List.exists declared ~f:(fun d -> QualIdent.equal d.l_inv f.inv)
+      in
+      let changed =
+        List.filter last.families ~f:(fun f -> Set.mem last.changed f.lent.var_name)
+      in
+      let+ () =
+        match List.find changed ~f:(fun f -> not (declares f)) with
+        | Some f when List.is_empty declared ->
+            Error.type_error loc
+              (Printf.sprintf
+                 !"This loop changes the loans of %{QualIdent#user} outstanding: declare \
+                   them with lends"
+                 f.inv)
+        | Some f ->
+            Error.type_error loc
+              (Printf.sprintf
+                 !"This loop changes the loans of %{QualIdent#user} outstanding, which \
+                   its lends do not declare"
+                 f.inv)
+        | None -> Rewriter.return ()
+      in
+      let invariants =
+        declared_loans ~loc
+          ~undeclared:
+            "This loan may be outstanding in this loop, which its lends do not declare"
+          ~held:(List.filter last.families ~f:declares)
+          (List.filter last.families ~f:declares)
+          declared
+        |> List.map ~f:(fun (e, spec_error) -> Stmt.mk_spec ~spec_error e)
+      in
+      let loop_contract_ext =
+        List.filter loop.loop_contract_ext ~f:(function Lends _ -> false | _ -> true)
+      in
       let stmt =
-        { stmt with stmt_desc = Loop { loop with loop_prebody; loop_postbody } }
+        {
+          stmt with
+          stmt_desc =
+            Loop
+              {
+                loop with
+                loop_prebody;
+                loop_postbody;
+                (* Pure, so checked before the invariants' resources. *)
+                loop_contract = invariants @ loop.loop_contract;
+                loop_contract_ext;
+              };
+        }
       in
       ( (if List.is_empty entry then stmt else Stmt.mk_block_stmt ~loc (entry @ [ stmt ])),
         {
           state with
           dirty = true;
           proof = None;
+          families = last.families;
+          bounds =
+            forget_bounds
+              {
+                last with
+                bounds =
+                  Map.merge_skewed state.bounds last.bounds ~combine:(fun ~key:_ b _ -> b);
+              }
+              invs;
+          changed = Set.union state.changed last.changed;
           guard_vars = last.guard_vars;
           default_used = state.default_used || entry_default || last.default_used;
         } )
@@ -1673,24 +2000,16 @@ let rec rewrite_stmt ctx state (stmt : Stmt.t) : (Stmt.t * state) Rewriter.t =
   | StmtExt (CrashFrom _) -> Error.type_error loc crash_from_msg
   | StmtExt (Lend r) ->
       let* loan = make_loan ~loc r in
+      let* given, state = give ~loc ~assigned:ctx.assigned state loan in
       let+ lowered, vars = flip_flag ~loc r ~from:false in
-      ( lowered,
-        {
-          state with
-          dirty = true;
-          loans = Option.map state.loans ~f:(fun loans -> add_loan ~loc loans loan);
-          guard_vars = vars @ state.guard_vars;
-        } )
+      ( Stmt.mk_block_stmt ~loc [ lowered; given ],
+        { state with dirty = true; guard_vars = vars @ state.guard_vars } )
   | StmtExt (Repay r) ->
-      let* asserts, loans = take_loan ~loc (current_loans state) r in
+      let* loan = make_loan ~loc r in
+      let* taken, state = take ~loc ~assigned:ctx.assigned state loan in
       let+ lowered, vars = flip_flag ~loc r ~from:true in
-      ( Stmt.mk_block_stmt ~loc (asserts @ [ lowered ]),
-        {
-          state with
-          dirty = true;
-          loans = Option.map state.loans ~f:(fun _ -> loans);
-          guard_vars = vars @ state.guard_vars;
-        } )
+      ( Stmt.mk_block_stmt ~loc (taken @ [ lowered ]),
+        { state with dirty = true; guard_vars = vars @ state.guard_vars } )
   | StmtExt _ ->
       Error.unsupported_error loc
         "This statement is not supported yet in a procedure with a crash condition"
@@ -1702,9 +2021,9 @@ let rec rewrite_stmt ctx state (stmt : Stmt.t) : (Stmt.t * state) Rewriter.t =
           ([ check ], state)
         else Rewriter.return ([], state)
       in
-      let+ asserts = exit_loans ctx ~loc ctx.decl state in
+      let+ asserts = exit_loans ~loc ctx.decl state in
       ( Stmt.mk_block_stmt ~loc (before @ asserts @ [ stmt ]),
-        { state with dirty = false; loans = None } )
+        { state with dirty = false; live = false } )
   | Basic (Call call) -> (
       let* callee = find_callable call.call_name in
       match callee with
@@ -1818,15 +2137,24 @@ let loan_context ~decl ~loc =
     condition_families = Set.empty (module QualIdent);
     decl;
     default_proof = default_proof decl;
+    assigned = Set.empty (module Ident);
   }
 
 (** Walks the body of a procedure, which starts with the loans it takes. *)
 let rewrite_body ctx (body : Stmt.t) : Stmt.t Rewriter.t =
   let open Rewriter.Syntax in
+  let* assigned = modified_vars body in
+  let ctx = { ctx with assigned } in
+  let open Rewriter.Syntax in
   let decl = ctx.decl in
   let loc = body.stmt_loc in
   let* entry_loans = Rewriter.List.map (repays decl) ~f:(make_loan ~loc) in
-  let* body, state = rewrite_stmt ctx { initial with loans = Some entry_loans } body in
+  let* entry, state =
+    Rewriter.List.fold_left entry_loans ~init:([], initial) ~f:(fun (stmts, state) l ->
+        let+ stmt, state = give ~loc ~assigned:ctx.assigned state l in
+        (stmts @ [ stmt ], state))
+  in
+  let* body, state = rewrite_stmt ctx state body in
   let* exit, state =
     if state.dirty then
       let+ exit, state = point ctx state ~loc exit_msg in
@@ -1843,26 +2171,22 @@ let rewrite_body ctx (body : Stmt.t) : Stmt.t Rewriter.t =
           "Every crash point has a proof of its own, so this default proof is unused"
     | _ -> Rewriter.return ()
   in
-  let* asserts = exit_loans ctx ~loc decl state in
+  let* asserts = exit_loans ~loc decl state in
   let+ decls =
     Rewriter.List.map (List.rev state.guard_vars) ~f:(fun var_decl ->
         let var_def = { Stmt.var_decl; var_init = None; var_is_free = NotFree } in
         let havoc_var = QualIdent.from_ident var_decl.var_name in
-        (* A join's loan variables are in scope already. *)
-        let* known = Rewriter.resolve_and_find_opt ~read_only:true havoc_var in
-        let+ () =
-          if Option.is_some known then Rewriter.return ()
-          else Rewriter.introduce_symbol (Module.VarDef var_def)
-        in
+        let+ () = Rewriter.introduce_symbol (Module.VarDef var_def) in
         Stmt.
           {
             stmt_desc = Basic (Havoc { havoc_var; havoc_is_init = true });
             stmt_loc = loc;
           })
   in
-  match (decls, exit @ asserts) with
+  let no_loans = List.map state.families ~f:(no_loans ~loc) in
+  match (decls @ no_loans @ entry, exit @ asserts) with
   | [], [] -> body
-  | decls, after -> Stmt.mk_block_stmt ~loc (decls @ (body :: after))
+  | before, after -> Stmt.mk_block_stmt ~loc (before @ (body :: after))
 
 (** Inserts the crash points of a procedure with a crash condition or loans. *)
 let rewrite_callable (callable : Callable.t) : Callable.t Rewriter.t =
@@ -1900,9 +2224,9 @@ let rewrite_callable (callable : Callable.t) : Callable.t Rewriter.t =
             with_body
               (Stmt.mk_block_stmt ~loc
                  [
-                   check ctx ~loans:[] ~loc point_msg;
+                   check ctx ~families:[] ~loc point_msg;
                    body;
-                   check ctx ~loans:[] ~loc exit_msg;
+                   check ctx ~families:[] ~loc exit_msg;
                  ])
       | _ :: _ as specs ->
           let* ctx =

@@ -1,0 +1,150 @@
+// Loans of a set of keys: a transaction locks addresses as it goes, unless it holds them
+// already, and releases all of them in a loop at the end.
+include "disk.rav"
+
+module LockMap {
+  import Disk._
+
+  field held: Map[Int, Bool]
+  ghost field out: Map[Int, Bool]
+  ghost field tok: Bool
+
+  inline pred block(a: Int) {
+    exists v: Int :: own(loc(a).blk, v)
+  }
+
+  free atomic proc try_lock(m: Ref, a: Int, implicit ghost h: Map[Int, Bool])
+    returns (res: Bool)
+    requires own(m.held, h)
+    ensures own(m.held, res ? h[a := true] : h) && (res ==> !h[a])
+
+  free atomic proc unlock(m: Ref, a: Int, implicit ghost h: Map[Int, Bool])
+    requires own(m.held, h)
+    ensures own(m.held, h[a := false])
+
+  inv map_inv(m: Ref)
+    crashes forall a: Int :: {loc(a)} block(a) with m.tok lent m.out
+  {
+    exists h: Map[Int, Bool] ::
+      own(m.held, h) && own(m.out, h)
+      && (forall a: Int :: {loc(a)} !h[a] ==> block(a))
+  }
+
+  proc acquire(m: Ref, a: Int)
+    requires map_inv(m)
+    ensures map_inv(m) && block(a)
+    lends map_inv(m)[a]
+  {
+    unfold map_inv(m);
+    val res: Bool := try_lock(m, a);
+    if (res) {
+      lend map_inv(m)[a];
+    }
+    fold map_inv(m);
+    if (!res) {
+      acquire(m, a);
+    }
+  }
+
+  proc release(m: Ref, a: Int)
+    requires map_inv(m) && block(a)
+    ensures map_inv(m)
+    repays map_inv(m)[a]
+  {
+    unfold map_inv(m);
+    unlock(m, a);
+    repay map_inv(m)[a];
+    fold map_inv(m);
+  }
+}
+
+module Txn {
+  import Disk._
+  import LockMap._
+
+  // The acquired addresses, and their list xs of length n with indices xi.
+  field acquired: Set[Int]
+  field xs: Map[Int, Int]
+  field n: Int
+  ghost field xi: Map[Int, Int]
+
+  pred txn(t: Ref, s: Set[Int]) {
+    exists xs: Map[Int, Int], n: Int, xi: Map[Int, Int] ::
+      own(t.acquired, s) && own(t.xs, xs) && own(t.n, n) && own(t.xi, xi) && 0 <= n &&
+      (forall j: Int :: {xs[j]} 0 <= j && j < n ==> xi[xs[j]] == j && xs[j] in s) &&
+      (forall a: Int :: {a in s} a in s ==> 0 <= xi[a] && xi[a] < n && xs[xi[a]] == a)
+  }
+
+  proc begin()
+    returns (t: Ref)
+    ensures txn(t, {})
+  {
+    t := new(acquired: {}, xs: { j: Int :: 0 }, n: 0, xi: { a: Int :: -1 });
+    fold txn(t, {});
+  }
+
+  // Acquire: locks a unless the transaction holds it.
+  proc acquire(t: Ref, m: Ref, a: Int, implicit ghost s: Set[Int])
+    requires map_inv(m) && txn(t, s)
+    ensures map_inv(m) && txn(t, s ++ {a}) && (a in s ? true : block(a))
+    lends forall k: Int :: k == a && !(k in s) ==> map_inv(m)[k]
+  {
+    unfold txn(t, s);
+    val acq: Set[Int] := t.acquired;
+    if (!(a in acq)) {
+      LockMap.acquire(m, a);
+      val l: Map[Int, Int] := t.xs;
+      val c: Int := t.n;
+      ghost val ix: Map[Int, Int] := t.xi;
+      t.xs := l[c := a];
+      t.xi := ix[a := c];
+      t.n := c + 1;
+      t.acquired := acq ++ {a};
+    }
+    fold txn(t, s ++ {a});
+  }
+
+  // ReleaseAll: releases the listed addresses.
+  proc release_all(t: Ref, m: Ref, implicit ghost s: Set[Int])
+    requires map_inv(m) && txn(t, s)
+    requires forall a: Int :: {loc(a)} a in s ==> block(a)
+    ensures map_inv(m)
+    repays forall k: Int :: k in s ==> map_inv(m)[k]
+  {
+    unfold txn(t, s);
+    val xs: Map[Int, Int] := t.xs;
+    val n: Int := t.n;
+    ghost val xi: Map[Int, Int] := t.xi;
+    var i: Int := 0;
+    while (i < n)
+      invariant map_inv(m) && 0 <= i && i <= n
+      invariant forall j: Int :: {xs[j]} 0 <= j && j < n ==> xi[xs[j]] == j && xs[j] in s
+      invariant forall a: Int :: {a in s} a in s ==> 0 <= xi[a] && xi[a] < n && xs[xi[a]] == a
+      invariant forall a: Int :: {loc(a)} a in s && i <= xi[a] ==> block(a)
+      lends forall k: Int :: k in s && i <= xi[k] ==> map_inv(m)[k]
+    {
+      LockMap.release(m, xs[i]);
+      // The other addresses come later in the list.
+      assert forall a: Int :: {a in s} a in s && i <= xi[a] && a != xs[i] ==> i + 1 <= xi[a];
+      i := i + 1;
+    }
+  }
+
+  // Each crash point checks the lent parts of the addresses acquired so far. A loan over
+  // an implicit parameter needs its argument at the call.
+  proc write(m: Ref, a: Int, b: Int, x: Int)
+    requires map_inv(m) && a != b
+    ensures map_inv(m)
+  {
+    val t: Ref := begin();
+    ghost val s0: Set[Int] := {};
+    ghost val s1: Set[Int] := s0 ++ {a};
+    ghost val s2: Set[Int] := s1 ++ {b};
+    acquire(t, m, a, s0);
+    acquire(t, m, b, s1);
+    acquire(t, m, a, s2);
+    Disk.write(a, x);
+    Disk.write(b, x);
+    release_all(t, m, s2 ++ {a});
+  }
+}

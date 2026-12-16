@@ -2,5 +2,5 @@
   [Error] File "./loan_kept.rav", line 43, columns 4-15:
   43 |     acquire(l);
            ^^^^^^^^^^^
-  Type Error: This loan of Lock.lock_inv is outstanding when keep returns, which does not declare it with lends.
+  Verification Error: This loan may be outstanding on return, which the procedure does not declare with lends.
   [1]

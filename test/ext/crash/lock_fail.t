@@ -47,6 +47,10 @@
   86 |     acquire(l);
            ^^^^^^^^^^^
   Related Location: The crash part of this loan may not hold.
+  [Error] File "./lock_fail.rav", line 14, columns 11-17:
+  14 |     exists v: Int :: own(loc(0).blk, v) && v >= 0
+                  ^^^^^^
+  Related Location: No witness could be computed for v, so the value of the instance held since line 87 was used.
   [Error] File "./lock_fail.rav", line 14, columns 43-49:
   14 |     exists v: Int :: own(loc(0).blk, v) && v >= 0
                                                   ^^^^^^
