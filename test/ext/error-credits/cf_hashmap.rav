@@ -66,6 +66,12 @@ module CollFreeHashMap {
       assert Hash.IntListOps.proj1(hf'.hm) == v :: Hash.IntListOps.proj1((hmf.hfval).hm);
       
 
+      assert forall k: Int ::
+        in(k, v :: ns) == in(k, v :: Hash.IntListOps.proj1(hmf.hfval.hm)) with {
+        unfold in(k, v :: ns);
+        unfold in(k, v :: Hash.IntListOps.proj1(hmf.hfval.hm));
+      }
+
       if (hmf0.sval0 + 1 == hmf0.rval0) {
         // allocate extra memory
         inhale (forall hash: Int :: hmf.vsval0 <= hash < 2 * hmf.vsval0 ==> ( own((offset(x, hash)).cfHashMapVal, OptInt.none, 1.0)));

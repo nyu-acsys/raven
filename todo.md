@@ -2,11 +2,11 @@
 - [x] Keep pure conjunctions together when checking explicitly triggered quantified
     postconditions. Splitting can leave a goal without the term that triggers a
     needed fact (see `owner_same` in `test/daisynfs/indirect_fs.rav`).
-- [ ] Bound the unfolding of recursive function definitions: the definitional axiom of
-    a recursive `func` (e.g. `Pow.pow`, a former recursive `to_blkno`) triggers on every
-    application and creates the application at the recursive argument, an unbounded
-    matching loop that made unrelated checks time out. Limited functions (fuel) would
-    fix it.
+- [x] Bound automatic unfolding of recursive and mutually recursive functions.
+    Recursive calls in a defining equation use limited symbols to avoid matching
+    loops. Use `unfold f(args)` to expose the ordinary equation at a call site.
+- [ ] Support evaluation on concrete arguments without repeated explicit unfolds,
+    including list literals built by concatenation and calls through local bindings.
 - [ ] Consider opaque functions (or a way to hide a definition outside of a scope):
     a large pure invariant in scope made crash checks time out; wrapping it in a pure
     predicate (`valid_tx`) works around it.

@@ -258,11 +258,29 @@ let with_inline_uses (spec : Stmt.spec) =
       in
       { spec with spec_error = spec.spec_error @ errors }
 
-(* [callable] with [with_inline_uses] applied to its contract and statements. *)
+(* Resolve function unfolds after all bodies have been typed. An explicit
+   equation exposes ordinary applications, including the recursive calls. *)
 let rewrite_inline_uses (callable : Callable.t) =
   let open Rewriter.Syntax in
   let rec stmt (s : Stmt.t) =
     match s.stmt_desc with
+    | Basic (Use { use_kind = Unfold; use_name; use_args; _ }) ->
+        let+ fn = Rewriter.find_and_reify_callable use_name in
+        begin match fn with
+        | {
+         call_decl = { call_decl_kind = Func; _ } as decl;
+         call_def = FuncDef { func_body = Some body };
+        } ->
+            let loc = s.stmt_loc in
+            let lhs =
+              Expr.mk_app ~loc ~typ:(Callable.return_type decl) (Var use_name) use_args
+            in
+            let rhs =
+              Option.value_exn (Rewriter.instantiate_func_body decl body use_args)
+            in
+            Stmt.mk_assume_expr ~loc (Expr.mk_eq ~loc lhs rhs)
+        | _ -> s
+        end
     | Basic (Spec (kind, spec)) ->
         let+ spec = with_inline_uses spec in
         { s with stmt_desc = Basic (Spec (kind, spec)) }

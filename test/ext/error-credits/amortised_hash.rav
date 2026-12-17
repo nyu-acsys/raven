@@ -107,10 +107,15 @@ module Hash {
     }
   }
 
+  lemma lookup_cons(mp: HashMap, b: Int)
+    ensures forall v: Int, k: Int :: {lookUpHashMap((v,b) :: mp, k)}
+      lookUpHashMap((v,b) :: mp, k) == (v == k ? OptInt.some(b) : lookUpHashMap(mp, k))
+  {}
+
   lemma coll_free_mp_ins(mp: HashMap, b: Int)
     requires coll_free(mp) && !IntListOps.IntListT.in(b, IntListOps.proj2(mp))
     ensures forall v: Int :: coll_free( (v,b) :: mp)
-  { }
+  { lookup_cons(mp, b); }
 
 
   // Equal lengths yield equal credit amounts without expanding the potential.
@@ -167,6 +172,7 @@ module Hash {
       mp' := (v, b) :: mp0;
 
       coll_free_mp_ins(mp, b);
+      lookup_cons(mp, b);
 
       ret := b;
     } else {

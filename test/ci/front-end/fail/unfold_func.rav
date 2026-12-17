@@ -1,0 +1,21 @@
+interface I {
+  func f(x: Int) returns (r: Int)
+}
+
+module M :> I {
+  func f(x: Int) returns (r: Int) { x + 1 }
+}
+
+lemma hidden() {
+  unfold M.f(0);
+}
+
+func g(x: Int) returns (r: Int) { x }
+
+lemma witnesses() {
+  unfold g(0)[y := x];
+}
+
+lemma folded() {
+  fold g(0);
+}

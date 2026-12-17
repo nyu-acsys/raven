@@ -74,7 +74,45 @@ let define_datatypes (fully_qual_names_and_typs : (qual_ident * Ast.Module.type_
 
   State.return ()
 
-let check_callable ~check_procedure (fully_qual_name : qual_ident)
+(* A recursive call in a definition must not trigger another unfolding. Group
+   only body references: contracts and auto lemmas can join unrelated functions. *)
+let limited_functions symbols =
+  let module Graph = Dependencies.Graph in
+  let bodies =
+    List.filter_map symbols ~f:(function
+      | ( name,
+          Module.CallDef
+            {
+              call_decl = { call_decl_kind = Func; _ };
+              call_def = FuncDef { func_body = Some body };
+            } ) ->
+          Some (name, body)
+      | _ -> None)
+  in
+  let names = Set.of_list (module QualIdent) (List.map bodies ~f:fst) in
+  let graph =
+    List.fold bodies ~init:Graph.empty ~f:(fun graph (name, body) ->
+        Graph.add_edges graph name (Set.inter names (Expr.symbols body)))
+  in
+  let limited name =
+    let base = QualIdent.unqualify name in
+    QualIdent.make (QualIdent.path name)
+      (Ident.with_name base (Ident.name base ^ "$limited"))
+  in
+  List.fold (Graph.topsort graph)
+    ~init:(Map.empty (module QualIdent))
+    ~f:(fun groups -> function
+      | [ f ] when not (Set.mem (Graph.succs graph f) f) -> groups
+      | group ->
+          let subst =
+            Map.of_alist_exn
+              (module QualIdent)
+              (List.map group ~f:(fun name -> (name, limited name)))
+          in
+          List.fold group ~init:groups ~f:(fun groups name ->
+              Map.set groups ~key:name ~data:subst))
+
+let check_callable ~check_procedure ~limited (fully_qual_name : qual_ident)
     (callable : Ast.Callable.t) : unit t =
   let open State.Syntax in
   let call_decl = callable.call_decl in
@@ -138,6 +176,24 @@ let check_callable ~check_procedure (fully_qual_name : qual_ident)
       match call_decl.call_decl_kind with
       | Pred | Invariant -> State.return ()
       | _ ->
+          let* expr =
+            match Map.find limited fully_qual_name with
+            | None -> State.return expr
+            | Some subst ->
+                let app name =
+                  Expr.mk_app ~typ:(Expr.to_type expr) (Var name)
+                    (List.map call_decl.call_decl_formals ~f:Expr.from_var_decl)
+                in
+                let full = app fully_qual_name in
+                let restricted = app (Map.find_exn subst fully_qual_name) in
+                (* Only an independently occurring full application activates the link. *)
+                let+ () =
+                  assume_expr
+                    (Expr.mk_binder Forall call_decl.call_decl_formals ~trigs:[ [ full ] ]
+                       (Expr.mk_eq full restricted))
+                in
+                Expr.subst_idents subst expr
+          in
           let spec_expr =
             let extra_validInhale_trigs =
               let qual_ident_suffix = QualIdent.unqualify fully_qual_name in
@@ -380,10 +436,31 @@ let declare_and_check_dep ~check_procedure (tbl : SymbolTbl.t) (g : Dependencies
     | _ -> assert false
   in
 
+  let dep_sym = List.map dep ~f:(fun qual_name -> (qual_name, reify tbl qual_name)) in
+
+  let macros =
+    List.filter_map dep_sym ~f:(function
+      | qual_name, Module.CallDef callable when is_macro g qual_name callable ->
+          Some (qual_name, callable)
+      | _ -> None)
+  in
+  let is_macro_name qual_name =
+    List.exists macros ~f:(fun (q, _) -> QualIdent.equal q qual_name)
+  in
+
+  let dep_sym_fn =
+    List.filter dep_sym ~f:(function
+      | qual_name, Module.CallDef { call_def = FuncDef _; _ } ->
+          not (is_macro_name qual_name)
+      | _ -> false)
+  in
+
+  let limited = limited_functions dep_sym_fn in
   let check_member qual_name symbol =
     (* Logs.info (fun m -> m "Checking: %a" QualIdent.pr qual_name); *)
     match symbol with
-    | Module.CallDef callable -> check_callable ~check_procedure qual_name callable
+    | Module.CallDef callable ->
+        check_callable ~check_procedure ~limited qual_name callable
     | TypeDef typ -> define_type qual_name typ
     | VarDef var_def -> (
         let* _ = write (mk_declare_const qual_name var_def.var_decl.var_type) in
@@ -407,28 +484,13 @@ let declare_and_check_dep ~check_procedure (tbl : SymbolTbl.t) (g : Dependencies
           ("Unsupported symbol: " ^ Symbol.to_string symbol)
   in
 
-  let dep_sym = List.map dep ~f:(fun qual_name -> (qual_name, reify tbl qual_name)) in
-
-  let macros =
-    List.filter_map dep_sym ~f:(function
-      | qual_name, Module.CallDef callable when is_macro g qual_name callable ->
-          Some (qual_name, callable)
-      | _ -> None)
-  in
-  let is_macro_name qual_name =
-    List.exists macros ~f:(fun (q, _) -> QualIdent.equal q qual_name)
-  in
-
-  let dep_sym_fn =
-    List.filter dep_sym ~f:(function
-      | qual_name, Module.CallDef { call_def = FuncDef _; _ } ->
-          not (is_macro_name qual_name)
-      | _ -> false)
-  in
-
   let* _ =
     State.List.iter dep_sym_fn ~f:(fun (qual_name, sym) ->
-        with_owners [ qual_name ] (declare_fn qual_name sym))
+        with_owners [ qual_name ]
+          (let* () = declare_fn qual_name sym in
+           match Map.find limited qual_name with
+           | None -> State.return ()
+           | Some subst -> declare_fn (Map.find_exn subst qual_name) sym))
   in
 
   let data_types =

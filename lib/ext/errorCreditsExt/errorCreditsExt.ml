@@ -601,101 +601,12 @@ module ErrorCreditsExt (Cont : Ext) = struct
     | EC_RandFn is_init, [ lhs_expr; n_expr; ec_expr; errFn_arg; errFn_def ] ->
         let havoc_stmt = Stmt.mk_havoc ~loc ~is_init (Expr.to_qual_ident lhs_expr) in
 
-        (* Here, we are collecting all the free variables occuring in `errFn_def`; these will need to be provided as arguments to the `sumToN()` function that we must define. We also build a renaming_map to be able to easily alpha_rename the body for the function definition. *)
-        let* err_expr_var_decls, sum_func_arg_var_decls, sum_func_arg_renaming_map =
-          let err_expr_locals = Expr.local_vars errFn_def in
-          let err_expr_locals = Set.remove err_expr_locals (Expr.to_ident errFn_arg) in
-          let err_expr_locals = Expr.to_ident errFn_arg :: Set.to_list err_expr_locals in
-
-          let* err_expr_var_decls =
-            Rewriter.List.map err_expr_locals ~f:(fun v ->
-                let+ var_def = Rewriter.find_and_reify_var (QualIdent.from_ident v) in
-                var_def.var_decl)
-          in
-
-          (* redefined err_expr_locals for uniqueness *)
-          let func_arg_var_decls =
-            List.map err_expr_var_decls ~f:(fun var_decl ->
-                let new_var_name = Ident.fresh loc var_decl.var_name.ident_name in
-                Logs.debug (fun m -> m "Loop old_var_name: %a" Ident.pr var_decl.var_name);
-                Logs.debug (fun m -> m "Loop new_var_name: %a" Ident.pr new_var_name);
-                let new_new_var_name = Ident.fresh loc var_decl.var_name.ident_name in
-                Logs.debug (fun m ->
-                    m "Loop new_new_var_name: %a" Ident.pr new_new_var_name);
-                { var_decl with var_name = new_var_name })
-          in
-
-          let func_arg_renaming_map =
-            List.fold2_exn err_expr_var_decls func_arg_var_decls
-              ~init:(Map.empty (module QualIdent))
-              ~f:(fun map old_var_decl new_var_decl ->
-                Map.add_exn map
-                  ~key:(QualIdent.from_ident old_var_decl.var_name)
-                  ~data:(Expr.from_var_decl new_var_decl))
-          in
-
-          Rewriter.return (err_expr_var_decls, func_arg_var_decls, func_arg_renaming_map)
+        let ind_arg = Type.mk_var_decl ~loc (Ident.fresh loc "i") Type.int in
+        let i = Expr.from_var_decl ind_arg in
+        let error_at_i =
+          Expr.alpha_renaming errFn_def
+            (Map.singleton (module QualIdent) (Expr.to_qual_ident errFn_arg) i)
         in
-
-        let* sum_func_name =
-          let+ proc_name = Rewriter.current_scope_id in
-          Ident.fresh_member ~owned:false loc
-            (proc_name.qual_base.ident_name ^ "$errFnSumToN")
-        in
-
-        (* Define the function declaration for the `errFnSumToN` function *)
-        let sum_func_decl =
-          Callable.mk_call_decl ~kind:Func ~name:sum_func_name ~loc
-            ~formals:sum_func_arg_var_decls
-            ~returns:[ Type.mk_var_decl ~loc (Ident.fresh loc "ret") Type.real ]
-            ()
-        in
-
-        (* Define function body *)
-        let sum_func_body =
-          let ind_arg = List.hd_exn sum_func_arg_var_decls in
-
-          (* e < 0 ? 0 : sum_func(e-1, ...) + errFn_def *)
-          Expr.mk_ite ~loc
-            (Expr.mk_app ~loc ~typ:Type.bool Lt
-               [ Expr.from_var_decl ind_arg; Expr.mk_int 0 ])
-            (Expr.mk_real ~loc 0.0)
-            (Expr.mk_app ~loc ~typ:Type.real Plus
-               [
-                 Expr.mk_app ~loc ~typ:Type.real
-                   (Expr.Var (QualIdent.from_ident sum_func_name))
-                   (Expr.mk_app ~loc ~typ:Type.int Minus
-                      [ Expr.from_var_decl ind_arg; Expr.mk_int 1 ]
-                   :: List.map (List.tl_exn sum_func_arg_var_decls) ~f:Expr.from_var_decl
-                   );
-                 Expr.alpha_renaming errFn_def sum_func_arg_renaming_map;
-               ])
-        in
-
-        (* Put them together to build symbol *)
-        let sum_func_symbol =
-          let call_def =
-            Callable.
-              {
-                call_decl = sum_func_decl;
-                call_def = FuncDef { func_body = Some sum_func_body };
-              }
-          in
-          Module.CallDef call_def
-        in
-
-        let* () =
-          Rewriter.Logs.debug (fun printers m ->
-              m
-                "ErrorCreditsExt.rewrite_basic_stmt_ext: Pre-typecheck sum_func_symbol:\n\
-                \ %a"
-                printers.pr_symbol sum_func_symbol)
-        in
-
-        (* Add the function symbol to the symbolTbl *)
-        let* _ = Rewriter.introduce_typecheck_symbol' ~loc sum_func_symbol in
-
-        let* sum_func_qi = Rewriter.resolve (QualIdent.from_ident sum_func_name) in
 
         (* ```exhale forall ind_arg: Int :: errFn_def(ind) >= 0.0``` *)
         let check_valid_stmt1 =
@@ -706,22 +617,14 @@ module ErrorCreditsExt (Cont : Ext) = struct
               "Error function should always be greater than or equal to 0" )
           in
 
-          let ind_arg = List.hd_exn sum_func_arg_var_decls in
-          let renaming_map =
-            Map.add_exn
-              (Map.empty (module QualIdent))
-              ~key:(Expr.to_qual_ident errFn_arg)
-              ~data:(Expr.from_var_decl ind_arg)
-          in
-
           Stmt.mk_exhale_expr ~loc ~cmnt:"EC_RandFn positivity check"
             ~spec_error:[ Stmt.mk_const_spec_error error ]
             (Expr.mk_binder ~loc ~typ:Type.bool Forall [ ind_arg ]
-               (Expr.mk_app ~loc ~typ:Type.bool Geq
-                  [ Expr.alpha_renaming errFn_def renaming_map; Expr.mk_real 0.0 ]))
+               (Expr.mk_app ~loc ~typ:Type.bool Geq [ error_at_i; Expr.mk_real 0.0 ]))
         in
 
-        (* ```exhale errFnSumToN(n-1, <env_vars>) == ec_expr```  *)
+        (* Keep the prefix sums local to this check. Their recurrence must
+           unfold through the whole sample space, including symbolic bounds. *)
         let check_valid_stmt2 =
           let error =
             ( Error.Verification
@@ -730,17 +633,34 @@ module ErrorCreditsExt (Cont : Ext) = struct
               "Error function does not preserve expected error; function defined \
                incorrectly" )
           in
+          let sums =
+            Type.mk_var_decl ~loc (Ident.fresh loc "sums") (Type.map Type.int Type.real)
+          in
+          let prefix = Expr.mk_maplookup ~loc (Expr.from_var_decl sums) in
+          let prev e = Expr.mk_app ~loc ~typ:Type.int Minus [ e; Expr.mk_int 1 ] in
+          let recurrence =
+            Expr.mk_binder ~loc Forall [ ind_arg ]
+              ~trigs:[ [ prefix i ] ]
+              (Expr.mk_impl ~loc
+                 (Expr.mk_and ~loc
+                    [
+                      Expr.mk_app ~loc ~typ:Type.bool Leq [ Expr.mk_int 0; i ];
+                      Expr.mk_app ~loc ~typ:Type.bool Lt [ i; n_expr ];
+                    ])
+                 (Expr.mk_eq ~loc (prefix i)
+                    (Expr.mk_app ~loc ~typ:Type.real Plus [ prefix (prev i); error_at_i ])))
+          in
+          let base = Expr.mk_eq ~loc (prefix (Expr.mk_int (-1))) (Expr.mk_real 0.0) in
+          let mean =
+            Expr.mk_app ~typ:Type.real ~loc Div
+              [ prefix (prev n_expr); Expr.mk_to_real ~loc n_expr ]
+          in
           Stmt.mk_exhale_expr ~loc ~cmnt:"EC_RandFn validity check"
             ~spec_error:[ Stmt.mk_const_spec_error error ]
-            (Expr.mk_eq ~loc
-               (Expr.mk_app ~typ:Type.real ~loc Div
-                  [
-                    Expr.mk_app ~typ:Type.real ~loc (Expr.Var sum_func_qi)
-                      (Expr.mk_app ~loc ~typ:Type.int Minus [ n_expr; Expr.mk_int 1 ]
-                      :: List.map (List.tl_exn err_expr_var_decls) ~f:Expr.from_var_decl);
-                    Expr.mk_to_real ~loc n_expr;
-                  ])
-               ec_expr)
+            (Expr.mk_binder ~loc Forall [ sums ]
+               (Expr.mk_impl ~loc
+                  (Expr.mk_and ~loc [ base; recurrence ])
+                  (Expr.mk_eq ~loc mean ec_expr)))
         in
 
         (* ```exhale own(ec_ref, ec_field, Fraction.frac(ec_expr))``` *)

@@ -914,47 +914,56 @@ and check_field_read (fr_desc : Stmt.field_read_desc) (call_decl : Callable.call
       (Stmt.FieldRead field_read_desc, disam_tbl)
   end
 
-(** A fold or unfold of a predicate. *)
+(** A fold or unfold of a resource, or a single unfolding of a function. *)
 and check_use (use_desc : Stmt.use_desc) (call_decl : Callable.call_decl)
     (stmt_loc : location) (disam_tbl : DisambiguationTbl.t) :
     (Stmt.basic_stmt_desc * DisambiguationTbl.t) t =
   let open Rewriter.Syntax in
+  let* name = disambiguate_ident use_desc.use_name disam_tbl in
+  let* args =
+    Rewriter.List.map use_desc.use_args ~f:(fun e -> disambiguate_expr e disam_tbl)
+  in
+  let* resolved =
+    CallResolution.resolve_opt ~check_expr:ExprTyping.check
+      ~claimed_location:ExprTyping.claimed_location ~loc:stmt_loc ~name ~args
+      ~expected:(Type.set_ghost true Type.any)
+      ~only_calls:true ()
+  in
   let* use_name, symbol =
-    let* id = disambiguate_ident use_desc.use_name disam_tbl in
-    (* `fold M.p(x)` for an uninstantiated functor `M`, or `fold p(x)` with `p`
-           imported from one: the instance is inferred from the arguments, as for
-           `M.p`. *)
-    ImplicitInstantiation.resolve_or_implicit id ~on_miss:(fun () ->
-        let* args =
-          Rewriter.List.map use_desc.use_args ~f:(fun e -> disambiguate_expr e disam_tbl)
-        in
-        let* imported = Rewriter.find_import_target id in
-        let candidate = Base.Option.value imported ~default:id in
-        ImplicitInstantiation.try_resolve_implicit_instantiation
-          ~check_expr:ExprTyping.check ~claimed_location:ExprTyping.claimed_location
-          ~loc:stmt_loc ~qual_ident:candidate ~arg_exprs:args ~only_calls:true
-          ~expected_typ:(Type.perm |> Type.set_ghost true)
-          ())
+    match resolved with
+    | Some (Symbol (name, symbol, _)) -> Rewriter.return (name, symbol)
+    | Some (Primitive _) -> expected_predicate_error stmt_loc name
+    | None -> Rewriter.resolve_and_find name
   in
   let* symbol = Rewriter.Symbol.reify symbol in
+  match symbol with
+  | CallDef
+      {
+        call_decl = { call_decl_kind = Func; _ } as decl;
+        call_def = FuncDef { func_body };
+      }
+    when Poly.(use_desc.use_kind = Unfold) ->
+      if Option.is_none func_body then
+        Error.type_error stmt_loc
+          ("Cannot unfold abstract function " ^ QualIdent.to_string_user use_name);
+      if not (List.is_empty use_desc.use_witnesses_or_binds) then
+        Error.type_error stmt_loc "A function unfold cannot bind witnesses";
+      let+ use_args = ExprTyping.check_args stmt_loc true decl args in
+      if List.length decl.call_decl_formals <> List.length use_args then
+        Error.type_error stmt_loc "A function unfold requires all arguments";
+      (Stmt.Use { use_desc with use_name; use_args }, disam_tbl)
+  | CallDef
+      {
+        call_decl = { call_decl_kind = Pred | Invariant; _ } as pred_decl;
+        call_def = FuncDef { func_body };
+      } ->
+      check_resource_use use_desc call_decl stmt_loc disam_tbl use_name args
+        (Symbol.kind symbol) pred_decl func_body
+  | _ -> expected_predicate_error stmt_loc use_name
 
-  let pred_decl, pred_def =
-    match symbol with
-    | CallDef
-        {
-          call_decl = { call_decl_kind = Pred; _ } as pred_decl;
-          call_def = FuncDef { func_body = pred_def };
-        } ->
-        (pred_decl, pred_def)
-    | CallDef
-        {
-          call_decl = { call_decl_kind = Invariant; _ } as pred_decl;
-          call_def = FuncDef { func_body = pred_def };
-        } ->
-        (pred_decl, pred_def)
-    | _ -> expected_predicate_error stmt_loc use_name
-  in
-
+and check_resource_use (use_desc : Stmt.use_desc) call_decl stmt_loc disam_tbl use_name
+    use_args kind pred_decl pred_def =
+  let open Rewriter.Syntax in
   let () =
     if
       Poly.(use_desc.use_kind = Fold)
@@ -977,13 +986,7 @@ and check_use (use_desc : Stmt.use_desc) (call_decl : Callable.call_decl)
     in
     match ty_opt with
     | Some ty -> TypeExpr.check ty
-    | _ ->
-        unknown_existential_error (Ident.to_loc ident) ident (Symbol.kind symbol)
-          use_desc.use_name
-  in
-
-  let* use_args =
-    Rewriter.List.map use_desc.use_args ~f:(fun expr -> disambiguate_expr expr disam_tbl)
+    | _ -> unknown_existential_error (Ident.to_loc ident) ident kind use_desc.use_name
   in
 
   let* use_args = ExprTyping.check_args stmt_loc true pred_decl use_args in

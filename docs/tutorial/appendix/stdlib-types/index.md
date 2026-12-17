@@ -64,8 +64,20 @@ func sum(l: List[Int]) returns (r: Int)
 }
 ```
 
-Raven unfolds the definitions of such functions automatically, so facts about concrete lists,
-such as `sum(1 :: 2 :: nil) == 3`, hold without further proof.
+Raven automatically unfolds a recursive function one step at each application that appears
+in a proof. The recursive call introduced by that step doesn't itself trigger another step.
+This also applies to calls between mutually recursive functions.
+
+Use `unfold` to give the solver the defining equation at particular arguments. Suppose
+`l` has at least two elements. The following step exposes `sum(l.tl)`, so automatic
+unfolding can reach the second element.
+
+```raven
+unfold sum(l)
+assert sum(l) == l.hd + l.tl.hd + sum(l.tl.tl)
+```
+
+For an arbitrary list, prove the recursive case by calling a lemma on the tail.
 
 ## Sequences {#sec:stdlib-seq}
 

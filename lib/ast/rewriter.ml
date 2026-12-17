@@ -2781,6 +2781,21 @@ let find_and_reify_callable name : (AstDef.Callable.t, 'a) t_ext =
       Error.type_error (QualIdent.to_loc name)
         (Printf.sprintf "Expected callable but found %s" (AstDef.Symbol.kind symbol))
 
+let instantiate_func_body (decl : AstDef.Callable.call_decl) body args =
+  match Base.List.zip decl.call_decl_formals args with
+  | Unequal_lengths -> None
+  | Ok parameters ->
+      let substitutions =
+        Base.List.fold parameters
+          ~init:(Map.empty (module QualIdent))
+          ~f:(fun map (parameter, arg) ->
+            Map.set map
+              ~key:(QualIdent.from_ident parameter.AstDef.Type.var_name)
+              ~data:arg)
+      in
+      Some
+        (AstDef.Expr.freshen_bound_vars (AstDef.Expr.alpha_renaming body substitutions))
+
 (* Callers guard recursive expansion; contracts and extension checks stay visible. *)
 let inline_func_body name args : (AstDef.expr option, 'a) t_ext =
   let open Syntax in
@@ -2798,21 +2813,7 @@ let inline_func_body name args : (AstDef.expr option, 'a) t_ext =
      } as decl;
    call_def = FuncDef { func_body = Some body };
   } ->
-      begin match Base.List.zip decl.call_decl_formals args with
-      | Unequal_lengths -> None
-      | Ok parameters ->
-          let substitutions =
-            Base.List.fold parameters
-              ~init:(Map.empty (module QualIdent))
-              ~f:(fun map (parameter, arg) ->
-                Map.set map
-                  ~key:(QualIdent.from_ident parameter.AstDef.Type.var_name)
-                  ~data:arg)
-          in
-          Some
-            (AstDef.Expr.freshen_bound_vars
-               (AstDef.Expr.alpha_renaming body substitutions))
-      end
+      instantiate_func_body decl body args
   | _ -> None
 
 let find_and_reify_field name : (AstDef.Module.field_def, 'a) t_ext =

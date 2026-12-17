@@ -129,7 +129,9 @@ module UnionFind[PA: IntPArray] : Library.Type {
     requires repr(r, x1) == x1 && repr(r, x2) == x2
     requires rnk >= r.rnk[x2] && (x1 == x2 || r.rnk[x1] < rnk)
     ensures valid_rep(uf_rep(r.par[x1 := x2], r.rnk[x2 := rnk], r.len))
-  {}
+  {
+    unfold repr(r, x2);
+  }
 
   // Linking the root x1 below the root of x2, which then gets rank rnk.
   lemma repr_union_ind(r: R, x1: Int, x2: Int, rnk: Int, y: Int)
@@ -142,6 +144,9 @@ module UnionFind[PA: IntPArray] : Library.Type {
       repr(r, x2) == repr(uf_rep(r.par[x1 := repr(r, x2)], r.rnk[repr(r, x2) := rnk], r.len), y)
     decreases remaining(r, y)
   {
+    unfold repr(r, repr(r, x2));
+    unfold repr(r, x1);
+    unfold repr(uf_rep(r.par[x1 := repr(r, x2)], r.rnk[repr(r, x2) := rnk], r.len), y);
     if (0 <= y < r.len && r.par[y] != y) {
       repr_union_ind(r, x1, x2, rnk, r.par[y]);
     }

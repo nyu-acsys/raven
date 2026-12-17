@@ -280,10 +280,10 @@ S is an instance of the sealed module ListStack, which exposes only the members 
 Stack`. So `Client` can't depend on the list representation, and `ListStack` can switch to a
 different one without breaking it, as long as it still proves `Stack`'s lemmas.
 
-Sealing also helps verification performance. With `:`, the body of every `func` reaches the
-SMT solver as a definition axiom in every proof that mentions the `func`. For recursive functions,
-such axioms can make the solver unfold definitions over and over. A sealed functor's clients see
-only the interface's lemmas, with the triggers its author chose for them.
+Sealing also helps verification performance. With `:`, a proof that mentions a function
+can bring its whole definition into the solver. When the interface leaves the function
+abstract, sealing lets clients reason from its contract and the interface's lemmas alone.
+Clients cannot use `unfold` to access the hidden definition.
 
 Every instance of a sealed functor is sealed, whether it is declared explicitly as above,
 inferred from a call ({{ref sec:implicit-functor-instantiation}}), or written as a type such as
