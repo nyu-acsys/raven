@@ -1,0 +1,7 @@
+include "e.rav"
+
+module D {
+  import E.one
+
+  func two() returns (r: Int) { one() + one() }
+}

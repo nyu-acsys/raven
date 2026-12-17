@@ -442,62 +442,59 @@ let focus_of members groups (name : string) : Backend.CheckerContext.focus =
     are recorded in [includes], the spelling of their tokens in [tokens]. *)
 let parse_program ?(free = false) ?tokens ~includes ~diagnostics config file_names :
     Ast.Module.t =
-  let rec parse_prog parsed to_parse prog =
-    match to_parse with
-    | [] -> prog
-    | (file_dir, file_name, is_free) :: to_parse1 ->
-        if not (Set.mem parsed file_name) then (
-          Logs.debug (fun m -> m "raven.parse_prog: Parsing file %s." file_name);
-          let inchan, lexbuf =
-            try stream_of_file file_name
-            with Sys_error _ ->
-              let loc =
-                Hashtbl.find includes file_name |> Option.value ~default:Loc.dummy
-              in
-              Error.error loc
-                (Printf.sprintf "Cannot find file '%s' (referenced by an include)"
-                   file_name)
-          in
-          let new_includes, md =
-            parse_cu ?tokens ~diagnostics ~includes file_dir Predefs.prog_ident lexbuf
-          in
-
-          if config.strict then warn_free_usage ~diagnostics md;
-
-          Stdio.In_channel.close inchan;
-
-          let md =
-            (* [is_free] here is set unconditionally for every `include`d file (see
-               [parse_cu]) -- there is no `free include` syntax -- so this is the
-               compiler's decision, not the user's, and uses [set_unit_free] for the
-               same reason the standard library below does. Marking it [UserFree]
-               instead used to let a module implementing an interface from an included
-               file skip both halves of the conformance check. *)
-            if is_free then Ast.Module.set_unit_free md else md
-          in
-
-          let parsed = Set.add parsed file_name in
-
-          let to_parse2 = to_parse1 @ new_includes in
-          parse_prog parsed to_parse2 (merge_prog md prog))
-        else (
-          Logs.debug (fun m -> m "raven.parse_prog: Skipping file %s." file_name);
-          parse_prog parsed to_parse1 prog)
+  let parse_file (file_dir, file_name, is_free) =
+    Logs.debug (fun m -> m "raven.parse_prog: Parsing file %s." file_name);
+    let inchan, lexbuf =
+      try stream_of_file file_name
+      with Sys_error _ ->
+        let loc = Hashtbl.find includes file_name |> Option.value ~default:Loc.dummy in
+        Error.error loc
+          (Printf.sprintf "Cannot find file '%s' (referenced by an include)" file_name)
+    in
+    let new_includes, md =
+      parse_cu ?tokens ~diagnostics ~includes file_dir Predefs.prog_ident lexbuf
+    in
+    if config.strict then warn_free_usage ~diagnostics md;
+    Stdio.In_channel.close inchan;
+    let md =
+      (* [is_free] here is set unconditionally for every `include`d file (see
+         [parse_cu]) -- there is no `free include` syntax -- so this is the compiler's
+         decision, not the user's, and uses [set_unit_free] for the same reason the
+         standard library below does. Marking it [UserFree] instead used to let a module
+         implementing an interface from an included file skip both halves of the
+         conformance check. *)
+      if is_free then Ast.Module.set_unit_free md else md
+    in
+    (new_includes, md)
   in
-
-  parse_prog
-    (Set.empty (module String))
-    (List.rev_map
-       ~f:(fun file_name ->
-         let norm_dir = normalizeFilename (Unix.getcwd ()) config.base_dir in
-         let norm_file_name = normalizeFilename norm_dir file_name in
-         let file_dir =
-           if String.(config.base_dir <> "") then norm_dir
-           else Stdlib.Filename.dirname norm_file_name
-         in
-         (file_dir, file_name, free))
-       file_names)
-    empty_prog
+  (* Depth first, so that each file follows those it includes; [mds] is in reverse. *)
+  let rec visit (parsed, mds) ((_, file_name, _) as file) =
+    if Set.mem parsed file_name then (
+      Logs.debug (fun m -> m "raven.parse_prog: Skipping file %s." file_name);
+      (parsed, mds))
+    else
+      let new_includes, md = parse_file file in
+      let parsed, mds =
+        List.fold new_includes ~init:(Set.add parsed file_name, mds) ~f:visit
+      in
+      (parsed, md :: mds)
+  in
+  let file_of_name file_name =
+    let norm_dir = normalizeFilename (Unix.getcwd ()) config.base_dir in
+    let norm_file_name = normalizeFilename norm_dir file_name in
+    let file_dir =
+      if String.(config.base_dir <> "") then norm_dir
+      else Stdlib.Filename.dirname norm_file_name
+    in
+    (file_dir, file_name, free)
+  in
+  let _, mds =
+    List.fold
+      (List.map file_names ~f:file_of_name)
+      ~init:(Set.empty (module String), [])
+      ~f:visit
+  in
+  List.fold mds ~init:empty_prog ~f:(fun prog md -> merge_prog md prog)
 
 (** Checks the parsed program [md]. [extension_mode] picks the `--extension` chain:
     [`Explicit ext] uses [ext] outright; [`Auto] detects it from the program's own

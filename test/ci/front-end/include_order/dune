@@ -1,0 +1,6 @@
+(cram
+ (deps
+  %{bin:raven}
+  %{project_root}/lib/library/resource_algebra.rav
+  (:rav
+   (glob_files_rec *.rav))))

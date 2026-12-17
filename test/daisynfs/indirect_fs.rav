@@ -9,8 +9,8 @@
 // of a transaction keeps the blocks it has not read.
 
 include "inode_fs.rav"
-include "pos.rav"
 include "ind_block.rav"
+include "pos.rav"
 
 // One durable ghost location per block number, with the block's ghost value.
 module FsGhost {

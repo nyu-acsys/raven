@@ -1,0 +1,3 @@
+module E {
+  func one() returns (r: Int) { 1 }
+}

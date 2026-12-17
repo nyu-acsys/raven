@@ -1,0 +1,9 @@
+// d.rav depends on e.rav, which another include reaches first: each file still follows
+// the files it includes.
+include "x.rav"
+include "y.rav"
+include "z.rav"
+
+lemma two()
+  ensures D.two() == 2
+{}
