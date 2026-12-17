@@ -64,9 +64,19 @@ func sum(l: List[Int]) returns (r: Int)
 }
 ```
 
-Raven automatically unfolds a recursive function one step at each application that appears
-in a proof. The recursive call introduced by that step doesn't itself trigger another step.
-This also applies to calls between mutually recursive functions.
+By default, Raven unfolds a recursive function one step at each application that appears
+in a proof. This also applies to calls between mutually recursive functions.
+
+When the function declares a `decreases` clause, Raven can follow known values further.
+For example, `sum` decreases on the list itself. Given `val l: List[Int] := <|1, 2|>`,
+Raven can prove `sum(l) == 3`. Even with symbolic elements and an unknown tail `xs`,
+it can use the two visible constructors to prove
+`sum(x :: y :: xs) == x + y + sum(xs)`.
+
+Raven looks for a known value or constructor for **each parameter mentioned in the
+measure**. Other parameters can stay symbolic. For instance, a power function with
+`decreases n` can evaluate `power(x, 3)` for an arbitrary base `x`. This is a solver
+heuristic. Deep computations may need help.
 
 Use `unfold` to give the solver the defining equation at particular arguments. Suppose
 `l` has at least two elements. The following step exposes `sum(l.tl)`, so automatic

@@ -208,10 +208,8 @@ let check ~branch_timeout ~join_paths tbl name (callable : Callable.t) body proc
   let open State.Syntax in
   let has_cut = ResourceProgram.has_cut body in
   let check joined_before_cut =
-    let* () = CheckerContext.renew_solver name in
-    CheckerContext.with_scope
-      (let* () = CheckerContext.start_procedure in
-       let* focus = CheckerContext.focused_assertion in
+    CheckerContext.with_procedure name
+      (let* focus = CheckerContext.focused_assertion in
        let* () =
          CheckerContext.write_comment
            (Stdlib.Format.asprintf "Symbolic execution of %a" QualIdent.pr name)

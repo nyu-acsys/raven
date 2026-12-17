@@ -187,12 +187,22 @@ let check_callable ~check_procedure ~limited (fully_qual_name : qual_ident)
                 let full = app fully_qual_name in
                 let restricted = app (Map.find_exn subst fully_qual_name) in
                 (* Only an independently occurring full application activates the link. *)
-                let+ () =
+                let* () =
                   assume_expr
                     (Expr.mk_binder Forall call_decl.call_decl_formals ~trigs:[ [ full ] ]
                        (Expr.mk_eq full restricted))
                 in
-                Expr.subst_idents subst expr
+                let body = Expr.subst_idents subst expr in
+                let+ () =
+                  map_state ~f:(fun ctx ->
+                      {
+                        ctx with
+                        literal_rules =
+                          LiteralUnfolding.register ctx.literal_rules fully_qual_name
+                            call_decl restricted body;
+                      })
+                in
+                body
           in
           let spec_expr =
             let extra_validInhale_trigs =
@@ -526,6 +536,15 @@ let declare_and_check_dep ~check_procedure (tbl : SymbolTbl.t) (g : Dependencies
               @@
               match (callable.call_def, callable.call_decl.call_decl_returns) with
               | FuncDef { func_body = Some body }, [ ret ] ->
+                  let* () =
+                    map_state ~f:(fun ctx ->
+                        {
+                          ctx with
+                          literal_rules =
+                            LiteralUnfolding.register_macro ctx.literal_rules qual_name
+                              callable.call_decl body;
+                        })
+                  in
                   write
                     (SmtLibAst.mk_define_fun ~loc:callable.call_decl.call_decl_loc
                        qual_name

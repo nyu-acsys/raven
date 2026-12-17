@@ -5,7 +5,7 @@
 - [x] Bound automatic unfolding of recursive and mutually recursive functions.
     Recursive calls in a defining equation use limited symbols to avoid matching
     loops. Use `unfold f(args)` to expose the ordinary equation at a call site.
-- [ ] Support evaluation on concrete arguments without repeated explicit unfolds,
+- [x] Support evaluation on concrete arguments without repeated explicit unfolds,
     including list literals built by concatenation and calls through local bindings.
 - [ ] Consider opaque functions (or a way to hide a definition outside of a scope):
     a large pure invariant in scope made crash checks time out; wrapping it in a pure

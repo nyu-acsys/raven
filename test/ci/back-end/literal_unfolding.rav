@@ -1,0 +1,47 @@
+// The base is symbolic. The exponent determines recursion.
+func power(x: Int, n: Int) returns (r: Int)
+  decreases n
+{ n <= 0 ? 1 : x * power(x, n - 1) }
+
+lemma exponent(x: Int) {
+  val n := 3;
+  assert power(x, n) == x * x * x;
+}
+
+func even(n: Int) returns (r: Bool)
+  decreases n
+{ n <= 0 ? true : odd(n - 1) }
+
+func odd(n: Int) returns (r: Bool)
+  decreases n
+{ n <= 0 ? false : even(n - 1) }
+
+lemma mutual() {
+  assert even(4) && odd(3);
+}
+
+module L = Library.List[Int]
+import List._
+
+lemma prefix(x: Int, y: Int, xs: L.T) {
+  val ys := x :: y :: xs;
+  assert len(ys) == 2 + len(xs);
+  val zs: L.T := <|x, y, 3|>;
+  assert len(zs) == 3;
+}
+
+func distance(n: Int, lo: Int) returns (r: Int)
+  decreases n - lo
+{ n <= lo ? 0 : 1 + distance(n - 1, lo) }
+
+lemma compound() {
+  assert distance(7, 4) == 3;
+}
+
+func climb(i: Int, bound: Int) returns (r: Int)
+  decreases bound - i
+{ i >= bound ? i : climb(i + 1, bound) }
+
+lemma increasing_argument() {
+  assert climb(0, 2 + 1) == 3;
+}

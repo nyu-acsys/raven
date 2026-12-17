@@ -24,3 +24,22 @@ lemma automatic_limit(n: Int)
 {
   assert even(n) == even(n - 2);
 }
+
+// Without a termination measure, even a literal gets only the ordinary step.
+func unchecked(n: Int) returns (r: Int)
+{ n <= 0 ? 0 : 1 + unchecked(n - 1) }
+
+lemma no_measure() {
+  assert unchecked(3) == 3;
+}
+
+// Both parameters occur in the measure. Only the first is known here.
+func gap(n: Int, lo: Int) returns (r: Int)
+  decreases n - lo
+{ n <= lo ? 0 : 1 + gap(n - 1, lo) }
+
+lemma partial_measure(lo: Int)
+  requires lo < 0
+{
+  assert gap(3, lo) == 2 + gap(1, lo);
+}

@@ -139,10 +139,8 @@ let rec check_stmt ~proc curr_callable (stmt : Stmt.t) : unit t =
 let check fully_qual_name (callable : Ast.Callable.t) stmt proc : unit t =
   let open State.Syntax in
   let call_decl = callable.call_decl in
-  let* () = renew_solver fully_qual_name in
-  with_scope
+  with_procedure fully_qual_name
   @@
-  let* () = start_procedure in
   let* _ =
     write_comment (Stdlib.Format.asprintf "Checking %a" QualIdent.pr fully_qual_name)
   in

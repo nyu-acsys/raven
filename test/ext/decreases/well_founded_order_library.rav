@@ -38,6 +38,9 @@ proc check_multiset() {
   var bag3: Library.MultisetOrder.T := Library.MultisetOrder.bag_cons(5, Library.MultisetOrder.bag_nil);
   var bag4: Library.MultisetOrder.T :=
     Library.MultisetOrder.bag_cons(2, Library.MultisetOrder.bag_cons(2, Library.MultisetOrder.bag_nil));
+  // These foundational functions have no decreases clauses.
+  unfold Library.MultisetOrder.max(bag4.bag_tl);
+  unfold Library.OrdinalBase.lt(Library.MultisetOrder.embed(bag4), Library.MultisetOrder.embed(bag3));
   assert Library.MultisetOrder.lt(bag4, bag3);
 }
 

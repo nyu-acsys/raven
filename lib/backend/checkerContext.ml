@@ -17,6 +17,8 @@ type fingerprinting = {
 
 type context = {
   session : SmtSolver.session;
+  literal_rules : LiteralUnfolding.registry;
+  literals : LiteralUnfolding.t option;
   renew_solver : bool;
       (** Whether each procedure is checked in a reset solver, unaffected by the checks
           before. *)
@@ -60,6 +62,8 @@ let create ?focus ?select_member ?(counterexamples = false) ?(renew_solver = tru
     ?fingerprinting ?cache ?on_scheduled ?on_progress ~diagnostics session =
   {
     session;
+    literal_rules = LiteralUnfolding.empty;
+    literals = None;
     renew_solver;
     path_conditions = [];
     auto_dependencies = Dependencies.Graph.empty;
@@ -99,10 +103,6 @@ let renew_solver qual_name : unit t =
 (** Writes the commands of [m] as those of the symbols [owners]. *)
 let with_owners owners (m : 'a t) : 'a t =
  fun context -> Session.with_owners context.session owners ~f:(fun () -> m context)
-
-(** Forgets the conditionals of the procedure checked before. *)
-let start_procedure : unit t =
- fun context -> ({ context with branches = []; arms = []; failed = false }, ())
 
 (** Records entering the conditional at [loc] with the test [test], and returns its id. *)
 let enter_branch ~(loc : Loc.t) (test : expr) : int t =
@@ -213,6 +213,21 @@ let write_comment comment : unit t =
 let with_scope (computation : 'a t) : 'a t =
  fun context -> Session.with_scope context.session ~f:(fun () -> computation context)
 
+(** The marker declarations and the rules using them share the procedure's scope. *)
+let with_procedure name (computation : 'a t) : 'a t =
+  let open State.Syntax in
+  let* () = renew_solver name in
+  with_scope (fun context ->
+      let literals =
+        Option.bind
+          (Map.find context.coverage name)
+          ~f:(LiteralUnfolding.start context.session context.literal_rules)
+      in
+      let context', result =
+        computation { context with literals; branches = []; arms = []; failed = false }
+      in
+      ({ context' with literals = context.literals }, result))
+
 (** Starts a new epoch: the assertions made so far are retired until the current scope is
     closed. A procedure with cuts starts its first epoch on entry. *)
 let new_epoch : unit t =
@@ -262,6 +277,10 @@ let under_path_conditions context expr =
   | [] -> expr
   | conditions -> Expr.mk_impl (Expr.mk_and conditions) expr
 
+let seed_literals context expr =
+  Option.iter context.literals ~f:(fun active ->
+      LiteralUnfolding.seed context.session active expr)
+
 let assume_expr ?name ?(totalize_injectivity = false) expr : unit t =
   let open State.Syntax in
   let+ context = get_state in
@@ -271,6 +290,7 @@ let assume_expr ?name ?(totalize_injectivity = false) expr : unit t =
     else expr
   in
   let expr = under_path_conditions context expr |> Expr.drop_trivially_true in
+  seed_literals context expr;
   Session.assert_expr ?name context.session expr
 
 (** Runs [computation] in a scope of its own, and returns its result with the commands it
@@ -294,13 +314,16 @@ let assume_definition expr : unit t =
   let open State.Syntax in
   let+ context = get_state in
   let expr = under_path_conditions context expr |> Expr.drop_trivially_true in
-  Session.keeping context.session ~f:(fun () -> Session.assert_expr context.session expr)
+  Session.keeping context.session ~f:(fun () ->
+      seed_literals context expr;
+      Session.assert_expr context.session expr)
 
 let check_valid ?name ?timeout expr : SmtSolver.validity_result t =
   let open State.Syntax in
   let+ context = get_state in
   Logs.debug (fun m -> m "Checking validity of %a" Expr.pr_verbose expr);
   let expr = under_path_conditions context expr in
+  seed_literals context expr;
   Session.check_valid ?name ?timeout context.session expr
 
 (** The errors of a failed check of [spec]: those it carries, or a generic one, so that no
@@ -370,4 +393,5 @@ let check_valid_with_model ?name ~model expr : (SmtSolver.validity_result * 'a o
   let open State.Syntax in
   let+ context = get_state in
   let expr = under_path_conditions context expr in
+  seed_literals context expr;
   Session.check_valid_with_model ?name context.session expr ~model

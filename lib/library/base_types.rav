@@ -678,7 +678,7 @@ module Seq[E: Type] :> SeqSpec[E] {
     }
   }
 
-  lemma singleton_length() { unfold length(nil); }
+  lemma singleton_length() {}
 
   lemma append_length()
   {
@@ -707,7 +707,6 @@ module Seq[E: Type] :> SeqSpec[E] {
     decreases xs
   {
     if (xs != List.nil) {
-      unfold length(nil);
       of_list_length(xs.tl);
       append_length_rec(singleton(xs.hd), of_list(xs.tl));
     }
@@ -914,12 +913,7 @@ module Seq[E: Type] :> SeqSpec[E] {
 
   lemma equal_ext() {}
 
-  lemma singleton_contains() {
-    assert forall x: E, y: E :: {contains(singleton(x), y)}
-      contains(singleton(x), y) <=> x == y with {
-      unfold contains(nil, y);
-    }
-  }
+  lemma singleton_contains() {}
 }
 
 // An ordered type
