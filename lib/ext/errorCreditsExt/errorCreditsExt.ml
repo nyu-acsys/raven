@@ -14,8 +14,8 @@ open Util
       and `n-1`; then it spends enough error credits and ensures that the generated number
       is not equal to `k`
     - `lhs := EC.rand(n; ECFn: EC.error(e), \x :: body(x));` command: to generate a random
-      number between `0` and `n-1`; then it redistrbutes `e` error credits according to
-      the function defined by `\x :: body(x)`.
+      number between `0` and `n-1`; then it consumes `e` error credits and returns
+      `body(x)` credits for the sampled `x`. The mean of `body` must be at most `e`.
     - `lhs := EC.rand(n; ECList: !in ls);` command: to generate a random number between
       `0` and `n-1`; then it spends enough error credits and ensures that the generated
       number is not in the list `ls`.
@@ -60,7 +60,8 @@ module ErrorCreditsExt (Cont : Ext) = struct
         EC_RandVal of
         bool
     | (* args: lhs, N, ec, errFn_arg, errFn_def.
-        `EC_RandFn is_init` generates a random value `x` from `0` to `N-1` which is bound to `lhs`. It consumes `ec` error credits, and distributes them according to the `errorFn_def`. It also checks that the function definition is sound wrt `ec`, ie in expectation it requires exactly `ec` error credits. The `errorFn_arg` is to simply bind the argument of `errorFn_def`.
+        The mean payout over 0 to N-1 may be less than ec because unused credits
+        can be discarded.
     *)
         EC_RandFn of
         bool
@@ -630,8 +631,7 @@ module ErrorCreditsExt (Cont : Ext) = struct
             ( Error.Verification
                 (Error.Extension { extension = "error-credits"; name = "error-function" }),
               loc,
-              "Error function does not preserve expected error; function defined \
-               incorrectly" )
+              "Expected error may exceed the supplied error credits" )
           in
           let sums =
             Type.mk_var_decl ~loc (Ident.fresh loc "sums") (Type.map Type.int Type.real)
@@ -660,7 +660,7 @@ module ErrorCreditsExt (Cont : Ext) = struct
             (Expr.mk_binder ~loc Forall [ sums ]
                (Expr.mk_impl ~loc
                   (Expr.mk_and ~loc [ base; recurrence ])
-                  (Expr.mk_eq ~loc mean ec_expr)))
+                  (Expr.mk_app ~loc ~typ:Type.bool Leq [ mean; ec_expr ])))
         in
 
         (* ```exhale own(ec_ref, ec_field, Fraction.frac(ec_expr))``` *)

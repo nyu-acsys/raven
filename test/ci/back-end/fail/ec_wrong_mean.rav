@@ -1,0 +1,5 @@
+proc wrong_mean()
+  requires EC.error(0.25)
+{
+  var n := EC.rand(4; ECFn: EC.error(0.25), \i :: (i < 3 ? 0.5 : 0.0));
+}

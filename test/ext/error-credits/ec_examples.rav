@@ -95,3 +95,11 @@ proc p5() {
 
   var k2 := EC.rand(5; ECList: !in (1 :: 5 :: IntList.nil));
 }
+
+// The mean payout is 0.125. The unused part of the budget can be discarded.
+proc below_budget()
+  requires EC.error(0.25)
+{
+  var n := EC.rand(4; ECFn: EC.error(0.25), \i :: (i == 1 ? 0.5 : 0.0));
+  if (n == 1) { assert EC.error(0.5); }
+}
