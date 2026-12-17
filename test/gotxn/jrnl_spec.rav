@@ -124,9 +124,15 @@ module JrnlSpec[K: KindSchema, C: TxnClient] {
     jrnl_inv(j, l, sh) && Obj.is_obj(l, w) && is_lockmap(sh)
   }
 
-  pred txn_rep(tx: Ref, l: Ref, sh: Map[Int, Ref], s: Set[Int], mc: Map[Int, Int],
-               mm: Map[Int, Int]) {
-    exists t: Ref :: own(tx.txn, t) && T.txn(t, l, sh, s, mc, mm)
+  pred txn_core(tx: Ref, l: Ref, sh: Map[Int, Ref], s: Set[Int], mc: Map[Int, Int],
+                mm: Map[Int, Int]) {
+    exists t: Ref :: own(tx.txn, t) && T.locks_rep(t, sh, s) && T.jrnl_rep(t, l, s, mc, mm)
+  }
+
+  // A transaction, with the client's parts it holds lent.
+  inline pred txn_rep(tx: Ref, l: Ref, sh: Map[Int, Ref], s: Set[Int], mc: Map[Int, Int],
+                      mm: Map[Int, Int]) {
+    txn_core(tx, l, sh, s, mc, mm) && T.lents(s, mc)
   }
 
   lemma txn_crash(tx: Ref, l: Ref, sh: Map[Int, Ref], s: Set[Int], mc: Map[Int, Int],
@@ -135,20 +141,8 @@ module JrnlSpec[K: KindSchema, C: TxnClient] {
     ensures forall k: Int :: k in s ==> crash(k)
   {
     ghost var t: Ref;
-    unfold txn_rep(tx, l, sh, s, mc, mm)[t := t];
+    unfold txn_core(tx, l, sh, s, mc, mm)[t := t];
     T.jrnl_crash(t, l, s, mc, mm);
-  }
-
-  // The client's facts of the held objects at their committed values.
-  lemma held(tx: Ref, l: Ref, sh: Map[Int, Ref], s: Set[Int], mc: Map[Int, Int],
-             mm: Map[Int, Int])
-    requires txn_rep(tx, l, sh, s, mc, mm)
-    ensures txn_rep(tx, l, sh, s, mc, mm) && C.held(s, mc)
-  {
-    ghost var t: Ref;
-    unfold txn_rep(tx, l, sh, s, mc, mm)[t := t];
-    T.held(t, l, s, mc, mm);
-    fold txn_rep(tx, l, sh, s, mc, mm)[t := t];
   }
 
   // NewJrnl: txn.Init, GoTxn's recovery.
@@ -193,7 +187,7 @@ module JrnlSpec[K: KindSchema, C: TxnClient] {
     fold jrnl_inv(j, l, sh);
     val t: Ref := T.begin(p, l, sh);
     tx := new(txn: t);
-    fold txn_rep(tx, l, sh, {}, { a: Int :: 0 }, { a: Int :: 0 });
+    fold txn_core(tx, l, sh, {}, { a: Int :: 0 }, { a: Int :: 0 });
   }
 
   proc flush(j: Ref, implicit ghost l: Ref, implicit ghost sh: Map[Int, Ref],
@@ -222,12 +216,12 @@ module JrnlSpec[K: KindSchema, C: TxnClient] {
     crashes forall k: Int :: k in s ==> crash(k)
   {
     ghost var t0: Ref;
-    unfold txn_rep(tx, l, sh, s, mc, mm)[t0 := t];
+    unfold txn_core(tx, l, sh, s, mc, mm)[t0 := t];
     val t: Ref := tx.txn;
     var r: Int;
     r, mc1 := T.read_buf(t, a.blkno, a.off, sz, l, sh, s, mc, mm, w);
     v := r;
-    fold txn_rep(tx, l, sh, s ++ {id(a)}, mc1, mm[id(a) := v]);
+    fold txn_core(tx, l, sh, s ++ {id(a)}, mc1, mm[id(a) := v]);
     crash with { txn_crash(tx, l, sh, s ++ {id(a)}, mc1, mm[id(a) := v]); }
     buf := new(Bytes.bytes: obj_bytes(r, flat(a.blkno, a.off)));
     crash with { txn_crash(tx, l, sh, s ++ {id(a)}, mc1, mm[id(a) := v]); }
@@ -246,10 +240,10 @@ module JrnlSpec[K: KindSchema, C: TxnClient] {
     crashes forall k: Int :: k in s ==> crash(k)
   {
     ghost var t0: Ref;
-    unfold txn_rep(tx, l, sh, s, mc, mm)[t0 := t];
+    unfold txn_core(tx, l, sh, s, mc, mm)[t0 := t];
     val t: Ref := tx.txn;
     b, v, mc1 := T.read_buf_bit(t, a.blkno, a.off, l, sh, s, mc, mm, w);
-    fold txn_rep(tx, l, sh, s ++ {id(a)}, mc1, mm[id(a) := v]);
+    fold txn_core(tx, l, sh, s ++ {id(a)}, mc1, mm[id(a) := v]);
     crash with { txn_crash(tx, l, sh, s ++ {id(a)}, mc1, mm[id(a) := v]); }
   }
 
@@ -272,10 +266,10 @@ module JrnlSpec[K: KindSchema, C: TxnClient] {
     val n: Int := Bytes.len(bs);
     val bd: Seq[Int] := bs.Bytes.bytes;
     ghost var t0: Ref;
-    unfold txn_rep(tx, l, sh, s, mc, mm)[t0 := t];
+    unfold txn_core(tx, l, sh, s, mc, mm)[t0 := t];
     val t: Ref := tx.txn;
     mc1 := T.overwrite(t, a.blkno, a.off, n * 8, of_bytes(bd), l, sh, s, mc, mm);
-    fold txn_rep(tx, l, sh, s ++ {id(a)}, mc1, mm[id(a) := of_bytes(d)]);
+    fold txn_core(tx, l, sh, s ++ {id(a)}, mc1, mm[id(a) := of_bytes(d)]);
     crash with { txn_crash(tx, l, sh, s ++ {id(a)}, mc1, mm[id(a) := of_bytes(d)]); }
     bs.Bytes.bytes := [];
     crash with { txn_crash(tx, l, sh, s ++ {id(a)}, mc1, mm[id(a) := of_bytes(d)]); }
@@ -294,10 +288,10 @@ module JrnlSpec[K: KindSchema, C: TxnClient] {
     crashes forall k: Int :: k in s ==> crash(k)
   {
     ghost var t0: Ref;
-    unfold txn_rep(tx, l, sh, s, mc, mm)[t0 := t];
+    unfold txn_core(tx, l, sh, s, mc, mm)[t0 := t];
     val t: Ref := tx.txn;
     v, mc1 := T.overwrite_bit(t, a.blkno, a.off, b, l, sh, s, mc, mm);
-    fold txn_rep(tx, l, sh, s ++ {id(a)}, mc1, mm[id(a) := v]);
+    fold txn_core(tx, l, sh, s ++ {id(a)}, mc1, mm[id(a) := v]);
     crash with { txn_crash(tx, l, sh, s ++ {id(a)}, mc1, mm[id(a) := v]); }
   }
 
@@ -314,7 +308,7 @@ module JrnlSpec[K: KindSchema, C: TxnClient] {
     opens Obj.is_obj(l, w), is_lockmap(sh), C.step(s, mc, mm)
   {
     ghost var t0: Ref;
-    unfold txn_rep(tx, l, sh, s, mc, mm)[t0 := t];
+    unfold txn_core(tx, l, sh, s, mc, mm)[t0 := t];
     val t: Ref := tx.txn;
     ok := T.commit(t, wait, l, sh, s, mc, mm, w);
   }
@@ -328,7 +322,7 @@ module JrnlSpec[K: KindSchema, C: TxnClient] {
       T.Locks.shard_inv(sh[k % T.Locks.nshards], k % T.Locks.nshards)[k]
   {
     ghost var t0: Ref;
-    unfold txn_rep(tx, l, sh, s, mc, mm)[t0 := t];
+    unfold txn_core(tx, l, sh, s, mc, mm)[t0 := t];
     val t: Ref := tx.txn;
     T.abort(t, l, sh, s, mc, mm);
     T.release_all(t, sh, s);
@@ -342,10 +336,10 @@ module JrnlSpec[K: KindSchema, C: TxnClient] {
     ensures txn_rep(tx, l, sh, s, mc, mm)
   {
     ghost var t0: Ref;
-    unfold txn_rep(tx, l, sh, s, mc, mm)[t0 := t];
+    unfold txn_core(tx, l, sh, s, mc, mm)[t0 := t];
     val t: Ref := tx.txn;
     n := T.ndirty(t, l, s, mc, mm);
-    fold txn_rep(tx, l, sh, s, mc, mm);
+    fold txn_core(tx, l, sh, s, mc, mm);
   }
 }
 
@@ -355,14 +349,8 @@ module Anything : TxnClient {
     true
   }
 
-  func held(s: Set[Int], m: Map[Int, Int]) returns (r: Bool) {
+  durable pred lent(a: Int, v: Int) {
     true
-  }
-
-  lemma ex_held(s: Set[Int], m: Map[Int, Int])
-    requires forall a: Int :: a in s ==> ex(a, m[a])
-    ensures (forall a: Int :: a in s ==> ex(a, m[a])) && held(s, m)
-  {
   }
 
   pred step(s: Set[Int], mc: Map[Int, Int], mm: Map[Int, Int]) {
@@ -374,14 +362,15 @@ module Anything : TxnClient {
   }
 
   lemma commit_step(s: Set[Int], mc: Map[Int, Int], mm: Map[Int, Int])
-    requires step(s, mc, mm) && (forall a: Int :: a in s ==> ex(a, mc[a]))
-    ensures done(s, mc, mm) && (forall a: Int :: a in s ==> ex(a, mm[a]))
-    opens step(s, mc, mm)
   {
     unfold step(s, mc, mm);
-    assert forall a: Int :: a in s ==> ex(a, mm[a]) requires ex(a, mc[a]) with {
+    assert forall a: Int :: a in s ==> ex(a, mm[a]) && lent(a, mm[a])
+      requires ex(a, mc[a]) && lent(a, mc[a])
+      with {
       unfold ex(a, mc[a]);
+      unfold lent(a, mc[a]);
       fold ex(a, mm[a]);
+      fold lent(a, mm[a]);
     }
     fold done(s, mc, mm);
   }

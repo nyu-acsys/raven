@@ -1,8 +1,8 @@
 // DaisyNFS's inode file system (InodeFs): the journal with DaisyNFS's layout, and the
 // block allocator. Dafny's InodeFilesys keeps ghost maps of all inodes, used bits and
 // data blocks; here they are views of a transaction's values of the objects it holds
-// (FsView), and the facts Dafny keeps in Valid come from the client's predicates of the
-// objects through `held`. The layer is generic in its client, as InodeFilesys is in the
+// (FsView), and the facts Dafny keeps in Valid come from the parts of the client's
+// predicates lent to the transaction. The layer is generic in its client, as InodeFilesys is in the
 // upper layers' AllocState.
 //
 // Not modeled: the ghost bookkeeping of cur_inode and of the exception block, which the
@@ -56,11 +56,13 @@ module FsView {
   }
 }
 
-// The client of the inode layer: its predicates make the held inodes valid, and it
-// permits read-only commits.
+// The client of the inode layer: the part of an inode it lends makes the inode valid, and
+// it permits read-only commits.
 interface InodeClient : TxnClient {
-  lemma held_inode(s: Set[Int], m: Map[Int, Int], ino: Int)
-    requires held(s, m) && FsKinds.ino_ok(ino) && FsView.id(FsKinds.inode_addr(ino)) in s
+  lemma lent_inode(m: Map[Int, Int], ino: Int)
+    requires FsKinds.ino_ok(ino)
+    requires lent(FsView.id(FsKinds.inode_addr(ino)), m[FsView.id(FsKinds.inode_addr(ino))])
+    ensures lent(FsView.id(FsKinds.inode_addr(ino)), m[FsView.id(FsKinds.inode_addr(ino))])
     ensures FsView.inode_ok(m, ino)
 
   lemma read_only(s: Set[Int], m: Map[Int, Int])
@@ -250,8 +252,7 @@ module InodeFs[C: InodeClient] {
     mm1 := mm[id(inode_addr(ino)) := v];
     {!
       if (!(id(inode_addr(ino)) in s)) {
-        J.held(tx, l, sh, s1, mc1, mm1);
-        C.held_inode(s1, mc1, ino);
+        C.lent_inode(mc1, ino);
       }
     !}
     Inodes.enc_len(inode_at(mm1, ino));

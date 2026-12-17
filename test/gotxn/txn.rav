@@ -7,8 +7,10 @@
 // its crash part. A transaction keeps both for the objects it holds, with their committed
 // values mc and its modified values mm. Perennial's commit takes the client's update from
 // the predicates at mc to those at mm; here it is the client's lemma `commit_step`, which
-// a permission `step(s, mc, mm)` licenses and which may open the invariants `step` depends
-// on. A transaction may use the client's pure facts `held(s, mc)` of the objects it holds.
+// a permission `step(s, mc, mm)` licenses and which may open the invariants `step`
+// depends on. The client may also lend a part `lent(a, v)` of its resources to the code
+// holding the lock, which keeps it at the committed value and gives it back at the
+// commit; a client lending nothing has Perennial's specification.
 //
 // Init is a recovery procedure from the log's crash state and the locks' crash parts.
 // Flush and NDirty, which Perennial leaves unspecified, are only safe. A bit object's data
@@ -18,15 +20,10 @@ include "jrnl.rav"
 include "lockmap.rav"
 
 interface TxnClient {
+  // The resources of an object with value v that the transaction keeps, and those it
+  // lends.
   durable pred ex(a: Int, v: Int)
-
-  // A pure consequence of the predicates of the objects s at the values m, which a
-  // transaction holding them may use.
-  func held(s: Set[Int], m: Map[Int, Int]) returns (r: Bool)
-
-  lemma ex_held(s: Set[Int], m: Map[Int, Int])
-    requires forall a: Int :: a in s ==> ex(a, m[a])
-    ensures (forall a: Int :: a in s ==> ex(a, m[a])) && held(s, m)
+  durable pred lent(a: Int, v: Int)
 
   // The commit of the objects s from the values mc to mm: its permission, and what the
   // commit gives back.
@@ -34,8 +31,10 @@ interface TxnClient {
   pred done(s: Set[Int], mc: Map[Int, Int], mm: Map[Int, Int])
 
   lemma commit_step(s: Set[Int], mc: Map[Int, Int], mm: Map[Int, Int])
-    requires step(s, mc, mm) && (forall a: Int :: a in s ==> ex(a, mc[a]))
-    ensures done(s, mc, mm) && (forall a: Int :: a in s ==> ex(a, mm[a]))
+    requires step(s, mc, mm)
+    requires forall a: Int :: a in s ==> ex(a, mc[a]) && lent(a, mc[a])
+    ensures done(s, mc, mm)
+    ensures forall a: Int :: a in s ==> ex(a, mm[a]) && lent(a, mm[a])
     opens step(s, mc, mm)
 }
 
@@ -50,11 +49,11 @@ module Blocks[K: KindSchema, C: TxnClient] : AddrResource {
   }
 
   pred res(a: Int) {
-    exists v: Int :: dpt(a, v) && C.ex(a, v)
+    exists v: Int :: dpt(a, v) && C.ex(a, v) && C.lent(a, v)
   }
 
   durable pred crash(a: Int) {
-    exists v: Int :: dpt(a, v) && C.ex(a, v)
+    exists v: Int :: dpt(a, v) && C.ex(a, v) && C.lent(a, v)
   }
 
   lemma res_crash(a: Int)
@@ -123,52 +122,45 @@ module Txn[K: KindSchema, C: TxnClient] {
       (forall a: Int :: a in s ==> C.ex(a, mc[a]))
   }
 
-  inline pred txn(t: Ref, l: Ref, sh: Map[Int, Ref], s: Set[Int], mc: Map[Int, Int],
-                  mm: Map[Int, Int]) {
-    locks_rep(t, sh, s) && jrnl_rep(t, l, s, mc, mm)
+  // The client's parts lent to the code holding the objects s, at their committed values.
+  inline pred lents(s: Set[Int], mc: Map[Int, Int]) {
+    forall a: Int :: a in s ==> C.lent(a, mc[a])
   }
 
-  // The client's facts of the held objects at their committed values.
-  lemma held(t: Ref, l: Ref, s: Set[Int], mc: Map[Int, Int], mm: Map[Int, Int])
-    requires jrnl_rep(t, l, s, mc, mm)
-    ensures jrnl_rep(t, l, s, mc, mm) && C.held(s, mc)
-  {
-    ghost var op: Ref;
-    ghost var vs: Views.T;
-    unfold jrnl_rep(t, l, s, mc, mm)[op := op, vs := vs];
-    C.ex_held(s, mc);
-    fold jrnl_rep(t, l, s, mc, mm)[op := op, vs := vs];
+  inline pred txn(t: Ref, l: Ref, sh: Map[Int, Ref], s: Set[Int], mc: Map[Int, Int],
+                  mm: Map[Int, Int]) {
+    locks_rep(t, sh, s) && jrnl_rep(t, l, s, mc, mm) && lents(s, mc)
   }
 
   // The crash parts, and the locks' resources, of the objects s with durable values m.
   lemma durables_crash(s: Set[Int], m: Map[Int, Int])
-    requires durables(s, m) && (forall a: Int :: a in s ==> C.ex(a, m[a]))
+    requires durables(s, m) && (forall a: Int :: a in s ==> C.ex(a, m[a])) && lents(s, m)
     ensures forall a: Int :: a in s ==> crash(a)
   {
     ghost var fm: Map[Int, Int];
     unfold durables(s, m)[fm := fm];
     assert forall a: Int :: a in s ==> crash(a)
-      requires JrnlRes.halves(a, m[a], fm[a]) && C.ex(a, m[a])
+      requires JrnlRes.halves(a, m[a], fm[a]) && C.ex(a, m[a]) && C.lent(a, m[a])
       with {
       fold crash(a)[v := m[a]];
     }
   }
 
   lemma durables_res(s: Set[Int], m: Map[Int, Int])
-    requires durables(s, m) && (forall a: Int :: a in s ==> C.ex(a, m[a]))
+    requires durables(s, m) && (forall a: Int :: a in s ==> C.ex(a, m[a])) && lents(s, m)
     ensures forall a: Int :: a in s ==> res(a)
   {
     ghost var fm: Map[Int, Int];
     unfold durables(s, m)[fm := fm];
     assert forall a: Int :: a in s ==> res(a)
-      requires JrnlRes.halves(a, m[a], fm[a]) && C.ex(a, m[a])
+      requires JrnlRes.halves(a, m[a], fm[a]) && C.ex(a, m[a]) && C.lent(a, m[a])
       with {
       fold res(a)[v := m[a]];
     }
   }
 
   lemma jrnl_crash(t: Ref, l: Ref, s: Set[Int], mc: Map[Int, Int], mm: Map[Int, Int])
-    requires jrnl_rep(t, l, s, mc, mm)
+    requires jrnl_rep(t, l, s, mc, mm) && lents(s, mc)
     ensures forall a: Int :: a in s ==> crash(a)
   {
     unfold jrnl_rep(t, l, s, mc, mm);
@@ -316,9 +308,9 @@ module Txn[K: KindSchema, C: TxnClient] {
                            implicit ghost s: Set[Int], implicit ghost mc: Map[Int, Int],
                            implicit ghost mm: Map[Int, Int], implicit ghost w: Ref)
     returns (r: Int)
-    requires Obj.is_obj(l, w) && jrnl_rep(t, l, s, mc, mm)
+    requires Obj.is_obj(l, w) && jrnl_rep(t, l, s, mc, mm) && lents(s, mc)
     requires 0 <= off && off < nbits && sz == kind(blkno) && flat(blkno, off) in s
-    ensures jrnl_rep(t, l, s, mc, mm) && r == mm[flat(blkno, off)]
+    ensures jrnl_rep(t, l, s, mc, mm) && lents(s, mc) && r == mm[flat(blkno, off)]
     crashes forall k: Int :: k in s ==> crash(k)
     crashes with { jrnl_crash(t, l, s, mc, mm); }
   {
@@ -543,21 +535,12 @@ module Txn[K: KindSchema, C: TxnClient] {
 // A client whose objects hold naturals, which each commit keeps.
 module Nats : TxnClient {
   durable pred ex(a: Int, v: Int) {
+    true
+  }
+
+  // The transaction may see that its objects hold naturals.
+  durable pred lent(a: Int, v: Int) {
     0 <= v
-  }
-
-  func held(s: Set[Int], m: Map[Int, Int]) returns (r: Bool) {
-    forall a: Int :: {m[a]} a in s ==> 0 <= m[a]
-  }
-
-  lemma ex_held(s: Set[Int], m: Map[Int, Int])
-    requires forall a: Int :: a in s ==> ex(a, m[a])
-    ensures (forall a: Int :: a in s ==> ex(a, m[a])) && held(s, m)
-  {
-    assert forall a: Int :: a in s ==> ex(a, m[a]) && 0 <= m[a] requires ex(a, m[a]) with {
-      unfold ex(a, m[a]);
-      fold ex(a, m[a]);
-    }
   }
 
   pred step(s: Set[Int], mc: Map[Int, Int], mm: Map[Int, Int]) {
@@ -569,14 +552,15 @@ module Nats : TxnClient {
   }
 
   lemma commit_step(s: Set[Int], mc: Map[Int, Int], mm: Map[Int, Int])
-    requires step(s, mc, mm) && (forall a: Int :: a in s ==> ex(a, mc[a]))
-    ensures done(s, mc, mm) && (forall a: Int :: a in s ==> ex(a, mm[a]))
-    opens step(s, mc, mm)
   {
     unfold step(s, mc, mm);
-    assert forall a: Int :: a in s ==> ex(a, mm[a]) requires ex(a, mc[a]) with {
+    assert forall a: Int :: a in s ==> ex(a, mm[a]) && lent(a, mm[a])
+      requires ex(a, mc[a]) && lent(a, mc[a])
+      with {
       unfold ex(a, mc[a]);
+      unfold lent(a, mc[a]);
       fold ex(a, mm[a]);
+      fold lent(a, mm[a]);
     }
     fold done(s, mc, mm);
   }
@@ -616,7 +600,8 @@ module Bank[K: KindSchema] {
     rb, mc2 := T.read_buf(t, bb, bo, kind(bb), l, sh, s1, mc1, m[a := ra], w);
     ghost val s2: Set[Int] := s1 ++ {b};
     ghost val m2: Map[Int, Int] := m[a := ra][b := rb];
-    T.held(t, l, s2, mc2, m2);
+    unfold Nats.lent(b, rb);
+    fold Nats.lent(b, rb);
     if (ra < x || !fits(ra - x, a) || !fits(rb + x, b)) {
       T.abort(t, l, sh, s2, mc2, m2);
       T.release_all(t, sh, s2);
