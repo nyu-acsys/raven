@@ -139,6 +139,18 @@ module JrnlSpec[K: KindSchema, C: TxnClient] {
     T.jrnl_crash(t, l, s, mc, mm);
   }
 
+  // The client's facts of the held objects at their committed values.
+  lemma held(tx: Ref, l: Ref, sh: Map[Int, Ref], s: Set[Int], mc: Map[Int, Int],
+             mm: Map[Int, Int])
+    requires txn_rep(tx, l, sh, s, mc, mm)
+    ensures txn_rep(tx, l, sh, s, mc, mm) && C.held(s, mc)
+  {
+    ghost var t: Ref;
+    unfold txn_rep(tx, l, sh, s, mc, mm)[t := t];
+    T.held(t, l, s, mc, mm);
+    fold txn_rep(tx, l, sh, s, mc, mm)[t := t];
+  }
+
   // NewJrnl: txn.Init, GoTxn's recovery.
   recovery proc new_jrnl()
     returns (j: Ref, ghost l: Ref, ghost sh: Map[Int, Ref], ghost w: Ref, ghost c: Ref)
@@ -299,6 +311,7 @@ module JrnlSpec[K: KindSchema, C: TxnClient] {
     ensures ok ? C.done(s, mc, mm) : C.step(s, mc, mm)
     repays forall k: Int :: k in s ==>
       T.Locks.shard_inv(sh[k % T.Locks.nshards], k % T.Locks.nshards)[k]
+    opens Obj.is_obj(l, w), is_lockmap(sh), C.step(s, mc, mm)
   {
     ghost var t0: Ref;
     unfold txn_rep(tx, l, sh, s, mc, mm)[t0 := t];
@@ -342,6 +355,16 @@ module Anything : TxnClient {
     true
   }
 
+  func held(s: Set[Int], m: Map[Int, Int]) returns (r: Bool) {
+    true
+  }
+
+  lemma ex_held(s: Set[Int], m: Map[Int, Int])
+    requires forall a: Int :: a in s ==> ex(a, m[a])
+    ensures (forall a: Int :: a in s ==> ex(a, m[a])) && held(s, m)
+  {
+  }
+
   pred step(s: Set[Int], mc: Map[Int, Int], mm: Map[Int, Int]) {
     true
   }
@@ -353,6 +376,7 @@ module Anything : TxnClient {
   lemma commit_step(s: Set[Int], mc: Map[Int, Int], mm: Map[Int, Int])
     requires step(s, mc, mm) && (forall a: Int :: a in s ==> ex(a, mc[a]))
     ensures done(s, mc, mm) && (forall a: Int :: a in s ==> ex(a, mm[a]))
+    opens step(s, mc, mm)
   {
     unfold step(s, mc, mm);
     assert forall a: Int :: a in s ==> ex(a, mm[a]) requires ex(a, mc[a]) with {

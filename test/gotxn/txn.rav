@@ -7,7 +7,8 @@
 // its crash part. A transaction keeps both for the objects it holds, with their committed
 // values mc and its modified values mm. Perennial's commit takes the client's update from
 // the predicates at mc to those at mm; here it is the client's lemma `commit_step`, which
-// a permission `step(s, mc, mm)` licenses.
+// a permission `step(s, mc, mm)` licenses and which may open the invariants `step` depends
+// on. A transaction may use the client's pure facts `held(s, mc)` of the objects it holds.
 //
 // Init is a recovery procedure from the log's crash state and the locks' crash parts.
 // Flush and NDirty, which Perennial leaves unspecified, are only safe. A bit object's data
@@ -19,6 +20,14 @@ include "lockmap.rav"
 interface TxnClient {
   durable pred ex(a: Int, v: Int)
 
+  // A pure consequence of the predicates of the objects s at the values m, which a
+  // transaction holding them may use.
+  func held(s: Set[Int], m: Map[Int, Int]) returns (r: Bool)
+
+  lemma ex_held(s: Set[Int], m: Map[Int, Int])
+    requires forall a: Int :: a in s ==> ex(a, m[a])
+    ensures (forall a: Int :: a in s ==> ex(a, m[a])) && held(s, m)
+
   // The commit of the objects s from the values mc to mm: its permission, and what the
   // commit gives back.
   pred step(s: Set[Int], mc: Map[Int, Int], mm: Map[Int, Int])
@@ -27,6 +36,7 @@ interface TxnClient {
   lemma commit_step(s: Set[Int], mc: Map[Int, Int], mm: Map[Int, Int])
     requires step(s, mc, mm) && (forall a: Int :: a in s ==> ex(a, mc[a]))
     ensures done(s, mc, mm) && (forall a: Int :: a in s ==> ex(a, mm[a]))
+    opens step(s, mc, mm)
 }
 
 // The locks' resources: Perennial's twophase_linv.
@@ -116,6 +126,18 @@ module Txn[K: KindSchema, C: TxnClient] {
   inline pred txn(t: Ref, l: Ref, sh: Map[Int, Ref], s: Set[Int], mc: Map[Int, Int],
                   mm: Map[Int, Int]) {
     locks_rep(t, sh, s) && jrnl_rep(t, l, s, mc, mm)
+  }
+
+  // The client's facts of the held objects at their committed values.
+  lemma held(t: Ref, l: Ref, s: Set[Int], mc: Map[Int, Int], mm: Map[Int, Int])
+    requires jrnl_rep(t, l, s, mc, mm)
+    ensures jrnl_rep(t, l, s, mc, mm) && C.held(s, mc)
+  {
+    ghost var op: Ref;
+    ghost var vs: Views.T;
+    unfold jrnl_rep(t, l, s, mc, mm)[op := op, vs := vs];
+    C.ex_held(s, mc);
+    fold jrnl_rep(t, l, s, mc, mm)[op := op, vs := vs];
   }
 
   // The crash parts, and the locks' resources, of the objects s with durable values m.
@@ -472,6 +494,7 @@ module Txn[K: KindSchema, C: TxnClient] {
     ensures locks_rep(t, sh, s) && (forall a: Int :: a in s ==> res(a))
     ensures ok ? C.done(s, mc, mm) : C.step(s, mc, mm)
     crashes forall k: Int :: k in s ==> crash(k)
+    opens Obj.is_obj(l, w), C.step(s, mc, mm)
   {
     ghost var op: Ref;
     ghost var vs: Views.T;
@@ -510,6 +533,7 @@ module Txn[K: KindSchema, C: TxnClient] {
     ensures ok ? C.done(s, mc, mm) : C.step(s, mc, mm)
     repays forall k: Int :: k in s ==>
       Locks.shard_inv(sh[k % Locks.nshards], k % Locks.nshards)[k]
+    opens Obj.is_obj(l, w), is_lockmap(sh), C.step(s, mc, mm)
   {
     ok := commit_no_release(t, wait, l, sh, s, mc, mm, w);
     release_all(t, sh, s);
@@ -520,6 +544,20 @@ module Txn[K: KindSchema, C: TxnClient] {
 module Nats : TxnClient {
   durable pred ex(a: Int, v: Int) {
     0 <= v
+  }
+
+  func held(s: Set[Int], m: Map[Int, Int]) returns (r: Bool) {
+    forall a: Int :: {m[a]} a in s ==> 0 <= m[a]
+  }
+
+  lemma ex_held(s: Set[Int], m: Map[Int, Int])
+    requires forall a: Int :: a in s ==> ex(a, m[a])
+    ensures (forall a: Int :: a in s ==> ex(a, m[a])) && held(s, m)
+  {
+    assert forall a: Int :: a in s ==> ex(a, m[a]) && 0 <= m[a] requires ex(a, m[a]) with {
+      unfold ex(a, m[a]);
+      fold ex(a, m[a]);
+    }
   }
 
   pred step(s: Set[Int], mc: Map[Int, Int], mm: Map[Int, Int]) {
@@ -533,6 +571,7 @@ module Nats : TxnClient {
   lemma commit_step(s: Set[Int], mc: Map[Int, Int], mm: Map[Int, Int])
     requires step(s, mc, mm) && (forall a: Int :: a in s ==> ex(a, mc[a]))
     ensures done(s, mc, mm) && (forall a: Int :: a in s ==> ex(a, mm[a]))
+    opens step(s, mc, mm)
   {
     unfold step(s, mc, mm);
     assert forall a: Int :: a in s ==> ex(a, mm[a]) requires ex(a, mc[a]) with {
@@ -577,7 +616,8 @@ module Bank[K: KindSchema] {
     rb, mc2 := T.read_buf(t, bb, bo, kind(bb), l, sh, s1, mc1, m[a := ra], w);
     ghost val s2: Set[Int] := s1 ++ {b};
     ghost val m2: Map[Int, Int] := m[a := ra][b := rb];
-    if (ra < x || rb + x < 0 || !fits(ra - x, a) || !fits(rb + x, b)) {
+    T.held(t, l, s2, mc2, m2);
+    if (ra < x || !fits(ra - x, a) || !fits(rb + x, b)) {
       T.abort(t, l, sh, s2, mc2, m2);
       T.release_all(t, sh, s2);
       ok := false;
