@@ -125,18 +125,14 @@ module FsKinds : KindSchema {
     requires sb_valid(sb0) && Bytes.valid(b, sb_enc(sb0))
     ensures Bytes.valid(b, sb_enc(sb0)) && sb == sb0 && sb.info == fs_super()
   {
-    assert sb_enc(sb0)[0..8] == le_enc64(magic);
     val m: Int := Marshal.uint64_decode(b, 0, magic);
     if (m != magic) {
       assert false;
     }
-    assert sb_enc(sb0)[8..16] == le_enc64(sb0.info.inode_blocks);
     val inode_blocks: Int := Marshal.uint64_decode(b, 8, sb0.info.inode_blocks);
     expect(inode_blocks == nr_inode_blocks);
-    assert sb_enc(sb0)[16..24] == le_enc64(sb0.info.data_bitmaps);
     val data_bitmaps: Int := Marshal.uint64_decode(b, 16, sb0.info.data_bitmaps);
     expect(data_bitmaps == nr_data_bitmaps);
-    assert sb_enc(sb0)[24..32] == le_enc64(sb0.actual_blocks);
     val actual_blocks: Int := Marshal.uint64_decode(b, 24, sb0.actual_blocks);
     sb := mk_sb(mk_super(inode_blocks, data_bitmaps), actual_blocks);
   }
@@ -237,18 +233,6 @@ module FsObjs {
   lemma super_block_inbounds()
     ensures obj(flat(super_blk_addr.blkno, super_blk_addr.off))
     ensures kind(super_blk_addr.blkno) == 4096 * 8
-  {}
-
-  lemma blkno_bit_inbounds(bn: Int)
-    requires blkno_ok(bn)
-    ensures obj(flat(data_bit_addr(bn).blkno, data_bit_addr(bn).off))
-    ensures kind(data_bit_addr(bn).blkno) == 1
-  {}
-
-  lemma inode_inbounds(ino: Int)
-    requires ino_ok(ino)
-    ensures obj(flat(inode_addr(ino).blkno, inode_addr(ino).off))
-    ensures kind(inode_addr(ino).blkno) == 8 * 128
   {}
 
   lemma datablk_inbounds(bn: Int)

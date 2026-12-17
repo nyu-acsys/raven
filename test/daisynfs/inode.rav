@@ -11,7 +11,6 @@ module Inodes {
   import Marshal.seq_enc_uint64
   import Marshal.enc_uint64_len
   import Collections.splice
-  import Collections.splice_app
   import Bytes.repeat
 
   val max_sz: Int = 4096 * (8 + 2 * 512 + 512 * 512 + 512 * 512 * 512)
@@ -30,10 +29,6 @@ module Inodes {
     x == 0 ? invalid_type : x == 1 ? file_type : dir_type
   }
 
-  lemma from_to_u32(t: InodeType)
-    ensures from_u32(to_u32(t)) == t
-  {}
-
   type NfsTime = data {
     case nfs_time(sec: Int, nsec: Int)
   }
@@ -46,12 +41,6 @@ module Inodes {
 
   func time_enc(t: NfsTime) returns (bs: Seq[Int]) {
     le_enc32(t.sec) ++ le_enc32(t.nsec)
-  }
-
-  lemma time_enc_zero()
-    ensures repeat(0, 8) == time_enc(time_zero)
-  {
-    lemma_enc_32_0();
   }
 
   proc time_decode(bs: Ref, off: Int, ghost t: NfsTime, implicit ghost d: Seq[Int])
@@ -73,7 +62,6 @@ module Inodes {
   {
     uint32_put(t.sec, off, bs);
     uint32_put(t.nsec, off + 4, bs);
-    splice_app(d, off, le_enc32(t.sec), le_enc32(t.nsec));
   }
 
   type Attrs = data {
@@ -93,15 +81,10 @@ module Inodes {
     time_enc(a.mtime)
   }
 
-  lemma attrs_enc_len(a: Attrs)
-    ensures Seq.length(attrs_enc(a)) == 24
-  {}
-
   lemma attrs_enc_zero()
     ensures repeat(0, 24) == attrs_enc(attrs_zero)
   {
     lemma_enc_32_0();
-    time_enc_zero();
   }
 
   proc attrs_decode(bs: Ref, off: Int, ghost a: Attrs, implicit ghost d: Seq[Int])
@@ -110,16 +93,11 @@ module Inodes {
     requires d[off..off + 24] == attrs_enc(a)
     ensures Bytes.valid(bs, d) && a1 == a
   {
-    assert d[off..off + 4] == le_enc32(to_u32(a.ty));
     val ty_u32: Int := Marshal.uint32_decode(bs, off, to_u32(a.ty));
     val ty: InodeType := from_u32(ty_u32);
-    assert d[off + 4..off + 8] == le_enc32(a.mode);
     val mode: Int := Marshal.uint32_decode(bs, off + 4, a.mode);
-    assert d[off + 8..off + 12] == le_enc32(a.uid);
     val uid: Int := Marshal.uint32_decode(bs, off + 8, a.uid);
-    assert d[off + 12..off + 16] == le_enc32(a.gid);
     val gid: Int := Marshal.uint32_decode(bs, off + 12, a.gid);
-    assert d[off + 16..off + 24] == time_enc(a.mtime);
     val mtime: NfsTime := time_decode(bs, off + 16, a.mtime);
     a1 := mk_attrs(ty, mode, uid, gid, mtime);
   }
@@ -134,13 +112,9 @@ module Inodes {
     val e3: Seq[Int] := le_enc32(a.gid);
     uint32_put(to_u32(a.ty), off, bs);
     uint32_put(a.mode, off + 4, bs);
-    splice_app(d, off, e0, e1);
     uint32_put(a.uid, off + 8, bs);
-    splice_app(d, off, e0 ++ e1, e2);
     uint32_put(a.gid, off + 12, bs);
-    splice_app(d, off, e0 ++ e1 ++ e2, e3);
     time_put(a.mtime, off + 16, bs);
-    splice_app(d, off, e0 ++ e1 ++ e2 ++ e3, time_enc(a.mtime));
   }
 
   type Meta = data {
@@ -153,10 +127,6 @@ module Inodes {
     le_enc64(m.sz) ++ attrs_enc(m.attrs)
   }
 
-  lemma meta_enc_len(m: Meta)
-    ensures Seq.length(meta_enc(m)) == 32
-  {}
-
   proc meta_put(m: Meta, off: Int, bs: Ref, implicit ghost d: Seq[Int])
     requires Bytes.valid(bs, d) && is_u64(m.sz) && attrs_valid(m.attrs)
     requires 0 <= off && off + 32 <= Seq.length(d)
@@ -164,7 +134,6 @@ module Inodes {
   {
     uint64_put(m.sz, off, bs);
     attrs_put(m.attrs, off + 8, bs);
-    splice_app(d, off, le_enc64(m.sz), attrs_enc(m.attrs));
   }
 
   // DaisyNFS's preInode; an Inode is a valid one.
@@ -222,16 +191,6 @@ module Inodes {
     val bs: Seq[Int] := enc(i);
     val a: Attrs := i.meta.attrs;
     enc_len(i);
-    attrs_enc_len(a);
-    assert bs[0..8] == le_enc64(i.meta.sz);
-    assert bs[8..12] == le_enc32(to_u32(a.ty));
-    assert bs[12..16] == le_enc32(a.mode);
-    assert bs[16..20] == le_enc32(a.uid);
-    assert bs[20..24] == le_enc32(a.gid);
-    assert bs[24..28] == le_enc32(a.mtime.sec);
-    assert bs[28..32] == le_enc32(a.mtime.nsec);
-    assert bs[32..128] == seq_enc_uint64(i.blks);
-    from_to_u32(a.ty);
     Marshal.decode_encode_uint64_seq_id(i.blks);
   }
 
@@ -241,9 +200,7 @@ module Inodes {
     requires is_u64(m.sz) && attrs_valid(m.attrs) && d[off..off + 32] == meta_enc(m)
     ensures Bytes.valid(bs, d) && m1 == m
   {
-    assert d[off..off + 8] == le_enc64(m.sz);
     val sz: Int := Marshal.uint64_decode(bs, off, m.sz);
-    assert d[off + 8..off + 32] == attrs_enc(m.attrs);
     val attrs: Attrs := attrs_decode(bs, off + 8, m.attrs);
     m1 := mk_meta(sz, attrs);
   }
@@ -275,9 +232,6 @@ module MemInodes {
     ensures mem_inode(i, v)
   {
     enc_len(v);
-    meta_enc_len(v.meta);
-    assert enc(v)[0..32] == meta_enc(v.meta);
-    assert enc(v)[32..] == seq_enc_uint64(v.blks);
     val m: Meta := decode_meta(b, 0, v.meta);
     i := new(sz: m.sz, attrs: m.attrs, blks: v.blks, bs: b);
     fold mem_inode(i, v);
@@ -319,7 +273,6 @@ module MemInodes {
     val a: Attrs := i.attrs;
     uint64_put(s, 0, b);
     attrs_put(a, 8, b);
-    Collections.splice_app(d, 0, le_enc64(s), attrs_enc(a));
   }
 
   proc get_blk(i: Ref, k: Int, implicit ghost v: Inode)
@@ -342,13 +295,8 @@ module MemInodes {
   {
     unfold mem_inode(i, v);
     val b: Ref := i.bs;
-    ghost val d: Seq[Int] := b.Bytes.bytes;
     Marshal.enc_uint64_modify_one(v.blks, k, bn);
-    enc_uint64_len(v.blks);
     uint64_put(bn, 32 + k * 8, b);
-    ghost val d1: Seq[Int] := b.Bytes.bytes;
-    assert d1[32..] ==
-      d[32..][..k * 8] ++ le_enc64(bn) ++ d[32..][(k + 1) * 8..];
     i.blks := v.blks[k := bn];
     fold mem_inode(i, mk_inode(v.meta, v.blks[k := bn]));
   }

@@ -207,10 +207,6 @@
     maps.
 - [x] Incremental verification: re-check only members whose dependencies changed
     since the last run.
-- [ ] Editor: a "Show elaborated program" command that opens the elaborated or
-    lowered program read-only; needs a flag that prints it to stdout.
-- [ ] Plugin: snippets for procedures, lemmas, loops with invariants, and module and
-    interface skeletons.
 
 15 oct, 2026:
 - [x] Generative functor instances with type arguments: in `G[Int]`,
@@ -219,8 +215,6 @@
     currently expose internally generated modules, e.g. `GI.GenInst$$Seq$$G_E_T.T`
     instead of `Seq[E]`/`Seq[Int]`, and `TypeMod$$...` rep modules.
 - [x] Support `==` on `Seq`.
-- [ ] Finish the limited-functions branch.
-- [ ] Add explicit triggers to the remaining (~500) untriggered user quantifiers.
 - [x] Investigate solver flakiness under parallel `dune runtest`
     (`dist_counter`, `ticket_lock_atomic*`, `amortised_hash`); consider a solver
     option `smt.arith.nl.delay=200`.

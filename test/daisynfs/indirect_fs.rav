@@ -97,8 +97,6 @@ module FsTree {
       IndirectPos.parent_valid(mk_pos(0, y));
       ghost val p: Idx := idx_parent(y);
       link_below(i, b, b1, x, ib, bn, p);
-      to_blkno_parent(i, b, y);
-      to_blkno_parent(i, b1, y);
       if (y != x && !under(y, x) && to_blkno(i, b, p) == ib) {
         if (off_child(y.off).j == off_child(x.off).j) {
           same_child(x, y);
@@ -120,8 +118,6 @@ module FsTree {
     if (y.off.ilevel > 0) {
       IndirectPos.parent_valid(mk_pos(0, y));
       leaf_frame(i, b, b1, bn, idx_parent(y));
-      to_blkno_parent(i, b, y);
-      to_blkno_parent(i, b1, y);
     }
   }
 
@@ -146,8 +142,6 @@ module FsTree {
       IndirectPos.parent_valid(mk_pos(0, y));
       ghost val p: Idx := idx_parent(y);
       unlink_below(i, b, b1, x, ib, p);
-      to_blkno_parent(i, b, y);
-      to_blkno_parent(i, b1, y);
       if (y != x && p != x && to_blkno(i, b, p) == ib) {
         if (off_child(y.off).j == off_child(x.off).j) {
           same_child(x, y);
@@ -165,12 +159,9 @@ module FsTree {
     ensures to_blkno(i1, b, y) == (y == from_inode(k) ? 0 : to_blkno(i, b, y))
     decreases y.off.ilevel
   {
-    Pow.pow_512();
     if (y.off.ilevel > 0) {
       IndirectPos.parent_valid(mk_pos(0, y));
       unlink_top(i, i1, b, k, idx_parent(y));
-      to_blkno_parent(i, b, y);
-      to_blkno_parent(i1, b, y);
     }
   }
 
@@ -404,8 +395,6 @@ module FsState {
       cowned(s1, mg1, bn) == cowned(s, mg, bn) &&
       (cowned(s, mg, bn) ==> owner(s1, mg1, bn) == owner(s, mg, bn))
       with {
-      assert held(s, owner(s, mg, bn)) == held(s1, owner(s, mg, bn));
-      assert held(s, owner(s1, mg1, bn)) == held(s1, owner(s1, mg1, bn));
       if (held(s, owner(s, mg, bn))) {
         assert mg1[owner(s, mg, bn)] == mg[owner(s, mg, bn)];
       }
@@ -434,48 +423,9 @@ module FsState {
     ensures forall bn: Int :: {owner(s1, mg1, bn)}
       !(bn in mg1[o].tset) && cowned(s, mg, bn) ==> owner(s1, mg1, bn) == owner(s, mg, bn)
   {
-    assert forall a: Int :: {held(s1, a)} held(s1, a) == (held(s, a) || a == o);
-    assert forall a: Int, bn: Int :: {bn in mg1[a].tset}
-      held(s1, a) && bn in mg1[a].tset ==> owner(s1, mg1, bn) == a
-      with {
-      if (held(s1, a) && bn in mg1[a].tset) {
-        ghost val w: Int := owner(s1, mg1, bn);
-        assert held(s1, w) && bn in mg1[w].tset;
-        if (a != o && w != o) {
-          assert bn in mg[a].tset && bn in mg[w].tset;
-        }
-      }
-    }
-    assert forall bn: Int :: {cowned(s1, mg1, bn)}
-      cowned(s1, mg1, bn) == (bn in mg1[o].tset || cowned(s, mg, bn))
-      with {
-      ghost val w: Int := owner(s1, mg1, bn);
-      ghost val w0: Int := owner(s, mg, bn);
-      if (cowned(s, mg, bn)) {
-        assert held(s1, w0) && bn in mg1[w0].tset;
-      }
-      if (bn in mg1[o].tset) {
-        assert held(s1, o);
-      }
-      if (cowned(s1, mg1, bn) && w != o) {
-        assert held(s, w) && bn in mg[w].tset;
-      }
-    }
     assert forall bn: Int :: {owner(s1, mg1, bn)}
-      !(bn in mg1[o].tset) && cowned(s, mg, bn) ==> owner(s1, mg1, bn) == owner(s, mg, bn)
-      with {
-      if (!(bn in mg1[o].tset) && cowned(s, mg, bn)) {
-        ghost val w0: Int := owner(s, mg, bn);
-        assert held(s1, w0) && bn in mg1[w0].tset;
-      }
-    }
-    assert forall bn: Int :: {owner(s1, mg1, bn)}
-      bn in mg1[o].tset ==> owner(s1, mg1, bn) == o
-      with {
-      if (bn in mg1[o].tset) {
-        assert held(s1, o);
-      }
-    }
+      !(bn in mg1[o].tset) && cowned(s, mg, bn) ==>
+        owner(s1, mg1, bn) == owner(s, mg, bn);
   }
 
   // A used block: of a held inode, valid, in the pool, and set or owned at the commit;
@@ -507,9 +457,9 @@ module FsState {
       dheld(s, bn) && mm[da(bn)] != mc[da(bn)] ==> pool(s, mc, mg, bn)
   }
 
-  // IndFilesys's Valid, with the inode cur current.
-  func valid(s: Set[Int], mc: Map[Int, Int], mm: Map[Int, Int], mg: Map[Int, G], st: St,
-             cur: Int) returns (r: Bool) {
+  // IndFilesys's Valid, with the inode cur current; opaque, as in Dafny.
+  opaque func valid(s: Set[Int], mc: Map[Int, Int], mm: Map[Int, Int], mg: Map[Int, G],
+                    st: St, cur: Int) returns (r: Bool) {
     committed(s, mg) && inodes(s, mm, st, cur) && trees(s, st, view(s, mm, mg)) &&
     trees_inj(s, st, view(s, mm, mg)) && used(s, mc, mm, mg, st) &&
     frees(s, mc, mm, mg, st) && writes(s, mc, mm, mg, st)
@@ -688,9 +638,6 @@ module FsClient : InodeClient {
   {
     objs();
     ghost val mg1: Map[Int, G] := next_g(s, mm, mg, st);
-    ghost val b: Map[Int, Seq[Int]] := view(s, mm, mg);
-    assert forall a: Int :: {held(s, a)}
-      held(s, a) ==> FsTree.tree_ok(inode_of(a, mm[a]), mg1[a].tb, mg1[a].tset);
     assert forall a: Int :: a in s ==> lent(a, mm[a], mg1[a])
       requires
         (is_inode_obj(a) ==>
@@ -717,6 +664,7 @@ module FsClient : InodeClient {
         unfold ex(a, mc[a]);
         fold ex(a, mm[a]);
       }
+      reveal valid;
       take(s, mc, mg);
       owners(s, mc, mg, st);
       write_back(s, mc, mm, mg, st);
@@ -832,6 +780,7 @@ module IndFs {
     requires J.T.lents(s, mc, mg) && ro(s, mc, mm)
     ensures J.T.lents(s, mc, mg) && FsState.valid(s, mc, mm, mg, st_ro(s, mc, mg), -1)
   {
+    reveal FsState.valid;
     FsClient.objs();
     ghost val st: FsState.St := st_ro(s, mc, mg);
     ghost val b: Map[Int, Seq[Int]] := FsState.view(s, mm, mg);
@@ -848,7 +797,6 @@ module IndFs {
         unfold FsClient.opart(o2, bn, mg[o2].tb[bn]);
       }
     }
-    assert FsState.committed(s, mg);
     // The held inodes' trees.
     assert forall o: Int :: {FsState.held(s, o)}
       FsState.held(s, o) ==>
@@ -859,7 +807,6 @@ module IndFs {
         unfold FsClient.lent(o, mc[o], mg[o]);
       }
     }
-    assert FsState.inodes(s, mm, st, -1);
     // The view of a used block is its owner's.
     assert forall bn: Int :: {b[bn]} FsState.cowned(s, mg, bn) ==>
       b[bn] == mg[FsState.owner(s, mg, bn)].tb[bn]
@@ -881,9 +828,6 @@ module IndFs {
         FsState.blkno_frame(st.ci[o], mg[o].tb, b, x, o, st.uo);
       }
     }
-    assert FsState.trees(s, st, b);
-    assert FsState.trees_inj(s, st, b);
-    assert FsState.used(s, mc, mm, mg, st);
     // A clear bit's block has no owner.
     assert forall bn: Int :: {mm[FsState.ba(bn)]}
       FsState.free_at(s, mm, bn) ==> !FsState.cowned(s, mg, bn)
@@ -898,10 +842,9 @@ module IndFs {
     }
   }
 
-  // The inode ino is current in a valid transaction, as Dafny's ValidIno; a predicate,
-  // so that its facts are in scope only where it is unfolded.
-  pred valid_tx(ino: Int, s: Set[Int], mc: Map[Int, Int], mm: Map[Int, Int],
-                mg: Map[Int, FsClient.G], st: FsState.St) {
+  // The inode ino is current in a valid transaction, as Dafny's ValidIno.
+  func valid_tx(ino: Int, s: Set[Int], mc: Map[Int, Int], mm: Map[Int, Int],
+                mg: Map[Int, FsClient.G], st: FsState.St) returns (r: Bool) {
     ino_ok(ino) && FsState.held(s, inode_id(ino)) &&
     FsState.valid(s, mc, mm, mg, st, inode_id(ino))
   }
@@ -916,14 +859,11 @@ module IndFs {
   lemma tree_blk(ino: Int, s: Set[Int], mc: Map[Int, Int], mm: Map[Int, Int],
                  mg: Map[Int, FsClient.G], st: FsState.St, x: Idx)
     requires valid_tx(ino, s, mc, mm, mg, st) && idx_valid(x)
-    ensures valid_tx(ino, s, mc, mm, mg, st) && ino_ok(ino)
-    ensures FsState.held(s, inode_id(ino))
     ensures cur_blkno(ino, s, mm, mg, st, x) != 0 ==>
       blkno_ok(cur_blkno(ino, s, mm, mg, st, x)) &&
       st.uo[cur_blkno(ino, s, mm, mg, st, x)] == inode_id(ino)
   {
-    unfold valid_tx(ino, s, mc, mm, mg, st);
-    fold valid_tx(ino, s, mc, mm, mg, st);
+    reveal FsState.valid;
   }
 
   // Dafny's data: the block at the index x of the inode o.
@@ -967,20 +907,6 @@ module IndFs {
       FsState.held(s0, o1) ==> FsState.held(s1, o1)
     ensures changed_at(s0, s, mm, mg, st, s2, mm2, mg2, st2, o, x, d)
   {
-    assert forall o1: Int, y: Idx :: {data_idx(s2, mm2, mg2, st2, o1, y)}
-      FsState.held(s0, o1) && idx_valid(y) && is_data(y) ==>
-        data_idx(s2, mm2, mg2, st2, o1, y) ==
-        (o1 == o && y == x ? d : data_idx(s, mm, mg, st, o1, y))
-      with {
-      assert FsState.held(s0, o1) ==> FsState.held(s1, o1);
-      assert data_idx(s1, mm1, mg1, st1, o1, y) == data_idx(s1, mm1, mg1, st1, o1, y);
-    }
-    assert forall o1: Int :: {st2.ci[o1]}
-      FsState.held(s0, o1) ==> st2.ci[o1].meta == st.ci[o1].meta
-      with {
-      assert FsState.held(s0, o1) ==> FsState.held(s1, o1);
-      assert st1.ci[o1] == st1.ci[o1];
-    }
   }
 
   // The used blocks keep their values.
@@ -1000,19 +926,6 @@ module IndFs {
       FsState.held(s0, o) ==> FsState.held(s1, o)
     ensures unchanged(s0, s, mm, mg, st, s2, mm2, mg2, st2)
   {
-    assert forall o: Int, x: Idx :: {data_idx(s2, mm2, mg2, st2, o, x)}
-      FsState.held(s0, o) && idx_valid(x) && is_data(x) ==>
-        data_idx(s2, mm2, mg2, st2, o, x) == data_idx(s, mm, mg, st, o, x)
-      with {
-      assert FsState.held(s0, o) ==> FsState.held(s1, o);
-      assert data_idx(s1, mm1, mg1, st1, o, x) == data_idx(s1, mm1, mg1, st1, o, x);
-    }
-    assert forall o: Int :: {st2.ci[o]}
-      FsState.held(s0, o) ==> st2.ci[o].meta == st.ci[o].meta
-      with {
-      assert FsState.held(s0, o) ==> FsState.held(s1, o);
-      assert st1.ci[o] == st1.ci[o];
-    }
   }
 
   // A valid transaction stays valid when it locks the data block bn: the block's part
@@ -1034,7 +947,7 @@ module IndFs {
     ensures unchanged(s, s, mm, mg, st, s1, mm1, mg1, st)
     ensures same_used(s, st, FsState.view(s, mm, mg), FsState.view(s1, mm1, mg1))
   {
-    unfold valid_tx(ino, s, mc, mm, mg, st);
+    reveal FsState.valid;
     ghost val cur: Int := inode_id(ino);
     ghost val d: Int := FsState.da(bn);
     FsClient.objs();
@@ -1067,7 +980,6 @@ module IndFs {
     assert FsState.used(s1, mc1, mm1, mg1, st);
     assert FsState.frees(s1, mc1, mm1, mg1, st);
     assert FsState.writes(s1, mc1, mm1, mg1, st);
-    fold valid_tx(ino, s1, mc1, mm1, mg1, st);
   }
 
   // A valid transaction stays valid when it locks the bit of the block bn: a clear bit's
@@ -1089,13 +1001,10 @@ module IndFs {
     ensures unchanged(s, s, mm, mg, st, s1, mm1, mg1, st)
     ensures same_used(s, st, FsState.view(s, mm, mg), FsState.view(s1, mm1, mg1))
   {
-    unfold valid_tx(ino, s, mc, mm, mg, st);
-    ghost val cur: Int := inode_id(ino);
+    reveal FsState.valid;
     ghost val t: Int := FsState.ba(bn);
     FsClient.objs();
     FsState.objs_apart(t);
-    assert forall o: Int :: {FsState.held(s1, o)}
-      FsState.held(s1, o) == FsState.held(s, o);
     FsState.owner_same(s, mg, s1, mg1);
     ghost val b: Map[Int, Seq[Int]] := FsState.view(s, mm, mg);
     ghost val b1: Map[Int, Seq[Int]] := FsState.view(s1, mm1, mg1);
@@ -1109,16 +1018,7 @@ module IndFs {
         unfold FsClient.lent(t, mc1[t], mg1[t]);
       }
     }
-    assert forall bn2: Int :: {b1[bn2]}
-      FsState.pool(s, mc, mg, bn2) ==> b1[bn2] == b[bn2];
     FsState.trees_frame(s, st, b, b1);
-    assert FsState.inodes(s1, mm1, st, cur);
-    assert FsState.trees(s1, st, b1);
-    assert FsState.trees_inj(s1, st, b1);
-    assert FsState.used(s1, mc1, mm1, mg1, st);
-    assert FsState.frees(s1, mc1, mm1, mg1, st);
-    assert FsState.writes(s1, mc1, mm1, mg1, st);
-    fold valid_tx(ino, s1, mc1, mm1, mg1, st);
   }
 
   // Setting the clear bit of the block bn keeps the transaction valid; the block is in
@@ -1136,7 +1036,7 @@ module IndFs {
     ensures unchanged(s, s, mm, mg, st, s, mm1, mg, st)
     ensures same_used(s, st, FsState.view(s, mm, mg), FsState.view(s, mm1, mg))
   {
-    unfold valid_tx(ino, s, mc, mm, mg, st);
+    reveal FsState.valid;
     ghost val t: Int := FsState.ba(bn);
     FsClient.objs();
     FsState.objs_apart(t);
@@ -1147,11 +1047,6 @@ module IndFs {
       FsState.objs_apart(FsState.da(bn2));
     }
     FsState.trees_frame(s, st, b, b1);
-    assert FsState.inodes(s, mm1, st, inode_id(ino));
-    assert FsState.used(s, mc, mm1, mg, st);
-    assert FsState.frees(s, mc, mm1, mg, st);
-    assert FsState.writes(s, mc, mm1, mg, st);
-    fold valid_tx(ino, s, mc, mm1, mg, st);
   }
 
   // Writing the block bn, of the pool and of no tree, keeps the transaction valid.
@@ -1177,19 +1072,12 @@ module IndFs {
     ghost val d: Int := FsState.da(bn);
     ghost val mm2: Map[Int, Int] := d in s ? mm : mm[d := mc1[d]];
     lock_data(ino, s, mc, mm, mg, st, bn, s1, mc1, mm2, mg1);
-    unfold valid_tx(ino, s1, mc1, mm2, mg1, st);
+    reveal FsState.valid;
     FsClient.objs();
     FsState.objs_apart(d);
     ghost val b2: Map[Int, Seq[Int]] := FsState.view(s1, mm2, mg1);
     ghost val b1: Map[Int, Seq[Int]] := FsState.view(s1, mm1, mg1);
-    assert forall bn2: Int :: {b1[bn2]} bn2 != bn ==> b1[bn2] == b2[bn2];
-    assert !FsState.held(s1, st.uo[bn]);
     FsState.trees_frame(s1, st, b2, b1);
-    assert FsState.inodes(s1, mm1, st, inode_id(ino));
-    assert FsState.used(s1, mc1, mm1, mg1, st);
-    assert FsState.frees(s1, mc1, mm1, mg1, st);
-    assert FsState.writes(s1, mc1, mm1, mg1, st);
-    fold valid_tx(ino, s1, mc1, mm1, mg1, st);
   }
 
   // The ghost state after the block bn becomes the k-th of the inode o.
@@ -1214,8 +1102,6 @@ module IndFs {
       idx_valid(x) && x.k == k ==> to_blkno(st.ci[cur], b, x) == 0
   {
     IndBlocks.to_blknos_zero();
-    ghost val st1: FsState.St := set_root(st, cur, k, bn);
-    assert Seq.length(st.ci[cur].blks) == 12 && st1.ci[cur].blks[k] == bn;
   }
 
   // The data after linking a zero block below 0s is the same.
@@ -1233,16 +1119,6 @@ module IndFs {
     requires set_root(st, cur, k, bn).ci[cur].meta == st.ci[cur].meta
     ensures unchanged(s, s, mm, mg, st, s, mm, mg, set_root(st, cur, k, bn))
   {
-    ghost val b: Map[Int, Seq[Int]] := FsState.view(s, mm, mg);
-    ghost val st1: FsState.St := set_root(st, cur, k, bn);
-    assert forall o: Int, y: Idx :: {data_idx(s, mm, mg, st1, o, y)}
-      FsState.held(s, o) && idx_valid(y) && is_data(y) ==>
-        data_idx(s, mm, mg, st1, o, y) == data_idx(s, mm, mg, st, o, y)
-      with {
-      if (FsState.held(s, o) && idx_valid(y) && o == cur && y.k == k) {
-        assert to_blkno(st.ci[o], b, y) == 0;
-      }
-    }
   }
 
   // Linking a zero block, of the pool and of no tree, as the k-th block of the current
@@ -1260,33 +1136,16 @@ module IndFs {
                       from_inode(k)) == bn
     ensures unchanged(s, s, mm, mg, st, s, mm, mg, set_root(st, inode_id(ino), k, bn))
   {
-    unfold valid_tx(ino, s, mc, mm, mg, st);
+    reveal FsState.valid;
     ghost val cur: Int := inode_id(ino);
     ghost val st1: FsState.St := set_root(st, cur, k, bn);
     ghost val b: Map[Int, Seq[Int]] := FsState.view(s, mm, mg);
-    Pow.pow_512();
-    assert FsState.held(s, st.uo[bn]) == false;
     root_tree(s, st, b, cur, k, bn);
-    assert cur_blkno(ino, s, mm, mg, st1, from_inode(k)) == bn;
-    assert FsState.inodes(s, mm, st1, cur);
-    assert FsState.trees(s, st1, b);
     assert forall o: Int, x: Idx, y: Idx ::
       {to_blkno(st1.ci[o], b, x), to_blkno(st1.ci[o], b, y)}
       FsState.held(s, o) && idx_valid(x) && idx_valid(y) &&
       to_blkno(st1.ci[o], b, x) == to_blkno(st1.ci[o], b, y) &&
-      to_blkno(st1.ci[o], b, x) != 0 ==> x == y
-      with {
-      if (FsState.held(s, o) && idx_valid(x) && idx_valid(y)) {
-        assert to_blkno(st.ci[o], b, x) != 0 ==> st.uo[to_blkno(st.ci[o], b, x)] == o;
-        assert to_blkno(st.ci[o], b, y) != 0 ==> st.uo[to_blkno(st.ci[o], b, y)] == o;
-        if (o == cur && x.k == k && y.k == k && x.off.ilevel == 0 && y.off.ilevel == 0) {
-          assert x.off.j == 0 && y.off.j == 0;
-        }
-      }
-    }
-    assert FsState.used(s, mc, mm, mg, st1);
-    assert FsState.frees(s, mc, mm, mg, st1);
-    fold valid_tx(ino, s, mc, mm, mg, st1);
+      to_blkno(st1.ci[o], b, x) != 0 ==> x == y;
     root_data(s, mm, mg, st, cur, k, bn);
   }
 
@@ -1316,24 +1175,15 @@ module IndFs {
     ensures cur_blkno(ino, s, mm1, mg, set_used(st, inode_id(ino), bn), x) == bn
     ensures unchanged(s, s, mm, mg, st, s, mm1, mg, set_used(st, inode_id(ino), bn))
   {
-    unfold valid_tx(ino, s, mc, mm, mg, st);
+    reveal FsState.valid;
     ghost val cur: Int := inode_id(ino);
-    ghost val st1: FsState.St := set_used(st, cur, bn);
     ghost val b: Map[Int, Seq[Int]] := FsState.view(s, mm, mg);
     ghost val b1: Map[Int, Seq[Int]] := FsState.view(s, mm1, mg);
     FsClient.objs();
     FsState.objs_apart(FsState.da(ib));
     IndBlocks.to_blknos_zero();
     IndirectPos.parent_valid(mk_pos(ino, x));
-    // The parent block is the current inode's, at the parent index only.
-    assert st.uo[ib] == cur;
-    assert !FsState.held(s, st.uo[bn]);
     IndBlocks.to_blknos_spec(b[ib]);
-    assert forall q: Int :: {b1[q]} q != ib ==> b1[q] == b[q];
-    assert forall z: Idx :: {to_blkno(st.ci[cur], b, z)}
-      idx_valid(z) && to_blkno(st.ci[cur], b, z) == ib ==> z == idx_parent(x);
-    assert forall z: Idx :: {to_blkno(st.ci[cur], b, z)}
-      idx_valid(z) ==> to_blkno(st.ci[cur], b, z) != bn;
     // The new trees.
     assert forall o: Int, y: Idx :: {to_blkno(st.ci[o], b1, y)}
       FsState.held(s, o) && idx_valid(y) ==>
@@ -1350,23 +1200,6 @@ module IndFs {
         }
       }
     }
-    assert FsState.inodes(s, mm1, st1, cur);
-    assert FsState.trees(s, st1, b1);
-    assert forall o: Int, y: Idx, z: Idx ::
-      {to_blkno(st1.ci[o], b1, y), to_blkno(st1.ci[o], b1, z)}
-      FsState.held(s, o) && idx_valid(y) && idx_valid(z) &&
-      to_blkno(st1.ci[o], b1, y) == to_blkno(st1.ci[o], b1, z) &&
-      to_blkno(st1.ci[o], b1, y) != 0 ==> y == z
-      with {
-      if (FsState.held(s, o) && idx_valid(y) && idx_valid(z)) {
-        assert to_blkno(st.ci[o], b, y) != 0 ==> st.uo[to_blkno(st.ci[o], b, y)] == o;
-        assert to_blkno(st.ci[o], b, z) != 0 ==> st.uo[to_blkno(st.ci[o], b, z)] == o;
-      }
-    }
-    assert FsState.used(s, mc, mm1, mg, st1);
-    assert FsState.frees(s, mc, mm1, mg, st1);
-    assert FsState.writes(s, mc, mm1, mg, st1);
-    fold valid_tx(ino, s, mc, mm1, mg, st1);
   }
 
   // Writing d to the block at the data index x of the current inode keeps the
@@ -1391,17 +1224,11 @@ module IndFs {
     tree_blk(ino, s, mc, mm, mg, st, x);
     ghost val mm2: Map[Int, Int] := o in s ? mm : mm[o := mc1[o]];
     lock_data(ino, s, mc, mm, mg, st, bn, s1, mc1, mm2, mg1);
-    unfold valid_tx(ino, s1, mc1, mm2, mg1, st);
+    reveal FsState.valid;
     FsClient.objs();
     FsState.objs_apart(o);
-    ghost val b: Map[Int, Seq[Int]] := FsState.view(s, mm, mg);
     ghost val b2: Map[Int, Seq[Int]] := FsState.view(s1, mm2, mg1);
     ghost val b1: Map[Int, Seq[Int]] := FsState.view(s1, mm1, mg1);
-    assert forall q: Int :: {b1[q]} q != bn ==> b1[q] == b2[q];
-    // The block is the current inode's, at x only.
-    assert to_blkno(st.ci[cur], b2, x) == bn;
-    assert forall z: Idx :: {to_blkno(st.ci[cur], b2, z)}
-      idx_valid(z) && to_blkno(st.ci[cur], b2, z) == bn ==> z == x;
     assert forall o1: Int, y: Idx :: {to_blkno(st.ci[o1], b1, y)}
       FsState.held(s1, o1) && idx_valid(y) ==>
         to_blkno(st.ci[o1], b1, y) == to_blkno(st.ci[o1], b2, y)
@@ -1414,13 +1241,6 @@ module IndFs {
         }
       }
     }
-    assert FsState.inodes(s1, mm1, st, cur);
-    assert FsState.trees(s1, st, b1);
-    assert FsState.trees_inj(s1, st, b1);
-    assert FsState.used(s1, mc1, mm1, mg1, st);
-    assert FsState.frees(s1, mc1, mm1, mg1, st);
-    assert FsState.writes(s1, mc1, mm1, mg1, st);
-    fold valid_tx(ino, s1, mc1, mm1, mg1, st);
   }
 
   // The ghost state after the k-th block of the inode o becomes 0.
@@ -1448,20 +1268,6 @@ module IndFs {
       FsState.held(s0, o1) ==> FsState.held(s1, o1)
     ensures changed_at(s0, s, mm, mg, st, s2, mm2, mg2, st2, o, x, d)
   {
-    assert forall o1: Int, y: Idx :: {data_idx(s2, mm2, mg2, st2, o1, y)}
-      FsState.held(s0, o1) && idx_valid(y) && is_data(y) ==>
-        data_idx(s2, mm2, mg2, st2, o1, y) ==
-        (o1 == o && y == x ? d : data_idx(s, mm, mg, st, o1, y))
-      with {
-      assert FsState.held(s0, o1) ==> FsState.held(s1, o1);
-      assert data_idx(s1, mm1, mg1, st1, o1, y) == data_idx(s1, mm1, mg1, st1, o1, y);
-    }
-    assert forall o1: Int :: {st2.ci[o1]}
-      FsState.held(s0, o1) ==> st2.ci[o1].meta == st.ci[o1].meta
-      with {
-      assert FsState.held(s0, o1) ==> FsState.held(s1, o1);
-      assert st1.ci[o1] == st1.ci[o1];
-    }
   }
 
   // The k-th block of the current inode becomes 0; the blocks below it were 0.
@@ -1486,7 +1292,7 @@ module IndFs {
         cur_blkno(ino, s, mm, mg, st, from_inode(k)) ||
         cur_blkno(ino, s, mm, mg, st, from_inode(k)) == 0
   {
-    unfold valid_tx(ino, s, mc, mm, mg, st);
+    reveal FsState.valid;
     ghost val cur: Int := inode_id(ino);
     ghost val st1: FsState.St := unset_root(st, cur, k);
     ghost val b: Map[Int, Seq[Int]] := FsState.view(s, mm, mg);
@@ -1513,7 +1319,6 @@ module IndFs {
         to_blkno(st1.ci[cur], b, z) != to_blkno(st.ci[cur], b, from_inode(k)) ||
         to_blkno(st.ci[cur], b, from_inode(k)) == 0
       with {
-      Pow.pow_512();
       assert idx_valid(from_inode(k));
       if (idx_valid(z) && z != from_inode(k)) {
         assert to_blkno(st1.ci[cur], b, z) == to_blkno(st.ci[cur], b, z);
@@ -1521,7 +1326,6 @@ module IndFs {
           to_blkno(st.ci[cur], b, z) != 0 ==> z == from_inode(k);
       }
     }
-    fold valid_tx(ino, s, mc, mm, mg, st1);
   }
 
   // The entry at the index x of the current inode in its parent block ib becomes 0, by
@@ -1552,19 +1356,14 @@ module IndFs {
         cur_blkno(ino, s, mm1, mg, st, z) != cur_blkno(ino, s, mm, mg, st, x) ||
         cur_blkno(ino, s, mm, mg, st, x) == 0
   {
-    unfold valid_tx(ino, s, mc, mm, mg, st);
+    reveal FsState.valid;
     ghost val cur: Int := inode_id(ino);
     ghost val b: Map[Int, Seq[Int]] := FsState.view(s, mm, mg);
     ghost val b1: Map[Int, Seq[Int]] := FsState.view(s, mm1, mg);
     FsClient.objs();
     FsState.objs_apart(FsState.da(ib));
     IndirectPos.parent_valid(mk_pos(ino, x));
-    // The parent block is the current inode's, at the parent index only.
-    assert st.uo[ib] == cur;
     IndBlocks.to_blknos_spec(b[ib]);
-    assert forall q: Int :: {b1[q]} q != ib ==> b1[q] == b[q];
-    assert forall z: Idx :: {to_blkno(st.ci[cur], b, z)}
-      idx_valid(z) && to_blkno(st.ci[cur], b, z) == ib ==> z == idx_parent(x);
     assert forall z: Idx :: {to_blkno(st.ci[cur], b, z)}
       idx_valid(z) && z.off.ilevel > 0 && idx_parent(z) == x ==>
         to_blkno(st.ci[cur], b, z) == 0
@@ -1585,32 +1384,6 @@ module IndFs {
         }
       }
     }
-    assert FsState.inodes(s, mm1, st, cur);
-    assert FsState.trees(s, st, b1);
-    assert FsState.trees_inj(s, st, b1);
-    assert FsState.used(s, mc, mm1, mg, st);
-    assert FsState.frees(s, mc, mm1, mg, st);
-    assert FsState.writes(s, mc, mm1, mg, st);
-    assert forall z: Idx :: {to_blkno(st.ci[cur], b1, z)}
-      idx_valid(z) ==>
-        to_blkno(st.ci[cur], b1, z) != to_blkno(st.ci[cur], b, x) ||
-        to_blkno(st.ci[cur], b, x) == 0
-      with {
-      if (idx_valid(z)) {
-        assert to_blkno(st.ci[cur], b, z) == to_blkno(st.ci[cur], b, z);
-      }
-    }
-    fold valid_tx(ino, s, mc, mm1, mg, st);
-    // The data blocks are not the parent block.
-    assert forall o: Int, y: Idx :: {data_idx(s, mm1, mg, st, o, y)}
-      FsState.held(s, o) && idx_valid(y) && is_data(y) ==>
-        data_idx(s, mm1, mg, st, o, y) ==
-        (o == cur && y == x ? FsTree.zero_block() : data_idx(s, mm, mg, st, o, y))
-      with {
-      if (FsState.held(s, o) && idx_valid(y) && is_data(y)) {
-        assert to_blkno(st.ci[o], b, y) != 0 ==> st.uo[to_blkno(st.ci[o], b, y)] == o;
-      }
-    }
   }
 
   // A block of the current inode that its tree no longer uses is freed by clearing its
@@ -1626,9 +1399,8 @@ module IndFs {
     ensures FsState.view(s, mm1, mg) == FsState.view(s, mm, mg)
     ensures unchanged(s, s, mm, mg, st, s, mm1, mg, st_free(st, bn))
   {
-    unfold valid_tx(ino, s, mc, mm, mg, st);
+    reveal FsState.valid;
     ghost val cur: Int := inode_id(ino);
-    ghost val st1: FsState.St := st_free(st, bn);
     ghost val b: Map[Int, Seq[Int]] := FsState.view(s, mm, mg);
     ghost val b1: Map[Int, Seq[Int]] := FsState.view(s, mm1, mg);
     FsClient.objs();
@@ -1639,7 +1411,6 @@ module IndFs {
         FsState.objs_apart(FsState.da(q));
       }
     }
-    assert b1 == b;
     assert forall o: Int, z: Idx :: {to_blkno(st.ci[o], b, z)}
       FsState.held(s, o) && idx_valid(z) ==> to_blkno(st.ci[o], b, z) != bn
       with {
@@ -1647,12 +1418,6 @@ module IndFs {
         assert cur_blkno(ino, s, mm, mg, st, z) == to_blkno(st.ci[cur], b, z);
       }
     }
-    assert FsState.inodes(s, mm1, st1, cur);
-    assert FsState.trees(s, st1, b);
-    assert FsState.used(s, mc, mm1, mg, st1);
-    assert FsState.frees(s, mc, mm1, mg, st1);
-    assert FsState.writes(s, mc, mm1, mg, st1);
-    fold valid_tx(ino, s, mc, mm1, mg, st1);
   }
 
   // The transaction's values with d as the block bn's: the block of a parent index
@@ -1678,7 +1443,7 @@ module IndFs {
     ensures FsState.view(s, virt(mm, bn, d), mg) == FsState.view(s, mm, mg)
     ensures unchanged(s, s, mm, mg, st, s, virt(mm, bn, d), mg, st)
   {
-    unfold valid_tx(ino, s, mc, mm, mg, st);
+    reveal FsState.valid;
     ghost val mm1: Map[Int, Int] := virt(mm, bn, d);
     ghost val b: Map[Int, Seq[Int]] := FsState.view(s, mm, mg);
     ghost val b1: Map[Int, Seq[Int]] := FsState.view(s, mm1, mg);
@@ -1691,24 +1456,16 @@ module IndFs {
         FsState.objs_apart(FsState.da(q));
       }
     }
-    assert b1 == b;
-    assert FsState.inodes(s, mm1, st, inode_id(ino));
-    assert FsState.used(s, mc, mm1, mg, st);
-    assert FsState.frees(s, mc, mm1, mg, st);
-    assert FsState.writes(s, mc, mm1, mg, st);
-    fold valid_tx(ino, s, mc, mm1, mg, st);
   }
 
   // A block of the current inode is valid bytes.
   lemma used_blk(ino: Int, s: Set[Int], mc: Map[Int, Int], mm: Map[Int, Int],
                  mg: Map[Int, FsClient.G], st: FsState.St, bn: Int)
     requires valid_tx(ino, s, mc, mm, mg, st) && st.uo[bn] == inode_id(ino)
-    ensures valid_tx(ino, s, mc, mm, mg, st)
     ensures blkno_ok(bn) && bn != 0 && is_block(FsState.view(s, mm, mg)[bn]) &&
       Bytes.is_bytes(FsState.view(s, mm, mg)[bn])
   {
-    unfold valid_tx(ino, s, mc, mm, mg, st);
-    fold valid_tx(ino, s, mc, mm, mg, st);
+    reveal FsState.valid;
   }
 
   // A change at an index that is not a data index leaves the data unchanged.
@@ -1772,19 +1529,6 @@ module IndFs {
       FsState.held(s0, o1) ==> FsState.held(s1, o1)
     ensures kept_below(s0, s, mm, mg, st, s2, mm2, mg2, st2, o, n)
   {
-    assert forall o1: Int, y: Idx :: {data_idx(s2, mm2, mg2, st2, o1, y)}
-      FsState.held(s0, o1) && idx_valid(y) && is_data(y) && (o1 != o || flat(y) < n) ==>
-        data_idx(s2, mm2, mg2, st2, o1, y) == data_idx(s, mm, mg, st, o1, y)
-      with {
-      assert FsState.held(s0, o1) ==> FsState.held(s1, o1);
-      assert data_idx(s1, mm1, mg1, st1, o1, y) == data_idx(s1, mm1, mg1, st1, o1, y);
-    }
-    assert forall o1: Int :: {st2.ci[o1]}
-      FsState.held(s0, o1) ==> st2.ci[o1].meta == st.ci[o1].meta
-      with {
-      assert FsState.held(s0, o1) ==> FsState.held(s1, o1);
-      assert st1.ci[o1] == st1.ci[o1];
-    }
   }
 
   lemma unchanged_kept(s0: Set[Int], s: Set[Int], mm: Map[Int, Int],
@@ -1834,31 +1578,11 @@ module IndFs {
         cur_blkno(ino, s, mm, mg, st, y) == 0
     ensures children_zero(ino, s, mm, mg, st, idx_parent(x0))
   {
-    assert forall z: Idx :: {cur_blkno(ino, s, mm, mg, st, z)}
-      idx_valid(z) && z.off.ilevel > 0 && idx_parent(z) == idx_parent(x0) ==>
-        cur_blkno(ino, s, mm, mg, st, z) == 0
-      with {
-      if (idx_valid(z) && z.off.ilevel > 0 && idx_parent(z) == idx_parent(x0)) {
-        assert z.k == x0.k && z.off.ilevel == x0.off.ilevel;
-        assert z.off.j / 512 == x0.off.j / 512;
-        assert x0.off.j <= z.off.j && z.off.j < x0.off.j + 512;
-      }
-    }
-  }
-
-  // The current inode is held.
-  lemma cur_held(ino: Int, s: Set[Int], mc: Map[Int, Int], mm: Map[Int, Int],
-                 mg: Map[Int, FsClient.G], st: FsState.St)
-    requires valid_tx(ino, s, mc, mm, mg, st)
-    ensures valid_tx(ino, s, mc, mm, mg, st) && FsState.held(s, inode_id(ino))
-  {
-    unfold valid_tx(ino, s, mc, mm, mg, st);
-    fold valid_tx(ino, s, mc, mm, mg, st);
   }
 
   // ValidQ: a valid transaction with no current inode.
-  pred valid_q(s: Set[Int], mc: Map[Int, Int], mm: Map[Int, Int],
-               mg: Map[Int, FsClient.G], st: FsState.St) {
+  func valid_q(s: Set[Int], mc: Map[Int, Int], mm: Map[Int, Int],
+               mg: Map[Int, FsClient.G], st: FsState.St) returns (r: Bool) {
     FsState.valid(s, mc, mm, mg, st, -1)
   }
 
@@ -1884,7 +1608,7 @@ module IndFs {
       st_lock(st, inode_id(ino), FsState.inode_of(inode_id(ino), mc1[inode_id(ino)]),
               mg1[inode_id(ino)].tset))
   {
-    unfold valid_q(s, mc, mm, mg, st);
+    reveal FsState.valid;
     ghost val o: Int := inode_id(ino);
     ghost val t: Set[Int] := mg1[o].tset;
     ghost val st1: FsState.St :=
@@ -1957,7 +1681,6 @@ module IndFs {
     assert FsState.used(s1, mc1, mm1, mg1, st1);
     assert FsState.frees(s1, mc1, mm1, mg1, st1);
     assert FsState.writes(s1, mc1, mm1, mg1, st1);
-    fold valid_q(s1, mc1, mm1, mg1, st1);
   }
 
   // A valid transaction may commit.
@@ -1966,7 +1689,7 @@ module IndFs {
     requires valid_q(s, mc, mm, mg, st)
     ensures FsClient.step(s, mc, mm, mg)
   {
-    unfold valid_q(s, mc, mm, mg, st);
+    reveal FsState.valid;
     fold FsClient.step(s, mc, mm, mg)[st := st];
   }
 
@@ -1976,8 +1699,7 @@ module IndFs {
     requires valid_q(s, mc, mm, mg, st) && ino_ok(ino) && FsState.held(s, inode_id(ino))
     ensures valid_tx(ino, s, mc, mm, mg, st)
   {
-    unfold valid_q(s, mc, mm, mg, st);
-    fold valid_tx(ino, s, mc, mm, mg, st);
+    reveal FsState.valid;
   }
 
   // The current inode is no longer current once the transaction holds its value, mm1 at
@@ -1992,8 +1714,7 @@ module IndFs {
     ensures FsState.view(s, mm1, mg) == FsState.view(s, mm, mg)
     ensures unchanged(s, s, mm, mg, st, s, mm1, mg, st)
   {
-    unfold valid_tx(ino, s, mc, mm, mg, st);
-    ghost val o: Int := inode_id(ino);
+    reveal FsState.valid;
     FsClient.objs();
     FsState.inode_obj(ino);
     ghost val b: Map[Int, Seq[Int]] := FsState.view(s, mm, mg);
@@ -2004,12 +1725,6 @@ module IndFs {
         FsState.objs_apart(FsState.da(bn));
       }
     }
-    assert b1 == b;
-    assert FsState.inodes(s, mm1, st, -1);
-    assert FsState.used(s, mc, mm1, mg, st);
-    assert FsState.frees(s, mc, mm1, mg, st);
-    assert FsState.writes(s, mc, mm1, mg, st);
-    fold valid_q(s, mc, mm1, mg, st);
   }
 
   // The ghost state after setting the metadata of the inode o.
@@ -2029,19 +1744,12 @@ module IndFs {
         data_idx(s, mm, mg, set_meta(st, inode_id(ino), meta), o, x) ==
         data_idx(s, mm, mg, st, o, x)
   {
-    unfold valid_tx(ino, s, mc, mm, mg, st);
+    reveal FsState.valid;
     ghost val st1: FsState.St := set_meta(st, inode_id(ino), meta);
     ghost val b: Map[Int, Seq[Int]] := FsState.view(s, mm, mg);
     assert forall o: Int, x: Idx :: {to_blkno(st1.ci[o], b, x)}
       FsState.held(s, o) && idx_valid(x) ==>
-        to_blkno(st1.ci[o], b, x) == to_blkno(st.ci[o], b, x)
-      with {
-      assert st1.ci[o].blks == st.ci[o].blks;
-    }
-    assert FsState.inodes(s, mm, st1, inode_id(ino));
-    assert FsState.trees(s, st1, b);
-    assert FsState.trees_inj(s, st1, b);
-    fold valid_tx(ino, s, mc, mm, mg, st1);
+        to_blkno(st1.ci[o], b, x) == to_blkno(st.ci[o], b, x);
   }
 
   // startInode, in a transaction that may write: the inode becomes current.
@@ -2066,20 +1774,17 @@ module IndFs {
   {
     {!
       FsState.inode_obj(ino);
-      unfold valid_q(s, mc, mm, mg, st);
+      reveal FsState.valid;
       assert FsState.held(s, inode_id(ino)) ==>
         FsState.inode_v_ok(inode_id(ino), mm[inode_id(ino)]);
-      assert inode_id(ino) in s ==> FsView.inode_ok(mm, ino);
-      fold valid_q(s, mc, mm, mg, st);
     !}
     i, s1, mc1, mm1, mg1 := Fs.get_inode(fs, tx, ino, j, l, sh, w, a, max, s, mc, mm, mg);
     {!
       ghost val o: Int := inode_id(ino);
       if (o in s) {
         st1 := st;
-        assert s1 == s;
-        unfold valid_q(s, mc, mm, mg, st);
-        fold valid_q(s, mc, mm, mg, st);
+        reveal FsState.valid;
+        assert st.ci[o] == FsState.inode_of(o, mm[o]);
       } else {
         st1 := st_lock(st, o, FsState.inode_of(o, mc1[o]), mg1[o].tset);
         lock_ino(s, mc, mm, mg, st, ino, s1, mc1, mm1, mg1);
@@ -2104,8 +1809,7 @@ module IndFs {
     crashes forall k: Int :: k in s ==> J.T.B.crash(k)
   {
     {!
-      unfold valid_tx(ino, s, mc, mm, mg, st);
-      fold valid_tx(ino, s, mc, mm, mg, st);
+      reveal FsState.valid;
     !}
     ghost var mc1: Map[Int, Int];
     ghost var mg1: Map[Int, FsClient.G];
@@ -2114,7 +1818,6 @@ module IndFs {
       Fs.finish_inode(fs, tx, ino, i, st.ci[o], j, l, sh, w, a, max, s, mc, mm, mg);
     mm1 := mm[o := J.ObjBytes.of_bytes(Inodes.enc(st.ci[o]))];
     {!
-      assert s ++ {o} == s;
       unfocus(ino, s, mc, mm, mg, st, mm1);
     !}
     crash with { J.txn_crash(tx, l, sh, s, mc, mm1, mg); }
@@ -2226,7 +1929,6 @@ module IndFs {
       !}
       assert bn == to_blkno(iv, tb(mg, ino), x);
     }
-    assert bn != 0 ==> bn in tset(mg, ino);
     {!
       if (bn != 0) {
         ids_apart(ino, bn);
@@ -2404,8 +2106,6 @@ module IndFs {
         st1 := set_root(st, inode_id(ino), k, b0);
         unchanged_trans(s, s, mm, mg, st, s1, mm1, mg1, st, s1, mm1, mg1, st1);
         bn := b0;
-      } else {
-        assert mm2 == mm3;
       }
     }
     crash with { J.txn_crash(tx, l, sh, s1, mc1, mm1, mg1); }
@@ -2482,13 +2182,10 @@ module IndFs {
                                         s3, mc3, mm4, mg3);
         s1 := s3;
         mm1 := mm4[FsState.da(ib) := J.ObjBytes.of_bytes(pd1)];
-        assert FsState.view(s3, mm4, mg3)[ib] == pd;
         link_ind(ino, s3, mc3, mm4, mg3, st, x, ib, b0, mm1);
         st1 := set_used(st, cur, b0);
         unchanged_trans(s, s, mm, mg, st, s3, mm4, mg3, st, s3, mm1, mg3, st1);
         bn := b0;
-      } else {
-        assert mm2 == mm3;
       }
     }
     crash with { J.txn_crash(tx, l, sh, s1, mc1, mm1, mg1); }
@@ -2662,12 +2359,10 @@ module IndFs {
     mm1 := mm;
     mg1 := mg;
     ghost val cur: Int := inode_id(ino);
-    Pow.pow_512();
     tree_blk(ino, s, mc, mm, mg, st, from_inode(off));
     crash with { J.txn_crash(tx, l, sh, s, mc, mm, mg); }
     val bn: Int := MemInodes.get_blk(i, off);
     if (bn == 0) {
-      assert data_idx(s, mm, mg, st, cur, from_inode(off)) == FsTree.zero_block();
     } else {
       ghost val t: Int := FsState.ba(bn);
       mc1, mg1 := Fs.free_block(fs, tx, bn, j, l, sh, w, a, max, s, mc, mm, mg);
@@ -2681,7 +2376,6 @@ module IndFs {
       unlink_root(ino, s1, mc1, mm2, mg1, st, off);
       changed_trans(s, s, mm, mg, st, s1, mm2, mg1, st, s1, mm2, mg1, st2, cur,
                     from_inode(off), FsTree.zero_block());
-      assert mm2[t := 0] == mm1;
       free_unused(ino, s1, mc1, mm2, mg1, st2, bn, mm1);
       st1 := st_free(st2, bn);
       changed_then(s, s, mm, mg, st, s1, mm2, mg1, st2, s1, mm1, mg1, st1, cur,
@@ -2741,7 +2435,6 @@ module IndFs {
     crash with { J.txn_crash(tx, l, sh, s, mc, mm, mg); }
     val child: Int := IndBlocks.decode_one(ib, jx);
     if (child == 0) {
-      assert data_idx(s, mv, mg, st, cur, x) == FsTree.zero_block();
     } else {
       ghost val t: Int := FsState.ba(child);
       mc1, mg1 := Fs.free_block(fs, tx, child, j, l, sh, w, a, max, s, mc, mm, mg);
@@ -2756,11 +2449,9 @@ module IndFs {
       ghost val mv3: Map[Int, Int] := virt(mm2, ibn, pd1);
       virt_block(mm2, ibn, pd);
       virt_block(mm2, ibn, pd1);
-      assert mv3 == mv2[FsState.da(ibn) := mv3[FsState.da(ibn)]];
       unlink_ind(ino, s1, mc1, mv2, mg1, st, x, ibn, mv3);
       changed_trans(s, s, mv, mg, st, s1, mv2, mg1, st, s1, mv3, mg1, st, cur, x,
                     FsTree.zero_block());
-      assert mv3[t := 0] == virt(mm1, ibn, pd1);
       free_unused(ino, s1, mc1, mv3, mg1, st, child, virt(mm1, ibn, pd1));
       st1 := st_free(st, child);
       changed_then(s, s, mv, mg, st, s1, mv3, mg1, st, s1, virt(mm1, ibn, pd1), mg1, st1,
@@ -2772,9 +2463,6 @@ module IndFs {
         with {
         assert cur_blkno(ino, s1, virt(mm1, ibn, pd1), mg1, st1, z) ==
           cur_blkno(ino, s1, mv3, mg1, st, z);
-        assert to_blkno(st.ci[cur], FsState.view(s1, mv2, mg1), z) ==
-          to_blkno(st.ci[cur], FsState.view(s, mv, mg), z);
-        assert cur_blkno(ino, s1, mv2, mg1, st, z) == cur_blkno(ino, s, mv, mg, st, z);
       }
     }
     crash with { J.txn_crash(tx, l, sh, s1, mc1, mm1, mg1); }
@@ -2833,16 +2521,6 @@ module IndFs {
       unchanged_trans(s, s, mm, mg, st, s2, mm2, mg2, st, s1, mm1, mg1, st);
       used_blk(ino, s1, mc1, mm1, mg1, st, ibn);
     }
-    assert forall z: Idx :: {cur_blkno(ino, s1, mm1, mg1, st, z)}
-      idx_valid(z) ==>
-        cur_blkno(ino, s1, mm1, mg1, st, z) == cur_blkno(ino, s, mm, mg, st, z)
-      with {
-      assert FsState.held(s2, inode_id(ino));
-      assert to_blkno(st.ci[inode_id(ino)], FsState.view(s2, mm2, mg2), z) ==
-        to_blkno(st.ci[inode_id(ino)], FsState.view(s, mm, mg), z);
-      assert to_blkno(st.ci[inode_id(ino)], FsState.view(s1, mm1, mg1), z) ==
-        to_blkno(st.ci[inode_id(ino)], FsState.view(s2, mm2, mg2), z);
-    }
     crash with { J.txn_crash(tx, l, sh, s1, mc1, mm1, mg1); }
   }
 
@@ -2884,7 +2562,6 @@ module IndFs {
     mm1 := mm2;
     mg1 := mg2;
     if (ibn == 0) {
-      assert data_idx(s2, mm2, mg2, st, inode_id(ino), x) == FsTree.zero_block();
     } else {
       ghost val pd: Seq[Int] := FsView.data_at(mm2, ibn);
       virt_ok(ino, s2, mc2, mm2, mg2, st, ibn, pd);
@@ -2905,7 +2582,6 @@ module IndFs {
                                       mm3, mg3);
       s1 := s3;
       mm1 := virt(mm3, ibn, pd1);
-      assert s3 ++ {FsState.da(ibn)} == s3;
     }
     crash with { J.txn_crash(tx, l, sh, s1, mc1, mm1, mg1); }
   }
@@ -2974,8 +2650,6 @@ module IndFs {
     mg1 := mg;
     ghost val cur: Int := inode_id(ino);
     val k: Int := x.k;
-    Pow.pow_512();
-    assert x == from_inode(k);
     tree_blk(ino, s, mc, mm, mg, st, x);
     crash with { J.txn_crash(tx, l, sh, s, mc, mm, mg); }
     val bn: Int := MemInodes.get_blk(i, k);
@@ -2993,9 +2667,6 @@ module IndFs {
           cur_blkno(ino, s1, mm2, mg1, st, z) == 0
         with {
         if (idx_valid(z) && z.k == k && z.off.ilevel == 1) {
-          assert idx_parent(z) == x;
-          assert to_blkno(st.ci[cur], FsState.view(s1, mm2, mg1), z) ==
-            to_blkno(st.ci[cur], FsState.view(s, mm, mg), z);
           assert cur_blkno(ino, s, mm, mg, st, z) == 0;
         }
       }
@@ -3003,7 +2674,6 @@ module IndFs {
       unlink_root(ino, s1, mc1, mm2, mg1, st, k);
       changed_trans(s, s, mm, mg, st, s1, mm2, mg1, st, s1, mm2, mg1, st2, cur, x,
                     FsTree.zero_block());
-      assert mm2[t := 0] == mm1;
       free_unused(ino, s1, mc1, mm2, mg1, st2, bn, mm1);
       st1 := st_free(st2, bn);
       changed_then(s, s, mm, mg, st, s1, mm2, mg1, st2, s1, mm1, mg1, st1, cur, x,
@@ -3016,9 +2686,6 @@ module IndFs {
         with {
         assert cur_blkno(ino, s1, mm1, mg1, st1, z) ==
           cur_blkno(ino, s1, mm2, mg1, st2, z);
-        assert to_blkno(st.ci[cur], FsState.view(s1, mm2, mg1), z) ==
-          to_blkno(st.ci[cur], FsState.view(s, mm, mg), z);
-        assert cur_blkno(ino, s1, mm2, mg1, st, z) == cur_blkno(ino, s, mm, mg, st, z);
       }
     }
     crash with { J.txn_crash(tx, l, sh, s1, mc1, mm1, mg1); }
@@ -3059,7 +2726,6 @@ module IndFs {
     mm1 := mm;
     mg1 := mg;
     ghost val cur: Int := inode_id(ino);
-    ghost val pd: Seq[Int] := FsView.data_at(mm, ibn);
     val jx: Int := off_child(x.off).j;
     FsClient.objs();
     FsState.objs_apart(FsState.da(ibn));
@@ -3082,23 +2748,15 @@ module IndFs {
       ghost val pd1: Seq[Int] := ib.Bytes.bytes;
       mc1, mg1 :=
         Fs.write_data_block(fs, tx, ibn, ib, pd1, j, l, sh, w, a, max, s1, mc2, mmf, mg2);
-      assert s1 ++ {FsState.da(ibn)} == s1;
       mm1 := virt(mmf, ibn, pd1);
       ghost val mm3: Map[Int, Int] := virt(mm2, ibn, pd1);
       virt_block(mm2, ibn, pd1);
-      assert FsState.view(s1, mm2, mg2)[ibn] == pd;
-      assert mm3 == mm2[FsState.da(ibn) := mm3[FsState.da(ibn)]];
       assert forall z: Idx :: {cur_blkno(ino, s1, mm2, mg2, st, z)}
         idx_valid(z) ==>
-          cur_blkno(ino, s1, mm2, mg2, st, z) == cur_blkno(ino, s, mm, mg, st, z)
-        with {
-        assert to_blkno(st.ci[cur], FsState.view(s1, mm2, mg2), z) ==
-          to_blkno(st.ci[cur], FsState.view(s, mm, mg), z);
-      }
+          cur_blkno(ino, s1, mm2, mg2, st, z) == cur_blkno(ino, s, mm, mg, st, z);
       unlink_ind(ino, s1, mc2, mm2, mg2, st, x, ibn, mm3);
       changed_trans(s, s, mm, mg, st, s1, mm2, mg2, st, s1, mm3, mg2, st, cur, x,
                     FsTree.zero_block());
-      assert mm3[t := 0] == mm1;
       free_unused(ino, s1, mc2, mm3, mg2, st, child, mm1);
       st1 := st_free(st, child);
       changed_then(s, s, mm, mg, st, s1, mm3, mg2, st, s1, mm1, mg2, st1, cur, x,
@@ -3111,7 +2769,6 @@ module IndFs {
         with {
         assert cur_blkno(ino, s1, mm1, mg1, st1, z) ==
           cur_blkno(ino, s1, mm3, mg2, st, z);
-        assert cur_blkno(ino, s1, mm2, mg2, st, z) == cur_blkno(ino, s, mm, mg, st, z);
       }
     }
     crash with { J.txn_crash(tx, l, sh, s1, mc1, mm1, mg1); }
@@ -3156,7 +2813,6 @@ module IndFs {
         ghost val mc2: Map[Int, Int] := mc1;
         ghost val mm2: Map[Int, Int] := mm1;
         ghost val mg2: Map[Int, FsClient.G] := mg1;
-        assert children_zero(ino, s2, mm2, mg2, st, x);
         st1, s1, mc1, mm1, mg1 :=
           zero_out_intermediate_indirect_with_parent(fs, tx, x, ibn, ib, ino, st, j, l,
                                                      sh, w, a, max, s2, mc2, mm2, mg2);
@@ -3289,7 +2945,6 @@ module IndFs {
       val k: Int := x0.k;
       val lvl: Int := x0.off.ilevel;
       val j0: Int := x0.off.j;
-      Pow.pow_512();
       assert j0 + 511 < Pow.pow(512, lvl);
       var jj: Int := 0;
       ghost var st2: FsState.St := st;
@@ -3332,6 +2987,15 @@ module IndFs {
                      st2, cur, y, FsTree.zero_block(), flat(x0));
         kept_trans(s, s, mm, mg, st, s0, virt(mm0, ibn, pd0), mg0, st0,
                    s2, virt(mm2, ibn, pd), mg2, st2, cur, flat(x0));
+        assert forall z: Idx :: {cur_blkno(ino, s2, virt(mm2, ibn, pd), mg2, st2, z)}
+          idx_valid(z) && z.k == k && z.off.ilevel == lvl && j0 <= z.off.j &&
+          z.off.j < j0 + jj + 1 ==>
+            cur_blkno(ino, s2, virt(mm2, ibn, pd), mg2, st2, z) == 0
+          with {
+          if (z.off.j == j0 + jj) {
+            assert z == y;
+          }
+        }
         jj := jj + 1;
       }
       // The parent's block numbers are all 0.
@@ -3417,7 +3081,14 @@ module IndFs {
       unchanged_trans(s, s, mm, mg, st, s2, mm2, mg2, st, s1, mm1, mg1, st);
       if (bn == 0) {
         end := off + 1;
-        assert data_idx(s1, mm1, mg1, st, cur, x0) == FsTree.zero_block();
+        assert forall n: Int :: {idx_from_flat(n)}
+          off <= n && n < end ==>
+            data_idx(s1, mm1, mg1, st, cur, idx_from_flat(n)) == FsTree.zero_block()
+          with {
+          if (n == off) {
+            assert data_idx(s1, mm1, mg1, st, cur, x0) == FsTree.zero_block();
+          }
+        }
       }
     }
     crash with { J.txn_crash(tx, l, sh, s1, mc1, mm1, mg1); }
@@ -3451,7 +3122,6 @@ module IndFs {
     crashes forall k: Int :: k in s ==> J.T.B.crash(k)
   {
     ghost val cur: Int := inode_id(ino);
-    cur_held(ino, s, mc, mm, mg, st);
     s1 := s;
     mc1 := mc;
     mm1 := mm;
@@ -3525,7 +3195,6 @@ module IndFs {
     crashes forall k: Int :: k in s ==> J.T.B.crash(k)
   {
     ghost val cur: Int := inode_id(ino);
-    cur_held(ino, s, mc, mm, mg, st);
     st1 := st;
     s1 := s;
     mc1 := mc;

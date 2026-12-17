@@ -68,7 +68,6 @@ module IndBlocks {
     ensures to_blknos(splice(d, k * 8, le_enc64(bn))) == to_blknos(d)[k := bn]
   {
     decode_uint64_seq_modify_one(d, k, bn);
-    Collections.splice_length(d, k * 8, le_enc64(bn));
     uint64_put(bn, k * 8, bs);
   }
 }

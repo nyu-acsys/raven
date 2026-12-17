@@ -205,7 +205,6 @@ module InodeFs[C: InodeClient] {
       crash with { J.txn_crash(tx, l, sh, s, mc, mm, mg); }
       bs := Bytes.new_bytes(4096);
     } else {
-      datablk_inbounds(bn);
       ghost var v: Int;
       bs, v, mc1, mg1 := J.read(tx, data_blk(bn), 4096 * 8, l, sh, s, mc, mm, mg, w);
       s1 := s ++ {id(data_blk(bn))};
@@ -234,7 +233,6 @@ module InodeFs[C: InodeClient] {
       J.T.Locks.shard_inv(sh[k % J.T.Locks.nshards], k % J.T.Locks.nshards)[k]
     crashes forall k: Int :: k in s ==> J.T.B.crash(k)
   {
-    datablk_inbounds(bn);
     mc1, mg1 := J.write(tx, data_blk(bn), blk, d, l, sh, s, mc, mm, mg);
     crash with {
       J.txn_crash(tx, l, sh, s ++ {id(data_blk(bn))}, mc1,
@@ -262,7 +260,6 @@ module InodeFs[C: InodeClient] {
       J.T.Locks.shard_inv(sh[k % J.T.Locks.nshards], k % J.T.Locks.nshards)[k]
     crashes forall k: Int :: k in s ==> J.T.B.crash(k)
   {
-    inode_inbounds(ino);
     var buf: Ref;
     ghost var v: Int;
     buf, v, mc1, mg1 := J.read(tx, inode_addr(ino), 128 * 8, l, sh, s, mc, mm, mg, w);
@@ -273,7 +270,6 @@ module InodeFs[C: InodeClient] {
         C.lent_inode(mc1, mg1, ino);
       }
     !}
-    Inodes.enc_len(inode_at(mm1, ino));
     crash with { J.txn_crash(tx, l, sh, s1, mc1, mm1, mg1); }
     i := MemInodes.mk_mem_inode(buf, inode_at(mm1, ino));
     crash with { J.txn_crash(tx, l, sh, s1, mc1, mm1, mg1); }
@@ -295,7 +291,6 @@ module InodeFs[C: InodeClient] {
       J.T.Locks.shard_inv(sh[k % J.T.Locks.nshards], k % J.T.Locks.nshards)[k]
     crashes forall k: Int :: k in s ==> J.T.B.crash(k)
   {
-    inode_inbounds(ino);
     var buf: Ref;
     ghost var v: Int;
     buf, v, mc1, mg1 := J.read(tx, inode_addr(ino), 128 * 8, l, sh, s, mc, mm, mg, w);
@@ -366,12 +361,10 @@ module InodeFs[C: InodeClient] {
       J.T.Locks.shard_inv(sh[k % J.T.Locks.nshards], k % J.T.Locks.nshards)[k]
     crashes forall k: Int :: k in s ==> J.T.B.crash(k)
   {
-    inode_inbounds(ino);
     crash with { J.txn_crash(tx, l, sh, s, mc, mm, mg); }
     unfold mem_inode(i, v);
     fold mem_inode(i, v);
     val buf: Ref := MemInodes.encode(i);
-    Inodes.enc_len(v);
     Inodes.enc_bytes(v);
     Inodes.dec_enc(v);
     mc1, mg1 := J.write(tx, inode_addr(ino), buf, Inodes.enc(v), l, sh, s, mc, mm, mg);
@@ -413,7 +406,6 @@ module InodeFs[C: InodeClient] {
     mg1 := mg;
     ok := false;
     if (bn != 0) {
-      blkno_bit_inbounds(bn);
       var used: Bool;
       ghost var v: Int;
       used, v, mc1, mg1 := J.read_bit(tx, data_bit_addr(bn), l, sh, s, mc, mm, mg, w);
@@ -484,7 +476,6 @@ module InodeFs[C: InodeClient] {
       J.T.Locks.shard_inv(sh[k % J.T.Locks.nshards], k % J.T.Locks.nshards)[k]
     crashes forall k: Int :: k in s ==> J.T.B.crash(k)
   {
-    blkno_bit_inbounds(bn);
     ghost var v: Int;
     v, mc1, mg1 := J.write_bit(tx, data_bit_addr(bn), false, l, sh, s, mc, mm, mg);
     ghost val s1: Set[Int] := s ++ {id(data_bit_addr(bn))};

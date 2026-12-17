@@ -113,21 +113,6 @@ module Collections {
     s[..off] ++ x ++ s[off + Seq.length(x)..]
   }
 
-  lemma splice_length(s: Seq[Int], off: Int, x: Seq[Int])
-    requires 0 <= off && off + Seq.length(x) <= Seq.length(s)
-    ensures Seq.length(splice(s, off, x)) == Seq.length(s)
-  {}
-
-  // Splicing x and then y right after it splices x ++ y.
-  lemma splice_app(s: Seq[Int], off: Int, x: Seq[Int], y: Seq[Int])
-    requires 0 <= off && off + Seq.length(x) + Seq.length(y) <= Seq.length(s)
-    ensures splice(splice(s, off, x), off + Seq.length(x), y) == splice(s, off, x ++ y)
-  {
-    assert splice(s, off, x)[..off + Seq.length(x)] == s[..off] ++ x;
-    assert splice(s, off, x)[off + Seq.length(x) + Seq.length(y)..] ==
-      s[off + Seq.length(x) + Seq.length(y)..];
-  }
-
   // The segment at off of a splice there.
   lemma splice_segment(s: Seq[Int], off: Int, x: Seq[Int])
     requires 0 <= off && off + Seq.length(x) <= Seq.length(s)
@@ -180,6 +165,7 @@ module Marshal {
   {
     if (Seq.length(xs) > 0) {
       enc_uint64_bytes(xs[1..]);
+      unfold seq_enc_uint64(xs);
     }
   }
 
@@ -194,8 +180,6 @@ module Marshal {
     ensures seq_enc_uint64(xs)[k * 8..(k + 1) * 8] == le_enc64(xs[k])
     decreases Seq.length(xs)
   {
-    enc_uint64_len(xs);
-    enc_uint64_len(xs[1..]);
     if (k > 0) {
       enc_uint64_one(xs[1..], k - 1);
     }
@@ -208,18 +192,11 @@ module Marshal {
       seq_enc_uint64(xs)[..k * 8] ++ le_enc64(x) ++ seq_enc_uint64(xs)[(k + 1) * 8..]
     decreases Seq.length(xs)
   {
-    enc_uint64_len(xs);
-    enc_uint64_len(xs[1..]);
-    enc_uint64_len(xs[k := x]);
     if (k > 0) {
       enc_uint64_modify_one(xs[1..], k - 1, x);
       assert xs[k := x][1..] == xs[1..][k - 1 := x];
-      assert seq_enc_uint64(xs)[..k * 8] ==
-        le_enc64(xs[0]) ++ seq_enc_uint64(xs[1..])[..(k - 1) * 8];
-      assert seq_enc_uint64(xs)[(k + 1) * 8..] == seq_enc_uint64(xs[1..])[k * 8..];
     } else {
       assert xs[k := x][1..] == xs[1..];
-      assert seq_enc_uint64(xs)[8..] == seq_enc_uint64(xs[1..]);
     }
   }
 
@@ -247,11 +224,8 @@ module Marshal {
     ensures decode_uint64_seq(seq_enc_uint64(xs)) == xs
     decreases Seq.length(xs)
   {
-    enc_uint64_len(xs);
     if (Seq.length(xs) > 0) {
       decode_encode_uint64_seq_id(xs[1..]);
-      assert seq_enc_uint64(xs)[..8] == le_enc64(xs[0]);
-      assert seq_enc_uint64(xs)[8..] == seq_enc_uint64(xs[1..]);
     }
   }
 
@@ -262,8 +236,6 @@ module Marshal {
   {
     if (Seq.length(bs) >= 8) {
       encode_decode_uint64_seq(bs[8..]);
-      assert Bytes.is_bytes(bs[..8]);
-      assert bs == bs[..8] ++ bs[8..];
     }
   }
 
@@ -274,13 +246,10 @@ module Marshal {
   {
     val rest: Seq[Int] := decode_uint64_seq(bs[8..]);
     decode_uint64_seq_len(bs[8..]);
-    assert decode_uint64_seq(bs) == [le_dec64(bs[..8])] ++ rest;
     if (k > 0) {
       decode_uint64_seq_one_spec(bs[8..], k - 1);
       assert bs[8..][(k - 1) * 8..k * 8] == bs[k * 8..(k + 1) * 8];
-      assert decode_uint64_seq(bs)[k] == rest[k - 1];
     } else {
-      assert bs[0..8] == bs[..8];
     }
   }
 
@@ -303,7 +272,6 @@ module Marshal {
     decreases n
   {
     lemma_enc_0();
-    enc_uint64_len(repeat(0, n));
     if (n > 0) {
       zero_encode_seq_uint64(n - 1);
       assert repeat(0, n)[1..] == repeat(0, n - 1);

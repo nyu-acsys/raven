@@ -12,35 +12,11 @@ module Pow {
     k <= 0 ? 1 : x * pow(x, k - 1)
   }
 
-  lemma pow_pos(x: Int, k: Int)
-    requires 0 < x
-    ensures 0 < pow(x, k)
-    decreases k
-  {
-    if (k > 0) {
-      pow_pos(x, k - 1);
-    }
-  }
-
-  lemma pow_incr(x: Int, k1: Int, k2: Int)
-    requires 0 < x && 0 <= k1 && k1 <= k2
-    ensures pow(x, k1) <= pow(x, k2)
-    decreases k2
-  {
-    if (k1 < k2) {
-      pow_incr(x, k1, k2 - 1);
-      pow_pos(x, k2 - 1);
-    }
-  }
-
-  lemma pow_512()
+  // The powers of 512 that indirection levels use.
+  auto lemma pow_512()
     ensures pow(512, 0) == 1 && pow(512, 1) == 512 && pow(512, 2) == 512 * 512 &&
       pow(512, 3) == 512 * 512 * 512
-  {
-    assert pow(512, 1) == 512 * pow(512, 0);
-    assert pow(512, 2) == 512 * pow(512, 1);
-    assert pow(512, 3) == 512 * pow(512, 2);
-  }
+  {}
 }
 
 module IndirectPos {
@@ -111,7 +87,6 @@ module IndirectPos {
     requires 0 <= n && n < config_total
     ensures idx_valid(idx_from_flat(n)) && is_data(idx_from_flat(n))
   {
-    Pow.pow_512();
   }
 
   lemma from_to_flat_id(n: Int)
@@ -160,10 +135,5 @@ module IndirectPos {
     requires pos_valid(p) && pos_ilevel(p) > 0
     ensures pos_valid(parent(p)) && !pos_data(parent(p)) &&
       ind_off_valid(child(p)) && pos_ilevel(parent(p)) == pos_ilevel(p) - 1
-  {
-    val l: Int := pos_ilevel(p);
-    assert pow(512, l) == 512 * pow(512, l - 1);
-    Pow.pow_pos(512, l - 1);
-    Pow.pow_512();
-  }
+  {}
 }
