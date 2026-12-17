@@ -1425,12 +1425,11 @@ let flip_flag ~loc (r : loan_ref) ~from : (Stmt.t * Type.var_decl list) Rewriter
         [] )
   | _ -> Error.internal_error loc "A lent flag is not a field location"
 
-(** The explicit formals of [callee] replaced by the arguments of [call] in [e]. *)
-let subst_call_args ~loc (callee : Callable.call_decl) (call : Stmt.call_desc) e =
+(** The formals of [callee] that [vars] mentions, with the arguments [call] gives them. *)
+let call_arg_pairs ~loc (callee : Callable.call_decl) (call : Stmt.call_desc) vars =
   let explicit, _ = Callable.explicit_implicit_formals callee in
   let implicit = Callable.implicit_arguments callee call in
   let call = Callable.normalized callee call in
-  let vars = Expr.local_vars e in
   if
     List.exists implicit ~f:(fun ((formal : Type.var_decl), arg) ->
         Option.is_none arg && Set.mem vars formal.var_name)
@@ -1441,16 +1440,48 @@ let subst_call_args ~loc (callee : Callable.call_decl) (call : Stmt.call_desc) e
     match List.zip explicit call.call_args with
     | Unequal_lengths -> Error.internal_error loc "A call's arguments do not match"
     | Ok pairs ->
-        let pairs =
-          pairs
-          @ List.filter_map implicit ~f:(fun (formal, arg) ->
-              Option.map arg ~f:(fun arg -> (formal, arg)))
-        in
-        Expr.alpha_renaming e
-          (List.fold pairs
-             ~init:(Map.empty (module QualIdent))
-             ~f:(fun map ((formal : Type.var_decl), arg) ->
-               Map.set map ~key:(QualIdent.from_ident formal.var_name) ~data:arg))
+        pairs
+        @ List.filter_map implicit ~f:(fun (formal, arg) ->
+            Option.map arg ~f:(fun arg -> (formal, arg)))
+
+(** The returns of [callee] that [vars] mentions, with the variables [call] assigns. *)
+let call_return_pairs ~loc (callee : Callable.call_decl) (call : Stmt.call_desc) vars =
+  let returns = callee.call_decl_returns in
+  if not (List.exists returns ~f:(fun (r : Type.var_decl) -> Set.mem vars r.var_name))
+  then []
+  else
+    match List.zip returns call.call_lhs with
+    | Unequal_lengths ->
+        Error.unsupported_error loc "A loan over a return needs the call to assign it"
+    | Ok pairs ->
+        List.map pairs ~f:(fun ((r : Type.var_decl), lhs) ->
+            (r, Expr.mk_var ~typ:r.var_type lhs))
+
+(** The formals of [callee] in [e] replaced by the arguments of [call], and with
+    [~returns] its returns by the variables [call] assigns them to. *)
+let subst_call_args ?(returns = false) ~loc (callee : Callable.call_decl)
+    (call : Stmt.call_desc) e =
+  let vars = Expr.local_vars e in
+  let pairs = call_arg_pairs ~loc callee call vars in
+  let pairs =
+    if returns then pairs @ call_return_pairs ~loc callee call vars else pairs
+  in
+  Expr.alpha_renaming e
+    (List.fold pairs
+       ~init:(Map.empty (module QualIdent))
+       ~f:(fun map ((formal : Type.var_decl), arg) ->
+         Map.set map ~key:(QualIdent.from_ident formal.var_name) ~data:arg))
+
+(** The variables of the arguments that [r] depends on, of their values before [call]. *)
+let loan_arg_vars ~loc callee call (r : loan_ref) =
+  let exprs =
+    (r.instance :: Option.to_list r.key) @ Option.to_list (Option.map r.over ~f:snd)
+  in
+  let vars = Set.union_list (module Ident) (List.map exprs ~f:Expr.local_vars) in
+  call_arg_pairs ~loc callee call vars
+  |> List.filter_map ~f:(fun ((formal : Type.var_decl), arg) ->
+      Option.some_if (Set.mem vars formal.var_name) (Expr.local_vars arg))
+  |> Set.union_list (module Ident)
 
 (** A physical step: the check before it, and whether the condition's families are dirty
     after it. *)
@@ -1470,25 +1501,30 @@ let step ctx state ~loc ~touched : (Stmt.t list * state) Rewriter.t =
 let rewrite_call ctx state ~loc (call : Stmt.call_desc) (callee : Callable.call_decl) :
     (Stmt.t list * Stmt.t list * state) Rewriter.t =
   let open Rewriter.Syntax in
-  let callee_loan e =
-    make_loan ~loc (map_loan_ref e ~f:(subst_call_args ~loc callee call))
+  let callee_loan ~returns e =
+    make_loan ~loc (map_loan_ref e ~f:(subst_call_args ~returns ~loc callee call))
   in
-  let* takes = Rewriter.List.map (repays callee) ~f:callee_loan in
+  let* takes = Rewriter.List.map (repays callee) ~f:(callee_loan ~returns:false) in
+  let given = lends callee in
   let* gives =
-    match lends callee with
+    match given with
     | _ :: _ when call.call_is_spawn ->
         Error.type_error loc "A spawned call cannot return a loan"
-    | es -> Rewriter.List.map es ~f:callee_loan
+    | es -> Rewriter.List.map es ~f:(callee_loan ~returns:true)
   in
   let loan_call = not (List.is_empty takes && List.is_empty gives) in
-  (* The loans the callee returns are of the arguments' values before the call. *)
+  (* The loans the callee returns are of the arguments' values before the call, and of the
+     values it returns. *)
   let lhs =
     List.filter_map call.call_lhs ~f:(fun qi ->
         Option.some_if (not (QualIdent.is_qualified qi)) (QualIdent.unqualify qi))
     |> Set.of_list (module Ident)
   in
   let* () =
-    match List.find_map gives ~f:(fun l -> Set.choose (Set.inter lhs (loan_vars l))) with
+    match
+      List.find_map given ~f:(fun r ->
+          Set.choose (Set.inter lhs (loan_arg_vars ~loc callee call r)))
+    with
     | Some var ->
         Error.unsupported_error loc
           (Printf.sprintf

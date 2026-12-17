@@ -1,0 +1,88 @@
+// A call that returns a loan at a value it returns: the loan is of the variable the call
+// assigns it to.
+include "disk.rav"
+
+module LockMap {
+  import Disk._
+
+  field held: Map[Int, Bool]
+  ghost field out: Map[Int, Bool]
+  ghost field tok: Bool
+
+  inline pred block(a: Int) {
+    exists v: Int :: own(loc(a).blk, v)
+  }
+
+  free atomic proc try_lock(m: Ref, a: Int, implicit ghost h: Map[Int, Bool])
+    returns (res: Bool)
+    requires own(m.held, h)
+    ensures own(m.held, res ? h[a := true] : h) && (res ==> !h[a])
+
+  free atomic proc unlock(m: Ref, a: Int, implicit ghost h: Map[Int, Bool])
+    requires own(m.held, h)
+    ensures own(m.held, h[a := false])
+
+  inv map_inv(m: Ref)
+    crashes forall a: Int :: {loc(a)} block(a) with m.tok lent m.out
+  {
+    exists h: Map[Int, Bool] ::
+      own(m.held, h) && own(m.out, h)
+      && (forall a: Int :: {loc(a)} !h[a] ==> block(a))
+  }
+
+  proc acquire(m: Ref, a: Int)
+    requires map_inv(m)
+    ensures map_inv(m) && block(a)
+    lends map_inv(m)[a]
+  {
+    unfold map_inv(m);
+    val res: Bool := try_lock(m, a);
+    if (res) {
+      lend map_inv(m)[a];
+    }
+    fold map_inv(m);
+    if (!res) {
+      acquire(m, a);
+    }
+  }
+
+  proc release(m: Ref, a: Int)
+    requires map_inv(m) && block(a)
+    ensures map_inv(m)
+    repays map_inv(m)[a]
+  {
+    unfold map_inv(m);
+    unlock(m, a);
+    repay map_inv(m)[a];
+    fold map_inv(m);
+  }
+
+  // Acquires some address.
+  proc pick(m: Ref, n: Int) returns (b: Int)
+    requires map_inv(m)
+    ensures map_inv(m) && block(b)
+    lends map_inv(m)[b]
+  {
+    b := n % 8;
+    acquire(m, b);
+  }
+
+  proc write(m: Ref, n: Int, x: Int)
+    requires map_inv(m)
+    ensures map_inv(m)
+  {
+    var a: Int;
+    a := pick(m, n);
+    Disk.write(a, x);
+    release(m, a);
+  }
+
+  // The caller passes the loan on.
+  proc pick_twice(m: Ref, n: Int) returns (b: Int)
+    requires map_inv(m)
+    ensures map_inv(m) && block(b)
+    lends map_inv(m)[b]
+  {
+    b := pick(m, n);
+  }
+}
