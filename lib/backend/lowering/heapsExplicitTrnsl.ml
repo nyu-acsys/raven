@@ -1015,6 +1015,7 @@ let get_or_generate_inv_function ~loc (universal_quants : universal_quants)
       conds @ injectivity_facts universal_quants ~conditions:conds inv_expr
     in
     let* printers = Rewriter.current_printers in
+    let* expand = Rewriter.current_type_expander in
     let* isc_cache = Rewriter.current_isc_cache in
     let* isc_shapes = Rewriter.current_isc_shapes in
     let* inv_type = !Rewriter.expand_type_expr_ref (Expr.to_type inv_expr) in
@@ -1037,7 +1038,7 @@ let get_or_generate_inv_function ~loc (universal_quants : universal_quants)
           (List.map tmpl.isc_univ_vars ~f:snd)
           (Expr.mk_tuple (tmpl.isc_conds @ [ tmpl.isc_inv_expr ]))
       in
-      ExpressionMatching.match_up_expr ~printers template_forall occurrence_forall
+      ExpressionMatching.match_up_expr ~expand ~printers template_forall occurrence_forall
         tmpl.isc_env_var_decls
       |> Option.map ~f:(fun var_map ->
           let env_actual_exprs =

@@ -633,6 +633,10 @@ let expand_type_expr_ref : (type_expr -> (type_expr, unit) t_ext) ref =
   ref (fun _ ->
       Error.internal_error Loc.dummy "Rewriter.expand_type_expr_ref uninitialized")
 
+(** [expand_type_expr] as a function of the current state, for code outside the monad. *)
+let current_type_expander (s : 'a state) : 'a state * (type_expr -> type_expr) =
+  (s, fun typ -> snd (!expand_type_expr_ref typ { s with state_user_data = () }))
+
 (** This is meant to point to: StmtTyping.check It is initialized at the end of the
     [Typing] library's main module. Exists so [type_check_stmt_functs] (built while
     [StmtTyping.check_basic] -- itself not mutually recursive with [StmtTyping.check] --

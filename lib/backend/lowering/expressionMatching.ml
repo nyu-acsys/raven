@@ -6,8 +6,9 @@ open Util
 
 type expr_match = { var_decl : var_decl; expr : expr option }
 
-let match_up_expr ?(partial = false) ~(printers : Rewriter.printers) (expr1 : expr)
-    (expr2 : expr) (vars : var_decl list) : (var_decl * expr) ident_map option =
+let match_up_expr ?(partial = false) ?(expand = Fn.id) ~(printers : Rewriter.printers)
+    (expr1 : expr) (expr2 : expr) (vars : var_decl list) :
+    (var_decl * expr) ident_map option =
   (* expr1 is the expr with vars; expr2 is the one to be matched against. An existential
      of expr1 binding vars is matched by its body; any other only by an existential of
      expr2. *)
@@ -47,7 +48,10 @@ let match_up_expr ?(partial = false) ~(printers : Rewriter.printers) (expr1 : ex
         let expr_match = Map.find_exn var_map var_iden in
         match expr_match.expr with
         | None
-          when not (Type.subtype_of (Expr.to_type expr2) expr_match.var_decl.var_type) ->
+          when not
+                 (Type.subtype_of
+                    (expand (Expr.to_type expr2))
+                    (expand expr_match.var_decl.var_type)) ->
             None
         | None ->
             let var_map =

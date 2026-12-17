@@ -1933,7 +1933,7 @@ let join_held (test : expr option) (a : held list) (b : held list) : held list =
 (** Witnesses of the existentials [vds] in the arguments of [atom] from the resource
     [held], with the conditions under which it is the same instance: that its other
     arguments are equal. [None] if it is another predicate or the arguments do not fit. *)
-let held_witnesses ~printers (atom : expr) (vds : var_decl list) (held : expr) :
+let held_witnesses ~expand ~printers (atom : expr) (vds : var_decl list) (held : expr) :
     ((Ident.t * expr) list * expr list) option =
   (* Tuples, such as an update's results, are matched by component. *)
   let rec arguments args1 args2 acc =
@@ -1950,7 +1950,8 @@ let held_witnesses ~printers (atom : expr) (vds : var_decl list) (held : expr) :
               when List.length parts1 = List.length parts2 ->
                 arguments parts1 parts2 (Some (binds, conds))
             | _ ->
-                Option.map (ExpressionMatching.match_up_expr ~printers a h mentioned)
+                Option.map
+                  (ExpressionMatching.match_up_expr ~expand ~printers a h mentioned)
                   ~f:(fun matched ->
                     ( Map.fold matched ~init:binds ~f:(fun ~key ~data:(_, value) binds ->
                           (key, value) :: binds),
@@ -1966,13 +1967,13 @@ let held_witnesses ~printers (atom : expr) (vds : var_decl list) (held : expr) :
     arguments of its resources, from the resources [held] before it: the values in the
     same arguments of the latest instance of the same predicate that is held, as its
     guards say, and whose other arguments are equal to the resource's. *)
-let held_fallbacks ~printers (held : held list) (expr : expr) : fallback list =
+let held_fallbacks ~expand ~printers (held : held list) (expr : expr) : fallback list =
   let candidates =
     List.concat_map (resource_atoms expr) ~f:(fun (atom, _, vds) ->
         if List.is_empty vds then []
         else
           List.filter_map held ~f:(fun h ->
-              Option.map (held_witnesses ~printers atom vds h.atom)
+              Option.map (held_witnesses ~expand ~printers atom vds h.atom)
                 ~f:(fun (binds, conds) -> (binds, h.guards @ conds, h.held_loc))))
   in
   (* Per existential, the latest unconditional candidate, which is held, or else its
@@ -2101,10 +2102,11 @@ let rec rewrite_one ~follows_assert ~held (stmt : Stmt.t) : Stmt.t Rewriter.t =
       (* The existentials of an exhale that matches up with the assertion before it are
          those of the assertion, as the heap translation finds for those not abstracted. *)
       let* printers = Rewriter.current_printers in
+      let* expand = Rewriter.current_type_expander in
       let exhale_expr =
         match
           Option.bind follows_assert ~f:(fun assertion ->
-              ExpressionMatching.match_up_expr ~printers exhale_expr assertion
+              ExpressionMatching.match_up_expr ~expand ~printers exhale_expr assertion
                 (existentials exhale_expr))
         with
         | None -> exhale_expr
@@ -2134,7 +2136,7 @@ let rec rewrite_one ~follows_assert ~held (stmt : Stmt.t) : Stmt.t Rewriter.t =
             in
             substitute exhale_expr
       in
-      let fallbacks = fallbacks @ held_fallbacks ~printers held exhale_expr in
+      let fallbacks = fallbacks @ held_fallbacks ~expand ~printers held exhale_expr in
       let* elim_expr, wtns_specs, notes =
         find_witnesses_elim_exists ~fallbacks exhale_expr
       in
@@ -2176,7 +2178,8 @@ and rewrite_assert ~held (stmt : Stmt.t) (spec : Stmt.spec) :
   let loc = Stmt.to_loc stmt in
   let assert_expr = spec.spec_form in
   let* printers = Rewriter.current_printers in
-  let fallbacks = held_fallbacks ~printers held assert_expr in
+  let* expand = Rewriter.current_type_expander in
+  let fallbacks = held_fallbacks ~expand ~printers held assert_expr in
   let+ elim_expr, wtns_specs, notes = find_witnesses_elim_exists ~fallbacks assert_expr in
   let spec = with_witness_notes notes { spec with spec_form = elim_expr } in
   let assert_stmt = { stmt with stmt_desc = Basic (Spec (Assert, spec)) } in
@@ -2203,11 +2206,12 @@ and rewrite_bind ~held (stmt : Stmt.t) (bind_desc : Stmt.bind_desc) :
     | _ -> Error.internal_error loc "A bind lowers to an assertion"
   in
   let* printers = Rewriter.current_printers in
+  let* expand = Rewriter.current_type_expander in
   let values =
     match bind.bind_assert.stmt_desc with
     | Basic (Spec (Assert, { spec_form; _ })) ->
-        ExpressionMatching.match_up_expr ~partial:true ~printers spec_form elim_expr
-          (existentials spec_form)
+        ExpressionMatching.match_up_expr ~partial:true ~expand ~printers spec_form
+          elim_expr (existentials spec_form)
     | _ -> None
   in
   let* pinnable =

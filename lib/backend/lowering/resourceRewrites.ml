@@ -290,6 +290,7 @@ let rec rewriter_eliminate_binds_for_inhale (stmt : Stmt.t) :
       | None -> Rewriter.return stmt
       | Some prev_expr -> (
           let* printers = Rewriter.current_printers in
+          let* expand = Rewriter.current_type_expander in
           Logs.debug (fun m ->
               m
                 "ResourceRewrites.rewriter_eliminate_binds_for_inhale: bind_desc: %a; \
@@ -303,8 +304,8 @@ let rec rewriter_eliminate_binds_for_inhale (stmt : Stmt.t) :
           in
 
           match
-            ExpressionMatching.match_up_expr ~printers bind_desc.bind_rhs.spec_form
-              prev_expr bind_lhs_var_decls
+            ExpressionMatching.match_up_expr ~expand ~printers
+              bind_desc.bind_rhs.spec_form prev_expr bind_lhs_var_decls
           with
           | None ->
               Logs.debug (fun m ->
@@ -385,6 +386,7 @@ let rec rewriter_user_annot_elim_exists_from_exhales (stmt : Stmt.t) :
       let* prev_expr = Rewriter.current_user_state in
       let* () = Rewriter.set_user_state None in
       let* printers = Rewriter.current_printers in
+      let* expand = Rewriter.current_type_expander in
 
       Logs.debug (fun m ->
           m
@@ -405,7 +407,7 @@ let rec rewriter_user_annot_elim_exists_from_exhales (stmt : Stmt.t) :
           let existential_vars = find_existentials exhale_expr in
 
           match
-            ExpressionMatching.match_up_expr ~printers spec.spec_form prev_expr
+            ExpressionMatching.match_up_expr ~expand ~printers spec.spec_form prev_expr
               existential_vars
           with
           | None -> Rewriter.return stmt
@@ -425,6 +427,7 @@ let rec rewriter_user_annot_elim_exists_from_exhales (stmt : Stmt.t) :
 
       let* () = Rewriter.set_user_state (Some spec.spec_form) in
       let* printers = Rewriter.current_printers in
+      let* expand = Rewriter.current_type_expander in
 
       let assert_expr = spec.spec_form in
       match prev_expr with
@@ -438,7 +441,7 @@ let rec rewriter_user_annot_elim_exists_from_exhales (stmt : Stmt.t) :
           let existential_vars = find_existentials assert_expr in
 
           match
-            ExpressionMatching.match_up_expr ~printers spec.spec_form prev_expr
+            ExpressionMatching.match_up_expr ~expand ~printers spec.spec_form prev_expr
               existential_vars
           with
           | None ->
