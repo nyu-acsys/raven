@@ -261,7 +261,10 @@ module SmtSession = struct
     session.owners <- outer;
     result
 
-  let write_comment session cmnt = write_text session (SmtLibAst.comment_to_string cmnt)
+  (* A comment annotates the log even while the solver is behind. *)
+  let write_comment session cmnt =
+    let text = SmtLibAst.comment_to_string cmnt in
+    if session.behind then log_text session text else write_text session text
 
   let read_response session =
     let state = session.solver_state in

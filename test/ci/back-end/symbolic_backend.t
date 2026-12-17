@@ -10,7 +10,7 @@ The branch budget applies to each feasibility check and is restored for proof ch
   $ grep -Fc '(set-option :timeout 7)' log.smt2
   2
   $ grep -Fc '(set-option :timeout 5000)' log.smt2
-  3
+  4
   $ grep -Fc '(check-sat-assuming ' log.smt2
   6
 
