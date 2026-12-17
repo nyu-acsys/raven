@@ -211,3 +211,16 @@ proc demoCut(c: Ref, d: Ref)
   assert before == 3
   c.count := before
 }
+
+opaque func next(x: Int) returns (r: Int)
+  ensures r > x
+{ x + 1 }
+
+lemma two_steps(x: Int) {
+  assert next(x) > x;
+  {
+    reveal next;
+    assert next(next(x)) == x + 2;
+  }
+  assert next(next(x)) > x + 1;
+}

@@ -898,7 +898,7 @@ let vars_written ~ext_hooks (stmt : Stmt.t) : Ident.t list =
   | Basic (BasicStmtExt (stmt_ext, args)) ->
       ext_hooks.Rewriter.basic_stmt_ext_local_vars_modified stmt_ext args
   | StmtExt stmt_ext -> ext_hooks.Rewriter.stmt_ext_local_vars_modified stmt_ext
-  | Basic (Use _ | Spec _ | FieldWrite _ | Fpu _ | Return _ | AUAction _)
+  | Basic (Reveal _ | Use _ | Spec _ | FieldWrite _ | Fpu _ | Return _ | AUAction _)
   | Block _ | Cond _ | Loop _ ->
       []
 
@@ -1709,7 +1709,7 @@ let keeps_closable (stmt : Stmt.t) : bool =
   match stmt.stmt_desc with
   | Basic
       ( VarDef _ | New _ | Assign _ | Bind _ | Havoc _ | FieldRead _ | Return _ | Call _
-      | Snapshot _ ) ->
+      | Reveal _ | Snapshot _ ) ->
       true
   | Basic (Spec ((Exhale | Cut _), _)) -> false
   | Basic (Spec ((Assume | Assert | Inhale), _)) -> true

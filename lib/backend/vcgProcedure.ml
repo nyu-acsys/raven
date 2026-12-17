@@ -34,6 +34,7 @@ let rec check_stmt ~proc curr_callable (stmt : Stmt.t) : unit t =
         "Non-deterministic choice is currently not supported."
   | Basic basic_stmt -> (
       match basic_stmt with
+      | Reveal names -> reveal names
       | Assign { assign_lhs; assign_rhs; _ } ->
           (* A variable's definition, which cuts keep. *)
           let types =

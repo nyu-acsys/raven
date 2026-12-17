@@ -1,0 +1,22 @@
+interface Value {
+  func get(x: Int) returns (r: Int)
+}
+
+module Hidden :> Value {
+  opaque func get(x: Int) returns (r: Int) { x }
+}
+
+lemma sealed() {
+  reveal Hidden.get;
+}
+
+lemma invalid() {
+  reveal sealed;
+}
+
+opaque func overloaded(x: Int) returns (r: Int) { x }
+opaque func overloaded(x: Bool) returns (r: Bool) { x }
+
+lemma ambiguous() {
+  reveal overloaded;
+}

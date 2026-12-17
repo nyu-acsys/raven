@@ -412,13 +412,43 @@ let contract_ext_local_vars (ext_hooks : Rewriter.ext_hooks)
   in
   !vars
 
-let rec rewrite_loops ?(stable = []) (enclosing : Callable.call_decl) (stmt : Stmt.t) :
-    Stmt.t Rewriter.t =
+let reveal_stmt loc names = Stmt.{ stmt_loc = loc; stmt_desc = Basic (Reveal names) }
+
+(* Record lexical visibility before extracting loops and flattening blocks.
+   The outermost scope extends through the implicit return. *)
+let rec rewrite_loops ?(stable = []) ?(revealed = Set.empty (module QualIdent))
+    ?(root = true) (enclosing : Callable.call_decl) (stmt : Stmt.t) : Stmt.t Rewriter.t =
   let open Rewriter.Syntax in
   match stmt.stmt_desc with
+  | Block block ->
+      let* _ = Rewriter.enter_block block in
+      let visit active (child : Stmt.t) =
+        match child.stmt_desc with
+        | Basic (Reveal names) ->
+            let active = List.fold names ~init:active ~f:Set.add in
+            Rewriter.return (active, reveal_stmt child.stmt_loc (Set.to_list active))
+        | _ ->
+            let+ child =
+              rewrite_loops ~stable ~revealed:active ~root:false enclosing child
+            in
+            (active, child)
+      in
+      let* final, body =
+        Rewriter.List.fold_map block.block_body ~init:revealed ~f:visit
+      in
+      let+ () = Rewriter.exit_block in
+      let block_body =
+        if root || Set.equal final revealed then body
+        else body @ [ reveal_stmt stmt.stmt_loc (Set.to_list revealed) ]
+      in
+      { stmt with stmt_desc = Block { block with block_body } }
   | Loop loop ->
-      let* loop_prebody = rewrite_loops ~stable enclosing loop.loop_prebody in
-      let* loop_postbody = rewrite_loops ~stable enclosing loop.loop_postbody in
+      let* loop_prebody =
+        rewrite_loops ~stable ~revealed ~root:false enclosing loop.loop_prebody
+      in
+      let* loop_postbody =
+        rewrite_loops ~stable ~revealed ~root:false enclosing loop.loop_postbody
+      in
       let* ext_hooks = Rewriter.current_ext_hooks in
       let loop = { loop with loop_prebody; loop_postbody } in
       let* contract_ext_vars = contract_ext_local_vars ext_hooks loop.loop_contract_ext in
@@ -711,9 +741,12 @@ let rec rewrite_loops ?(stable = []) (enclosing : Callable.call_decl) (stmt : St
           Stmt.mk_return ~loc:stmt.stmt_loc ret_tuple
         in
 
-        Rewriter.return
-          (Stmt.mk_block_stmt ~loc:stmt.stmt_loc
-             (set_ret_vals_to_initial_args @ [ cond_stmt; ret_stmt ]))
+        let body = set_ret_vals_to_initial_args @ [ cond_stmt; ret_stmt ] in
+        let body =
+          if Set.is_empty revealed then body
+          else reveal_stmt stmt.stmt_loc (Set.to_list revealed) :: body
+        in
+        Rewriter.return (Stmt.mk_block_stmt ~loc:stmt.stmt_loc body)
       in
 
       let loop_proc_symbol =
@@ -769,7 +802,9 @@ let rec rewrite_loops ?(stable = []) (enclosing : Callable.call_decl) (stmt : St
             m "Loop new_stmt:\n %a" printers.pr_stmt new_stmt)
       in
       Rewriter.return new_stmt
-  | _ -> Rewriter.Stmt.descend stmt ~f:(rewrite_loops ~stable enclosing)
+  | _ ->
+      Rewriter.Stmt.descend stmt
+        ~f:(rewrite_loops ~stable ~revealed ~root:false enclosing)
 
 (** Runs once per [Proc]/[Lemma] callable, before [rewrite_contract_ext_calls] below
     visits any of its statements: delegates to [ext_hooks.rewrite_callable_entry] to
@@ -1260,7 +1295,15 @@ let rec rewrite_add_func_contract_lemmas (sm : scc_map) (m : Module.t) :
               if is_free call_decl.call_decl_status then Rewriter.return None
               else
                 let+ lemma_body_stmts = gen_stmts call_decl body in
-                Some (Stmt.mk_block_stmt ~loc:call_decl.call_decl_loc lemma_body_stmts)
+                let loc = call_decl.call_decl_loc in
+                let stmts =
+                  if Callable.is_opaque call_decl then
+                    reveal_stmt loc
+                      [ QualIdent.append module_qual_ident call_decl.call_decl_name ]
+                    :: lemma_body_stmts
+                  else lemma_body_stmts
+                in
+                Some (Stmt.mk_block_stmt ~loc stmts)
             in
 
             Module.CallDef
@@ -1774,7 +1817,7 @@ module ProgStats = struct
     | Return _ ->
         let _ = Logs.debug (fun m -> m "prog_instr: %a" printers.pr_stmt_basic b) in
         Rewriter.return { init_prog_stats with prog_instr = 1 }
-    | Spec _ | Bind _ | Fpu _ ->
+    | Reveal _ | Spec _ | Bind _ | Fpu _ ->
         Rewriter.return { init_prog_stats with proof_remaining_instr = 1 }
     | Use use_desc ->
         let+ kind = callable_kind use_desc.use_name in

@@ -12,6 +12,8 @@ type t =
   | Axiom
   | AtomicToken
   | Auto
+  | Opaque
+  | Reveal
   | Inline
   | Bool
   | Case
@@ -190,8 +192,15 @@ let entries =
     ("in", In);
   ]
 
-(* These words only act as keywords in a callable header, or for [mask], a member
-   declaration. *)
-let contextual_entries = [ ("within", Within); ("depends", Depends); ("mask", Mask) ]
+(* Also allowed as identifiers outside the corresponding declaration or statement. *)
+let contextual_entries =
+  [
+    ("within", Within);
+    ("depends", Depends);
+    ("mask", Mask);
+    ("opaque", Opaque);
+    ("reveal", Reveal);
+  ]
+
 let by_name = Map.of_alist_exn (module String) entries
 let is_keyword name = Map.mem by_name name

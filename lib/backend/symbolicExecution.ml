@@ -194,6 +194,9 @@ let rec run env continuation = function
                 State.List.iter (arm_guards [] continuation) ~f:assume
           in
           run env continuation rest
+      | Basic (Reveal names) ->
+          let* () = lift (CheckerContext.reveal names) in
+          run env continuation rest
       | Basic (Snapshot name) ->
           if not (Option.exists (Map.find env.locals name) ~f:is_permission_type) then
             Error.internal_error loc "Snapshot assigned to a variable not of type Perm";

@@ -1,0 +1,56 @@
+opaque func count(n: Int) returns (r: Int)
+  decreases n
+{ n <= 0 ? 0 : 1 + count(n - 1) }
+
+lemma hidden() {
+  assert count(2) == 2;
+}
+
+lemma one_step() {
+  unfold count(2);
+  assert count(2) == 2;
+}
+
+lemma nested() {
+  {
+    reveal count;
+    assert count(3) == 3;
+  }
+  assert count(4) == 4;
+}
+
+lemma branch(b: Bool) {
+  if (b) {
+    reveal count;
+    assert count(3) == 3;
+  } else {
+    assert count(4) == 4;
+  }
+}
+
+lemma after() {
+  assert count(3) == 3;
+}
+
+opaque func wrong(x: Int) returns (r: Int)
+  ensures r > x
+{ x }
+
+opaque func inc(x: Int) returns (r: Int)
+  ensures r > x
+{ x + 1 }
+
+lemma helper() {
+  reveal inc;
+  assert inc(0) == 1;
+}
+
+lemma caller() {
+  helper();
+  assert inc(0) == 1;
+}
+
+lemma local_proof() {
+  assert inc(0) == 1 with { reveal inc; }
+  assert inc(1) == 2;
+}

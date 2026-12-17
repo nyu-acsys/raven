@@ -121,6 +121,7 @@ let rec rewrite_ssa_stmts (s : Stmt.t) : (Stmt.t, ssa_state) Rewriter.t_ext =
                 s with
                 stmt_desc = Basic (Spec (spec_kind, { spec with spec_form; spec_state }));
               }
+      | Reveal _ -> Rewriter.return s
       | Assign assign_stmt ->
           let assign_rhs = Expr.alpha_renaming assign_stmt.assign_rhs subst_map in
           let* assign_lhs =

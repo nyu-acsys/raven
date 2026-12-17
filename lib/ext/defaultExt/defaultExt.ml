@@ -63,6 +63,7 @@ module DefaultExt = struct
   let call_modifier_is_recognized (_ : Callable.call_modifier) = false
 
   let call_modifier_to_string : Callable.call_modifier -> string = function
+    | Callable.Opaque -> "opaque"
     | Callable.Atomic -> "atomic"
     | _ ->
         Error.internal_error Loc.dummy
@@ -197,7 +198,7 @@ module DefaultExt = struct
       (modifier : Callable.call_modifier) =
     let open Rewriter.Syntax in
     match modifier with
-    | Callable.Atomic -> Rewriter.return modifier
+    | Callable.Opaque | Callable.Atomic -> Rewriter.return modifier
     | _ -> (
         let* ext_hooks = Rewriter.current_ext_hooks in
         match ext_hooks.suggest_extension_for_call_modifier modifier with

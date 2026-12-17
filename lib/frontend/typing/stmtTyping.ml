@@ -532,6 +532,24 @@ let rec check_basic call_decl (basic_stmt : Stmt.basic_stmt_desc) (stmt_loc : Lo
       in
       let expr = Expr.mk_tuple ~loc:(Expr.to_loc expr) return_list in
       (Stmt.Return expr, disam_tbl)
+  | Reveal names ->
+      let resolve id =
+        let* id = disambiguate_ident id disam_tbl in
+        let* name, sym = Rewriter.resolve_and_find id in
+        let+ sym = Rewriter.Symbol.reify sym in
+        match sym with
+        | CallDef
+            {
+              call_decl = { call_decl_kind = Func; _ };
+              call_def = FuncDef { func_body = Some _ };
+            } ->
+            name
+        | CallDef { call_decl = { call_decl_kind = Func; _ }; _ } ->
+            reveal_abstract_function_error stmt_loc name
+        | _ -> expected_reveal_function_error stmt_loc
+      in
+      let+ names = Rewriter.List.map names ~f:resolve in
+      (Stmt.Reveal names, disam_tbl)
   | Use use_desc -> check_use use_desc call_decl stmt_loc disam_tbl
   | New new_desc -> check_new new_desc stmt_loc disam_tbl ~is_ghost_scope
   | Call call_desc -> check_call call_desc call_decl stmt_loc disam_tbl ~is_ghost_scope
@@ -943,14 +961,12 @@ and check_use (use_desc : Stmt.use_desc) (call_decl : Callable.call_decl)
         call_def = FuncDef { func_body };
       }
     when Poly.(use_desc.use_kind = Unfold) ->
-      if Option.is_none func_body then
-        Error.type_error stmt_loc
-          ("Cannot unfold abstract function " ^ QualIdent.to_string_user use_name);
+      if Option.is_none func_body then unfold_abstract_function_error stmt_loc use_name;
       if not (List.is_empty use_desc.use_witnesses_or_binds) then
-        Error.type_error stmt_loc "A function unfold cannot bind witnesses";
+        function_unfold_witness_error stmt_loc;
       let+ use_args = ExprTyping.check_args stmt_loc true decl args in
       if List.length decl.call_decl_formals <> List.length use_args then
-        Error.type_error stmt_loc "A function unfold requires all arguments";
+        function_unfold_arity_error stmt_loc;
       (Stmt.Use { use_desc with use_name; use_args }, disam_tbl)
   | CallDef
       {
@@ -970,9 +986,7 @@ and check_resource_use (use_desc : Stmt.use_desc) call_decl stmt_loc disam_tbl u
       && not
            (List.is_empty use_desc.use_declarations
            && List.is_empty use_desc.use_initializations)
-    then
-      Error.type_error stmt_loc
-        "A binding declaration is only allowed in unfold statements"
+    then binding_outside_unfold_error stmt_loc
   in
   let exists_vars =
     Option.value pred_def ~default:(Expr.mk_unit Loc.dummy) |> Expr.existential_vars_type
@@ -997,8 +1011,7 @@ and check_resource_use (use_desc : Stmt.use_desc) call_decl stmt_loc disam_tbl u
         (List.fold use_desc.use_witnesses_or_binds
            ~init:(Set.empty (module Ident))
            ~f:(fun seen (name, _) ->
-             if Set.mem seen name then
-               Error.type_error (Ident.to_loc name) "Duplicate unfold binding target";
+             if Set.mem seen name then duplicate_unfold_binding_error (Ident.to_loc name);
              Set.add seen name))
   in
   let* disam_tbl =

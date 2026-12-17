@@ -3491,6 +3491,7 @@ module AmbientFacts = struct
     | Basic (Call { call_lhs; _ }) -> Some call_lhs
     | Basic (New { new_lhs; _ }) -> Some [ new_lhs ]
     | Basic (FieldRead { field_read_lhs; _ }) -> Some [ field_read_lhs ]
+    | Basic (Reveal _) -> Some []
     | Basic (Snapshot x) -> Some [ x ]
     | Basic (Use _ | AUAction _ | Fpu _ | BasicStmtExt _) | Loop _ | StmtExt _ -> None
 
@@ -3557,8 +3558,8 @@ let rec rewrite_heaps_explicit ~(ambient : expr list) (s : Stmt.t) : Stmt.t Rewr
       { s with stmt_desc = Cond { cond with cond_then; cond_else } }
   | Stmt.Basic basic_stmt ->
       begin match basic_stmt with
-      | VarDef _ | Use _ | New _ | Assign _ | Bind _ | Havoc _ | Return _ | AUAction _
-      | Fpu _ | Call _ | BasicStmtExt _ ->
+      | Reveal _ | VarDef _ | Use _ | New _ | Assign _ | Bind _ | Havoc _ | Return _
+      | AUAction _ | Fpu _ | Call _ | BasicStmtExt _ ->
           Rewriter.return s
       | Snapshot _ ->
           Error.internal_error s.stmt_loc "A snapshot should have been eliminated by now"

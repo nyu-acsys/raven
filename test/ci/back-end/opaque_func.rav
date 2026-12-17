@@ -1,0 +1,73 @@
+module Arithmetic {
+  opaque func inc(x: Int) returns (r: Int)
+    ensures r > x
+  { x + 1 }
+}
+
+opaque func count(n: Int) returns (r: Int)
+  ensures r >= 0
+  decreases n
+{ n <= 0 ? 0 : 1 + count(n - 1) }
+
+lemma contracts(x: Int) {
+  assert Arithmetic.inc(x) > x;
+  assert count(x) >= 0;
+}
+
+lemma scoped(x: Int) {
+  reveal Arithmetic.inc;
+  {
+    reveal count;
+    reveal count;
+    assert count(3) == 3;
+    assert Arithmetic.inc(x) == x + 1;
+  }
+  assert count(3) == 3;
+  assert Arithmetic.inc(x + 1) == x + 2;
+}
+
+lemma post(x: Int)
+  ensures Arithmetic.inc(x) == x + 1
+{
+  reveal Arithmetic.inc;
+}
+
+lemma proof(x: Int) {
+  assert Arithmetic.inc(x) == x + 1 with {
+    reveal Arithmetic.inc;
+  }
+}
+
+lemma single(x: Int)
+  requires x > 0
+{
+  unfold count(x);
+  assert count(x) == 1 + count(x - 1);
+}
+
+lemma loop(x: Int) {
+  reveal Arithmetic.inc;
+  var i: Int := 0;
+  while (i < 5)
+    invariant i >= 0
+    decreases 5 - i
+  {
+    assert Arithmetic.inc(i) == i + 1;
+    i := i + 1;
+  }
+}
+
+opaque func twice(x: Int) returns (r: Int) { 2 * x }
+
+auto lemma twice_nonnegative(x: Int)
+  requires x >= 0
+  ensures twice(x) >= 0
+{
+  reveal twice;
+}
+
+lemma from_auto(x: Int)
+  requires x >= 0
+{
+  assert twice(x) >= 0;
+}

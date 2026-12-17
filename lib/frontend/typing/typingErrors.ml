@@ -201,6 +201,27 @@ let expected_predicate_error loc name =
     ("Expected predicate or invariant identifier, but found "
    ^ QualIdent.to_string_user name)
 
+let reveal_abstract_function_error loc name =
+  Error.type_error loc ("Cannot reveal abstract function " ^ QualIdent.to_string_user name)
+
+let expected_reveal_function_error loc =
+  Error.type_error loc "Expected a function to reveal"
+
+let unfold_abstract_function_error loc name =
+  Error.type_error loc ("Cannot unfold abstract function " ^ QualIdent.to_string_user name)
+
+let function_unfold_witness_error loc =
+  Error.type_error loc "A function unfold cannot bind witnesses"
+
+let function_unfold_arity_error loc =
+  Error.type_error loc "A function unfold requires all arguments"
+
+let binding_outside_unfold_error loc =
+  Error.type_error loc "A binding declaration is only allowed in unfold statements"
+
+let duplicate_unfold_binding_error loc =
+  Error.type_error loc "Duplicate unfold binding target"
+
 let not_a_field_error loc = Error.type_error loc "Expected field"
 let expected_field_identifier_error loc = Error.type_error loc "Expected field identifier"
 

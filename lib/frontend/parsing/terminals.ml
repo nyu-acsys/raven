@@ -11,6 +11,8 @@ let keyword_token (keyword : Ast.SourceKeywords.t) : Parser.token =
   | Axiom -> AXIOM
   | AtomicToken -> ATOMICTOKEN
   | Auto -> AUTO
+  | Opaque -> OPAQUE
+  | Reveal -> REVEAL
   | Inline -> INLINE
   | Bool -> CONSTTYPE Type.Bool
   | Case -> CASE

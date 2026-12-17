@@ -109,13 +109,19 @@ module AssertWithExt (Cont : Ext) = struct
      type_check_contract_ext/check_contract_ext_group_compatible: no type_ext/expr_ext/
      BasicStmtExt/contract_ext constructors here, so Cont's default is used. *)
 
+  (* The final assertion is checked in the scope of the proof's reveals. *)
+  let proof_body (proof : Stmt.t) =
+    match proof.stmt_desc with
+    | Block { block_kind = Regular; block_body } -> block_body
+    | _ -> [ proof ]
+
   (** [assert e with { proof }] for a pure [e]: the proof, run with the bound variables
       [vardefs] on a branch that ends in [assume false], and [e] assumed on the other. *)
   let discarded_proof ?main ~loc (spec : Stmt.spec) ~vardefs ~guards ~proof ~assert_stmt =
     let assume_false = Stmt.mk_assume_expr ~loc (Expr.mk_bool ~loc false) in
     let checks_block =
       Stmt.mk_block_stmt ~loc ~kind:Stmt.Ghost
-        (vardefs @ guards @ [ proof; assert_stmt; assume_false ])
+        (vardefs @ guards @ proof_body proof @ [ assert_stmt; assume_false ])
     in
     let nondet_var =
       Type.
@@ -310,7 +316,7 @@ module AssertWithExt (Cont : Ext) = struct
             | _ ->
                 Rewriter.return
                   (Stmt.mk_block_stmt ~loc ~kind:Stmt.Ghost
-                     (vardefs @ [ proof; assert_stmt e1 ]))
+                     (vardefs @ proof_body proof @ [ assert_stmt e1 ]))
         in
         let+ whole_block, disam_tbl =
           type_check_stmt_functs.check_stmt call_decl whole_block disam_tbl

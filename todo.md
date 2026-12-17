@@ -7,9 +7,8 @@
     loops. Use `unfold f(args)` to expose the ordinary equation at a call site.
 - [x] Support evaluation on concrete arguments without repeated explicit unfolds,
     including list literals built by concatenation and calls through local bindings.
-- [ ] Consider opaque functions (or a way to hide a definition outside of a scope):
-    a large pure invariant in scope made crash checks time out; wrapping it in a pure
-    predicate (`valid_tx`) works around it.
+- [x] Support `opaque func` to keep large definitions out of automatic proofs.
+    Use `reveal f;` for the rest of a block or `unfold f(args);` for one equation.
 - [ ] Explain the failure of a `crash with` proof before a call whose callee has its
     own crash condition: the callee's crash variant consumes the resources first, so
     the proof's precondition fails, with no hint that the proof is unnecessary there.

@@ -28,8 +28,8 @@ let unlowered_stmt (stmt : Stmt.t) =
     | Basic (AUAction _) -> "atomic-update action"
     | Basic (Fpu _) -> "frame-preserving update"
     | Basic (BasicStmtExt _) | StmtExt _ -> "extension statement"
-    | Basic (Spec _ | Assign _ | FieldWrite _ | Havoc _ | Snapshot _) | Block _ | Cond _
-      ->
+    | Basic (Spec _ | Assign _ | FieldWrite _ | Havoc _ | Reveal _ | Snapshot _)
+    | Block _ | Cond _ ->
         "statement"
   in
   unlowered stmt.stmt_loc construct
@@ -111,7 +111,7 @@ let dependencies tbl name = function
             Rewriter.List.fold_left expressions ~init:deps ~f:(fun deps expr ->
                 let symbols = Set.filter (Expr.symbols expr) ~f:QualIdent.is_qualified in
                 visit_expr (Set.union deps symbols) expr)
-        | Basic (Havoc _ | Snapshot _) -> Rewriter.return deps
+        | Basic (Havoc _ | Reveal _ | Snapshot _) -> Rewriter.return deps
         | Basic _ | Loop _ | StmtExt _ -> unlowered_stmt stmt
       in
       snd

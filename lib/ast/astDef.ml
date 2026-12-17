@@ -2286,6 +2286,7 @@ module Stmt = struct
     | Use of use_desc
     | AUAction of auaction_desc
     | Fpu of fpu_desc
+    | Reveal of qual_ident list  (** Singleton in source, active set after elaboration. *)
     | Snapshot of qual_ident
         (** Sets the [Perm] local to the resources currently held. Internal: emitted by
             the atomicity analysis and eliminated by lowering. *)
@@ -2470,6 +2471,7 @@ module Stmt = struct
       | Havoc hvc ->
           fprintf ppf "@[<2>havoc@ %a%s@]" QualIdent.pr hvc.havoc_var
             (if hvc.havoc_is_init then " (init)" else "")
+      | Reveal names -> fprintf ppf "@[<2>reveal %a@]" QualIdent.pr_list names
       | Snapshot x -> fprintf ppf "@[<2>%a :=@ snapshot@]" QualIdent.pr x
       | New nstm ->
           fprintf ppf "@[<2>%a :=@ new(@[%a@])@]" QualIdent.pr nstm.new_lhs
@@ -2658,12 +2660,13 @@ module Stmt = struct
     { stmt_desc = Block { block_body = []; block_kind = Regular }; stmt_loc = loc }
 
   let mk_block ?(kind = Regular) stmts =
-    (* Plain nested blocks are flattened away; a ghost or atomic one must not be,
-       or its kind -- and with it, for an atomic block, its claim to be a single
-       step -- is silently lost. *)
+    (* Preserve ghost and atomic boundaries and the lexical scope of reveals. *)
+    let reveals s = match s.stmt_desc with Basic (Reveal _) -> true | _ -> false in
     let stmts =
       List.concat_map stmts ~f:(function
-        | { stmt_desc = Block { block_body; block_kind = Regular }; _ } -> block_body
+        | { stmt_desc = Block { block_body; block_kind = Regular }; _ }
+          when not (List.exists block_body ~f:reveals) ->
+            block_body
         | s -> [ s ])
     in
 
@@ -2908,6 +2911,7 @@ module Stmt = struct
               scan_expr_list accesses [ fw_desc.field_write_ref; fw_desc.field_write_val ]
           | Havoc hvc ->
               if not hvc.havoc_is_init then Set.add accesses hvc.havoc_var else accesses
+          | Reveal names -> List.fold names ~init:accesses ~f:Set.add
           | Snapshot x -> Set.add accesses x
           | Call call_desc ->
               (* The callee itself is a symbol this statement depends on -- without this,
@@ -3030,6 +3034,7 @@ module Stmt = struct
                 Error.internal_error s.stmt_loc
                   "Only local variables should be havoc-ed; caught in \
                    stmt_local_vars_modified"
+          | Reveal _ -> []
           | Snapshot x -> [ QualIdent.to_ident x ]
           | Call call_desc ->
               if call_desc.call_is_init then []
@@ -3131,7 +3136,7 @@ module Stmt = struct
           | Bind bind_desc -> Expr.expr_fields_accessed bind_desc.bind_rhs.spec_form
           | FieldRead fr_desc -> [ fr_desc.field_read_field ]
           | FieldWrite fw_desc -> [ fw_desc.field_write_field ]
-          | Havoc _ | Snapshot _ -> []
+          | Havoc _ | Snapshot _ | Reveal _ -> []
           | Call call_desc ->
               Logs.debug (fun m ->
                   m
@@ -3329,10 +3334,12 @@ module Callable = struct
   (** Modifiers written before a callable's kind: [atomic], and those extensions define.
   *)
 
-  (** A procedure whose call is one physical atomic step. *)
-  type call_modifier += Atomic
+  type call_modifier +=
+    | Atomic  (** A procedure whose call is one physical atomic step. *)
+    | Opaque  (** A function whose defining equation requires explicit revelation. *)
 
   let default_call_modifier_to_string : call_modifier -> string = function
+    | Opaque -> "opaque"
     | Atomic -> "atomic"
     | _ -> "[ext]"
 
@@ -3711,6 +3718,9 @@ module Callable = struct
     List.exists (c.call_decl_precond @ c.call_decl_postcond) ~f:(fun spec ->
         spec.spec_atomic)
 
+  let is_opaque c =
+    List.exists c.call_decl_modifiers ~f:(function Opaque -> true | _ -> false)
+
   (** Whether a call of [c] is one physical atomic step. *)
   let is_physical_atomic c =
     List.exists c.call_decl_modifiers ~f:(function Atomic -> true | _ -> false)
@@ -3761,6 +3771,7 @@ module Callable = struct
           | FieldRead fr -> of_expr (of_qi acc fr.field_read_lhs) fr.field_read_ref
           | FieldWrite fw -> of_exprs acc [ fw.field_write_ref; fw.field_write_val ]
           | Havoc h -> of_qi acc h.havoc_var
+          | Reveal _ -> acc
           | Snapshot x -> of_qi acc x
           | Call cd ->
               of_exprs (List.fold cd.call_lhs ~init:acc ~f:of_qi) (Stmt.call_exprs cd)

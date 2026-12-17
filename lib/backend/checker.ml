@@ -176,6 +176,17 @@ let check_callable ~check_procedure ~limited (fully_qual_name : qual_ident)
       match call_decl.call_decl_kind with
       | Pred | Invariant -> State.return ()
       | _ ->
+          let define axiom =
+            if Callable.is_opaque call_decl then
+              map_state ~f:(fun ctx ->
+                  {
+                    ctx with
+                    opaque_definitions =
+                      Map.add_multi ctx.opaque_definitions ~key:fully_qual_name
+                        ~data:axiom;
+                  })
+            else assume_expr axiom
+          in
           let* expr =
             match Map.find limited fully_qual_name with
             | None -> State.return expr
@@ -188,7 +199,7 @@ let check_callable ~check_procedure ~limited (fully_qual_name : qual_ident)
                 let restricted = app (Map.find_exn subst fully_qual_name) in
                 (* Only an independently occurring full application activates the link. *)
                 let* () =
-                  assume_expr
+                  define
                     (Expr.mk_binder Forall call_decl.call_decl_formals ~trigs:[ [ full ] ]
                        (Expr.mk_eq full restricted))
                 in
@@ -265,7 +276,7 @@ let check_callable ~check_procedure ~limited (fully_qual_name : qual_ident)
 
           (* The func's contract is checked and assumed by its companion auto lemma
            (see [Elaboration.rewrite_add_func_contract_lemmas]), not here. *)
-          assume_expr spec_expr)
+          define spec_expr)
   | ProcDef proc_def -> (
       match proc_def.proc_body with
       | Some stmt when not (is_free callable.call_decl.call_decl_status) ->

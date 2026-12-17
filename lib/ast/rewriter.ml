@@ -1918,6 +1918,8 @@ module Stmt = struct
                 Basic
                   (Call { call with call_lhs; call_name; call_args; call_implicit_args });
             }
+        | Reveal names ->
+            return { stmt with stmt_desc = Basic (Reveal (Base.List.map names ~f)) }
         | Use use_desc ->
             let use_name = f use_desc.use_name in
 

@@ -19,6 +19,8 @@ type context = {
   session : SmtSolver.session;
   literal_rules : LiteralUnfolding.registry;
   literals : LiteralUnfolding.t option;
+  opaque_definitions : expr list qual_ident_map;
+  revealed : qual_ident list;
   renew_solver : bool;
       (** Whether each procedure is checked in a reset solver, unaffected by the checks
           before. *)
@@ -64,6 +66,8 @@ let create ?focus ?select_member ?(counterexamples = false) ?(renew_solver = tru
     session;
     literal_rules = LiteralUnfolding.empty;
     literals = None;
+    opaque_definitions = Map.empty (module QualIdent);
+    revealed = [];
     renew_solver;
     path_conditions = [];
     auto_dependencies = Dependencies.Graph.empty;
@@ -221,12 +225,23 @@ let with_procedure name (computation : 'a t) : 'a t =
       let literals =
         Option.bind
           (Map.find context.coverage name)
-          ~f:(LiteralUnfolding.start context.session context.literal_rules)
+          ~f:
+            (LiteralUnfolding.start
+               ~opaque:(Map.mem context.opaque_definitions)
+               context.session context.literal_rules)
       in
       let context', result =
-        computation { context with literals; branches = []; arms = []; failed = false }
+        computation
+          {
+            context with
+            literals;
+            revealed = [];
+            branches = [];
+            arms = [];
+            failed = false;
+          }
       in
-      ({ context' with literals = context.literals }, result))
+      ({ context' with revealed = context.revealed; literals = context.literals }, result))
 
 (** Starts a new epoch: the assertions made so far are retired until the current scope is
     closed. A procedure with cuts starts its first epoch on entry. *)
@@ -318,13 +333,33 @@ let assume_definition expr : unit t =
       seed_literals context expr;
       Session.assert_expr context.session expr)
 
+let reveal names : unit t =
+ fun context ->
+  let revealed = List.filter names ~f:(Map.mem context.opaque_definitions) in
+  ({ context with revealed }, ())
+
+(* Only the query uses these definitions. Proved facts can outlive the block,
+   and branch replay never exports the definitions themselves. *)
+let with_revealed context check =
+  match context.revealed with
+  | [] -> check ()
+  | names ->
+      Session.with_scope context.session ~f:(fun () ->
+          let assume e = Session.assert_expr context.session e in
+          List.iter names ~f:(fun name ->
+              List.iter (Map.find_multi context.opaque_definitions name) ~f:assume;
+              Option.iter context.literals ~f:(fun active ->
+                  LiteralUnfolding.reveal context.session active name));
+          check ())
+
 let check_valid ?name ?timeout expr : SmtSolver.validity_result t =
   let open State.Syntax in
   let+ context = get_state in
   Logs.debug (fun m -> m "Checking validity of %a" Expr.pr_verbose expr);
   let expr = under_path_conditions context expr in
   seed_literals context expr;
-  Session.check_valid ?name ?timeout context.session expr
+  with_revealed context (fun () ->
+      Session.check_valid ?name ?timeout context.session expr)
 
 (** The errors of a failed check of [spec]: those it carries, or a generic one, so that no
     failure goes unreported. *)
@@ -394,4 +429,5 @@ let check_valid_with_model ?name ~model expr : (SmtSolver.validity_result * 'a o
   let+ context = get_state in
   let expr = under_path_conditions context expr in
   seed_literals context expr;
-  Session.check_valid_with_model ?name context.session expr ~model
+  with_revealed context (fun () ->
+      Session.check_valid_with_model ?name context.session expr ~model)

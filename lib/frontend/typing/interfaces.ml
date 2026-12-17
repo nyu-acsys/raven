@@ -474,7 +474,7 @@ let check_implements_callable (call_def : Callable.t) (orig_call_def : Callable.
     let* ext_hooks = Rewriter.current_ext_hooks in
     let ext_modifiers (decl : Callable.call_decl) =
       List.filter_map decl.call_decl_modifiers ~f:(function
-        | Callable.Atomic -> None
+        | Callable.Atomic | Callable.Opaque -> None
         | modifier -> Some (ext_hooks.call_modifier_to_string modifier))
       |> List.sort ~compare:String.compare
     in

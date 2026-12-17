@@ -321,6 +321,43 @@ write, so Raven simply ignores it for a recursive function. For a predicate, it 
 write, since an inline predicate is never folded or unfolded, so a recursive inline predicate is
 an error.
 
+## Opaque functions
+
+When a function has a large body, unfolding it at every call can slow down proofs that
+only need its contract. Declare it `opaque` to give the solver the contract while keeping
+the defining equation out of those proofs. Raven still uses the body to check the contract.
+
+```raven
+opaque func next(x: Int) returns (r: Int)
+  ensures r > x
+{ x + 1 }
+
+lemma two_steps(x: Int) {
+  assert next(x) > x;
+  {
+    reveal next;
+    assert next(next(x)) == x + 2;
+  }
+  assert next(next(x)) > x + 1;
+}
+```
+
+The first assertion follows from the contract. The exact value of two successive calls
+needs the definition, so the proof [in `automation.rav`](./automation.rav) opens a block
+and writes `reveal next;`. The solver can now unfold both calls. At the closing brace the
+definition goes out of scope. The equality proved inside remains available for the last
+assertion.
+
+A `reveal f;` applies from that statement to the end of its block, including nested blocks.
+In an `assert ... with` proof it covers the final assertion. For recursive functions it enables
+the usual bounded unfolding and evaluation on concrete arguments. To expose just one
+equation at a particular call, write `unfold f(args);` instead. This also works for overloaded
+functions when the arguments resolve the overload. A bare `reveal` needs an unambiguous name.
+
+Opacity controls automation even inside the defining module. Clients can write
+`reveal M.f;` if they have access to the definition. To hide the body from clients, seal
+the module with an interface that declares the function abstract.
+
 ## `assert ... with` {#sec:assert-with}
 
 For a universally quantified *pure* assertion `a`, the statement `assert a with { s }` lets you

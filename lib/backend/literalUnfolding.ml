@@ -51,6 +51,7 @@ type t = {
   markers : (Type.t, QualIdent.t, Type.comparator_witness) Map.t;
   rules : rule qual_ident_map;
   constructors : macros;
+  limited_rules : rule qual_ident_map;
 }
 
 let sort = function Type.App (Data (id, _), _, _) -> Type.mk_var id | tp -> tp
@@ -85,7 +86,7 @@ let seed_term session active e =
   Option.iter (marker active.markers e) ~f:(fun term ->
       SmtSolver.SmtSession.assert_expr session (Expr.mk_eq term e))
 
-let assume_equation session active limited rule =
+let assume_equation session active rule =
   let mark e = Option.value (marker active.markers e) ~default:e in
   let measured name =
     List.exists rule.measured ~f:(fun (_, v) ->
@@ -99,7 +100,9 @@ let assume_equation session active limited rule =
         seed_term session active e;
         e
     | App (op, args, attr) ->
-        let callee = match op with Var f -> Map.find limited f | _ -> None in
+        let callee =
+          match op with Var f -> Map.find active.limited_rules f | _ -> None
+        in
         let argument i arg =
           match callee with
           | Some callee
@@ -118,7 +121,7 @@ let assume_equation session active limited rule =
        (Expr.mk_eq rule.limited (propagate rule.body)))
 
 (* Install only equations whose symbols the procedure's solver replays. *)
-let start session (registry : registry) covered =
+let start ~opaque session (registry : registry) covered =
   let rules = Map.filter_keys registry.rules ~f:(Set.mem covered) in
   if Map.is_empty rules then None
   else
@@ -134,16 +137,22 @@ let start session (registry : registry) covered =
                   ~data:
                     (QualIdent.from_ident (Ident.make Loc.dummy "$Lit" (Map.length m)))))
     in
-    let active = { markers; rules; constructors = registry.constructors } in
-    let limited =
+    let limited_rules =
       Map.of_alist_exn
         (module QualIdent)
         (List.map (Map.data rules) ~f:(fun rule ->
              (Expr.to_qual_ident rule.limited, rule)))
     in
+    let active =
+      { markers; rules; limited_rules; constructors = registry.constructors }
+    in
     Map.iteri markers ~f:(declare session);
-    Map.iter rules ~f:(assume_equation session active limited);
+    Map.iteri rules ~f:(fun ~key ~data ->
+        if not (opaque key) then assume_equation session active data);
     Some active
+
+let reveal session active name =
+  Option.iter (Map.find active.rules name) ~f:(assume_equation session active)
 
 (* Preserve the original ground terms, including their arithmetic simplifications.
    Seed constructors, literal arguments and local bindings outside quantifiers. *)

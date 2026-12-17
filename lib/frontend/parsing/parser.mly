@@ -60,11 +60,16 @@ let single_bound_clause = function
         (Printf.sprintf "A callable may have at most one %s clause"
            (Callable.bound_keyword bound_kind))
 
-(* Checks that `inline`, if given, is applied to a function or predicate. *)
-let inline_modifier ~loc (kind : Callable.call_kind) (is_inline : bool) : bool =
-  match kind with
-  | Invariant when is_inline -> Error.syntax_error loc "An invariant cannot be inline"
-  | _ -> is_inline
+let function_decl ~loc k modifier (decl : Callable.call_decl) =
+  let open Callable in
+  let decl = match modifier, k with
+    | `Inline, Invariant -> Error.syntax_error loc "An invariant cannot be inline"
+    | `Inline, _ -> { decl with call_decl_is_inline = true }
+    | `Opaque, Func -> { decl with call_decl_modifiers = Opaque :: decl.call_decl_modifiers }
+    | `Opaque, _ -> Error.syntax_error loc "Only a function can be opaque"
+    | `Plain, _ -> decl
+  in
+  { call_decl = { decl with call_decl_kind = k }; call_def = FuncDef { func_body = None } }
 
 %}
 
@@ -99,7 +104,7 @@ let inline_modifier ~loc (kind : Callable.call_kind) (is_inline : bool) : bool =
 %token PROC AXIOM LEMMA FREE
 %token CASE DATA ATOMICTOKEN FIELD WHERE
 (* [ATOMIC_PROC] is the modifier before [PROC]; both retain separate source spans. *)
-%token ATOMIC ATOMIC_PROC GHOST IMPLICIT REP AUTO INLINE WITH CHECKED
+%token ATOMIC ATOMIC_PROC GHOST IMPLICIT REP AUTO INLINE OPAQUE REVEAL WITH CHECKED
 %token <bool> VAR
 %token <bool> MODULE
 %token <string> STRINGVAL
@@ -398,24 +403,19 @@ proc_decl:
 
 (* %public so that extensions can add modifiers of their own before it. *)
 %public func_decl:
-| is_inline = func_modifiers; k = FUNC; decl = callable_decl {
-  let loc = Loc.make $startpos(k) $endpos(k) in
-  Callable.{ call_decl = { decl with call_decl_kind = k;
-                                     call_decl_is_inline = inline_modifier ~loc k is_inline };
-             call_def = FuncDef { func_body = None } }
+| modifier = func_modifiers; k = FUNC; decl = callable_decl {
+  function_decl ~loc:(Loc.make $startpos(k) $endpos(k)) k modifier decl
 }
-| is_inline = func_modifiers; k = FUNC; decl = callable_decl_out_vars {
-  let loc = Loc.make $startpos(k) $endpos(k) in
-  Callable.{ call_decl = { decl with call_decl_kind = k;
-                                     call_decl_is_inline = inline_modifier ~loc k is_inline };
-             call_def = FuncDef { func_body = None } }
+| modifier = func_modifiers; k = FUNC; decl = callable_decl_out_vars {
+  function_decl ~loc:(Loc.make $startpos(k) $endpos(k)) k modifier decl
 }
 
-(* Whether a function or predicate is declared `inline`. `auto` is accepted here only to
+(* `auto` is accepted here only to
    point to `inline`, which is what it used to mean for a predicate. *)
 %inline func_modifiers:
-| (* empty *) { false }
-| INLINE { true }
+| (* empty *) { `Plain }
+| INLINE { `Inline }
+| OPAQUE { `Opaque }
 | AUTO | INLINE; AUTO {
   Error.syntax_error (Loc.make $symbolstartpos $endpos)
     "`auto` applies only to lemmas and axioms. To have a predicate or function replaced by its \
@@ -639,6 +639,8 @@ stmt_wo_trailing_substmt:
 | RETURN; es = separated_list(COMMA, expr); SEMICOLON {
   [Surface.Stmt.return ~loc:(Loc.make $startpos(es) $endpos(es)) es]
 }
+| REVEAL; id = plain_ident; SEMICOLON { [Stmt.Basic (Reveal [QualIdent.from_ident id])] }
+| REVEAL; m = mod_ident; DOT; id = decl_name; SEMICOLON { [Stmt.Basic (Reveal [QualIdent.append m id])] }
 (* unfold / fold / openInv / closeInv *)
 | use_kind = USE; id = qual_ident; LPAREN; es = separated_list(COMMA, expr); RPAREN; SEMICOLON {
   [Surface.Stmt.use use_kind (Expr.to_qual_ident id) es]
@@ -945,6 +947,8 @@ mod_ident:
 | UNDERSCORE { Ident.make (Loc.make $symbolstartpos $endpos) "_" 0 }
 | WITHIN { Ident.make (Loc.make $symbolstartpos $endpos) "within" 0 }
 | DEPENDS { Ident.make (Loc.make $symbolstartpos $endpos) "depends" 0 }
+| OPAQUE { Ident.make (Loc.make $symbolstartpos $endpos) "opaque" 0 }
+| REVEAL { Ident.make (Loc.make $symbolstartpos $endpos) "reveal" 0 }
 | MASK { Ident.make (Loc.make $symbolstartpos $endpos) "mask" 0 }
 
 %public decl_name:
