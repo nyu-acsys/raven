@@ -1,5 +1,6 @@
 // DaisyNFS's machine integers and their little-endian encoding (Machine, IntEncoding),
-// implemented by dafny_go/encoding, and the marshaling of uint64 sequences (Marshal).
+// implemented by dafny_go/encoding, the marshaling of uint64 sequences (Marshal), and
+// byte slice helpers (ByteHelpers).
 //
 // Assumed, as in DaisyNFS: the encoding functions and their laws.
 
@@ -306,6 +307,32 @@ module Marshal {
     if (n > 0) {
       zero_encode_seq_uint64(n - 1);
       assert repeat(0, n)[1..] == repeat(0, n - 1);
+    }
+  }
+}
+
+module ByteHelpers {
+  // isZero: whether all bytes are 0.
+  proc is_zero(bs: Ref, implicit ghost d: Seq[Int])
+    returns (yes: Bool)
+    requires Bytes.valid(bs, d)
+    ensures Bytes.valid(bs, d)
+    ensures yes == (forall i: Int :: {d[i]} 0 <= i && i < Seq.length(d) ==> d[i] == 0)
+  {
+    var i: Int := 0;
+    val n: Int := Bytes.len(bs);
+    yes := true;
+    while (yes && i < n)
+      invariant Bytes.valid(bs, d) && n == Seq.length(d) && 0 <= i && i <= n
+      invariant forall k: Int :: {d[k]} 0 <= k && k < i ==> d[k] == 0
+      invariant !yes ==> 0 <= i && i < n && d[i] != 0
+    {
+      val b: Int := Bytes.get(bs, i);
+      if (b != 0) {
+        yes := false;
+      } else {
+        i := i + 1;
+      }
     }
   }
 }

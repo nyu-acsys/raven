@@ -15,6 +15,11 @@
 - [ ] Explain the failure of a `crash with` proof before a call whose callee has its
     own crash condition: the callee's crash variant consumes the resources first, so
     the proof's precondition fails, with no hint that the proof is unnecessary there.
+- [ ] Keep the definitions of outer `ghost val`s inside loop bodies: loops become
+    procedures, which lose a val's defining equation (e.g. `cur == inode_id(ino)`), so
+    it must be repeated in the loop invariant, although vals never change.
+- [ ] Parse a quantifier on the right of `==>` without parentheses: `ok ==> forall n ::
+    ...` is a syntax error; `ok ==> (forall n :: ...)` is accepted.
 
 13 dec, 2026:
 - [x] Fix vacuous proofs with an unguarded quantified permission: after

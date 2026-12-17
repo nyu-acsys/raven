@@ -125,6 +125,55 @@ module FsTree {
     }
   }
 
+  // The tree after the entry at the index x in its parent block ib becomes 0; x's
+  // children were 0.
+  lemma unlink_below(i: Inode, b: Map[Int, Seq[Int]], b1: Map[Int, Seq[Int]], x: Idx,
+                     ib: Int, y: Idx)
+    requires idx_valid(x) && x.off.ilevel > 0 && idx_valid(y)
+    requires ib == to_blkno(i, b, idx_parent(x)) && ib != 0
+    requires forall z: Idx :: {to_blkno(i, b, z)}
+      idx_valid(z) && to_blkno(i, b, z) == ib ==> z == idx_parent(x)
+    requires forall q: Int :: {b1[q]} q != ib ==> b1[q] == b[q]
+    requires Seq.length(IndBlocks.to_blknos(b[ib])) == 512
+    requires IndBlocks.to_blknos(b1[ib]) ==
+      IndBlocks.to_blknos(b[ib])[off_child(x.off).j := 0]
+    requires forall z: Idx :: {to_blkno(i, b, z)}
+      idx_valid(z) && z.off.ilevel > 0 && idx_parent(z) == x ==> to_blkno(i, b, z) == 0
+    ensures to_blkno(i, b1, y) == (y == x ? 0 : to_blkno(i, b, y))
+    decreases y.off.ilevel
+  {
+    if (y.off.ilevel > 0) {
+      IndirectPos.parent_valid(mk_pos(0, y));
+      ghost val p: Idx := idx_parent(y);
+      unlink_below(i, b, b1, x, ib, p);
+      to_blkno_parent(i, b, y);
+      to_blkno_parent(i, b1, y);
+      if (y != x && p != x && to_blkno(i, b, p) == ib) {
+        if (off_child(y.off).j == off_child(x.off).j) {
+          same_child(x, y);
+        }
+      }
+    }
+  }
+
+  // The tree after the inode's k-th block becomes 0; its children were 0.
+  lemma unlink_top(i: Inode, i1: Inode, b: Map[Int, Seq[Int]], k: Int, y: Idx)
+    requires Seq.length(i.blks) == 12 && 0 <= k && k < 12 && i1.blks == i.blks[k := 0]
+    requires idx_valid(y)
+    requires forall z: Idx :: {to_blkno(i, b, z)}
+      idx_valid(z) && z.k == k && z.off.ilevel == 1 ==> to_blkno(i, b, z) == 0
+    ensures to_blkno(i1, b, y) == (y == from_inode(k) ? 0 : to_blkno(i, b, y))
+    decreases y.off.ilevel
+  {
+    Pow.pow_512();
+    if (y.off.ilevel > 0) {
+      IndirectPos.parent_valid(mk_pos(0, y));
+      unlink_top(i, i1, b, k, idx_parent(y));
+      to_blkno_parent(i, b, y);
+      to_blkno_parent(i1, b, y);
+    }
+  }
+
   // The tree's blocks are owned (owned), valid (ValidBlknos), and at one index each
   // (ValidPos).
   func owned(i: Inode, b: Map[Int, Seq[Int]], t: Set[Int]) returns (r: Bool) {
@@ -368,6 +417,64 @@ module FsState {
       if (held(s1, a) && bn in mg1[a].tset) {
         assert held(s, a) && mg1[a] == mg[a];
         assert cowned(s1, mg1, bn) == cowned(s, mg, bn);
+      }
+    }
+  }
+
+  // Adding the inode o, whose blocks t are no held inode's, makes it their owner.
+  lemma owner_add(s: Set[Int], mg: Map[Int, G], o: Int, s1: Set[Int], mg1: Map[Int, G])
+    requires committed(s, mg) && is_inode_obj(o) && !(o in s)
+    requires s1 == s ++ {o} && mg1 == mg[o := mg1[o]]
+    requires forall a: Int, bn: Int :: {bn in mg[a].tset, bn in mg1[o].tset}
+      held(s, a) && bn in mg[a].tset && bn in mg1[o].tset ==> false
+    ensures committed(s1, mg1)
+    ensures forall bn: Int :: {cowned(s1, mg1, bn)}
+      cowned(s1, mg1, bn) == (bn in mg1[o].tset || cowned(s, mg, bn))
+    ensures forall bn: Int :: {owner(s1, mg1, bn)}
+      bn in mg1[o].tset ==> owner(s1, mg1, bn) == o
+    ensures forall bn: Int :: {owner(s1, mg1, bn)}
+      !(bn in mg1[o].tset) && cowned(s, mg, bn) ==> owner(s1, mg1, bn) == owner(s, mg, bn)
+  {
+    assert forall a: Int :: {held(s1, a)} held(s1, a) == (held(s, a) || a == o);
+    assert forall a: Int, bn: Int :: {bn in mg1[a].tset}
+      held(s1, a) && bn in mg1[a].tset ==> owner(s1, mg1, bn) == a
+      with {
+      if (held(s1, a) && bn in mg1[a].tset) {
+        ghost val w: Int := owner(s1, mg1, bn);
+        assert held(s1, w) && bn in mg1[w].tset;
+        if (a != o && w != o) {
+          assert bn in mg[a].tset && bn in mg[w].tset;
+        }
+      }
+    }
+    assert forall bn: Int :: {cowned(s1, mg1, bn)}
+      cowned(s1, mg1, bn) == (bn in mg1[o].tset || cowned(s, mg, bn))
+      with {
+      ghost val w: Int := owner(s1, mg1, bn);
+      ghost val w0: Int := owner(s, mg, bn);
+      if (cowned(s, mg, bn)) {
+        assert held(s1, w0) && bn in mg1[w0].tset;
+      }
+      if (bn in mg1[o].tset) {
+        assert held(s1, o);
+      }
+      if (cowned(s1, mg1, bn) && w != o) {
+        assert held(s, w) && bn in mg[w].tset;
+      }
+    }
+    assert forall bn: Int :: {owner(s1, mg1, bn)}
+      !(bn in mg1[o].tset) && cowned(s, mg, bn) ==> owner(s1, mg1, bn) == owner(s, mg, bn)
+      with {
+      if (!(bn in mg1[o].tset) && cowned(s, mg, bn)) {
+        ghost val w0: Int := owner(s, mg, bn);
+        assert held(s1, w0) && bn in mg1[w0].tset;
+      }
+    }
+    assert forall bn: Int :: {owner(s1, mg1, bn)}
+      bn in mg1[o].tset ==> owner(s1, mg1, bn) == o
+      with {
+      if (bn in mg1[o].tset) {
+        assert held(s1, o);
       }
     }
   }
@@ -1161,6 +1268,7 @@ module IndFs {
     Pow.pow_512();
     assert FsState.held(s, st.uo[bn]) == false;
     root_tree(s, st, b, cur, k, bn);
+    assert cur_blkno(ino, s, mm, mg, st1, from_inode(k)) == bn;
     assert FsState.inodes(s, mm, st1, cur);
     assert FsState.trees(s, st1, b);
     assert forall o: Int, x: Idx, y: Idx ::
@@ -1316,6 +1424,733 @@ module IndFs {
     fold valid_tx(ino, s1, mc1, mm1, mg1, st);
   }
 
+  // The ghost state after the k-th block of the inode o becomes 0.
+  func unset_root(st: FsState.St, o: Int, k: Int) returns (st1: FsState.St) {
+    FsState.mk_st(st.ci[o := Inodes.mk_inode(st.ci[o].meta, st.ci[o].blks[k := 0])],
+                  st.uo)
+  }
+
+  // The ghost state after freeing the block bn.
+  func st_free(st: FsState.St, bn: Int) returns (st1: FsState.St) {
+    FsState.mk_st(st.ci, st.uo[bn := -1])
+  }
+
+  // Data at the index x of the inode o becomes d: changed_at composed with unchanged
+  // after it.
+  lemma changed_then(s0: Set[Int], s: Set[Int], mm: Map[Int, Int],
+                     mg: Map[Int, FsClient.G], st: FsState.St,
+                     s1: Set[Int], mm1: Map[Int, Int], mg1: Map[Int, FsClient.G],
+                     st1: FsState.St, s2: Set[Int], mm2: Map[Int, Int],
+                     mg2: Map[Int, FsClient.G], st2: FsState.St, o: Int, x: Idx,
+                     d: Seq[Int])
+    requires changed_at(s0, s, mm, mg, st, s1, mm1, mg1, st1, o, x, d)
+    requires unchanged(s1, s1, mm1, mg1, st1, s2, mm2, mg2, st2)
+    requires forall o1: Int :: {FsState.held(s1, o1)}
+      FsState.held(s0, o1) ==> FsState.held(s1, o1)
+    ensures changed_at(s0, s, mm, mg, st, s2, mm2, mg2, st2, o, x, d)
+  {
+    assert forall o1: Int, y: Idx :: {data_idx(s2, mm2, mg2, st2, o1, y)}
+      FsState.held(s0, o1) && idx_valid(y) && is_data(y) ==>
+        data_idx(s2, mm2, mg2, st2, o1, y) ==
+        (o1 == o && y == x ? d : data_idx(s, mm, mg, st, o1, y))
+      with {
+      assert FsState.held(s0, o1) ==> FsState.held(s1, o1);
+      assert data_idx(s1, mm1, mg1, st1, o1, y) == data_idx(s1, mm1, mg1, st1, o1, y);
+    }
+    assert forall o1: Int :: {st2.ci[o1]}
+      FsState.held(s0, o1) ==> st2.ci[o1].meta == st.ci[o1].meta
+      with {
+      assert FsState.held(s0, o1) ==> FsState.held(s1, o1);
+      assert st1.ci[o1] == st1.ci[o1];
+    }
+  }
+
+  // The k-th block of the current inode becomes 0; the blocks below it were 0.
+  lemma unlink_root(ino: Int, s: Set[Int], mc: Map[Int, Int], mm: Map[Int, Int],
+                    mg: Map[Int, FsClient.G], st: FsState.St, k: Int)
+    requires valid_tx(ino, s, mc, mm, mg, st) && 0 <= k && k < 12
+    requires forall z: Idx :: {cur_blkno(ino, s, mm, mg, st, z)}
+      idx_valid(z) && z.k == k && z.off.ilevel == 1 ==>
+        cur_blkno(ino, s, mm, mg, st, z) == 0
+    ensures valid_tx(ino, s, mc, mm, mg, unset_root(st, inode_id(ino), k))
+    ensures forall z: Idx ::
+      {cur_blkno(ino, s, mm, mg, unset_root(st, inode_id(ino), k), z)}
+      idx_valid(z) ==>
+        cur_blkno(ino, s, mm, mg, unset_root(st, inode_id(ino), k), z) ==
+        (z == from_inode(k) ? 0 : cur_blkno(ino, s, mm, mg, st, z))
+    ensures changed_at(s, s, mm, mg, st, s, mm, mg, unset_root(st, inode_id(ino), k),
+                       inode_id(ino), from_inode(k), FsTree.zero_block())
+    ensures forall z: Idx ::
+      {cur_blkno(ino, s, mm, mg, unset_root(st, inode_id(ino), k), z)}
+      idx_valid(z) ==>
+        cur_blkno(ino, s, mm, mg, unset_root(st, inode_id(ino), k), z) !=
+        cur_blkno(ino, s, mm, mg, st, from_inode(k)) ||
+        cur_blkno(ino, s, mm, mg, st, from_inode(k)) == 0
+  {
+    unfold valid_tx(ino, s, mc, mm, mg, st);
+    ghost val cur: Int := inode_id(ino);
+    ghost val st1: FsState.St := unset_root(st, cur, k);
+    ghost val b: Map[Int, Seq[Int]] := FsState.view(s, mm, mg);
+    assert Seq.length(st.ci[cur].blks) == 12;
+    assert forall z: Idx :: {to_blkno(st.ci[cur], b, z)}
+      idx_valid(z) && z.k == k && z.off.ilevel == 1 ==> to_blkno(st.ci[cur], b, z) == 0
+      with {
+      assert cur_blkno(ino, s, mm, mg, st, z) == to_blkno(st.ci[cur], b, z);
+    }
+    assert forall o: Int, y: Idx :: {to_blkno(st1.ci[o], b, y)}
+      FsState.held(s, o) && idx_valid(y) ==>
+        to_blkno(st1.ci[o], b, y) ==
+        (o == cur && y == from_inode(k) ? 0 : to_blkno(st.ci[o], b, y))
+      with {
+      if (FsState.held(s, o) && idx_valid(y) && o == cur) {
+        FsTree.unlink_top(st.ci[cur], st1.ci[cur], b, k, y);
+      }
+    }
+    assert FsState.inodes(s, mm, st1, cur);
+    assert FsState.trees(s, st1, b);
+    assert FsState.trees_inj(s, st1, b);
+    assert forall z: Idx :: {to_blkno(st1.ci[cur], b, z)}
+      idx_valid(z) ==>
+        to_blkno(st1.ci[cur], b, z) != to_blkno(st.ci[cur], b, from_inode(k)) ||
+        to_blkno(st.ci[cur], b, from_inode(k)) == 0
+      with {
+      Pow.pow_512();
+      assert idx_valid(from_inode(k));
+      if (idx_valid(z) && z != from_inode(k)) {
+        assert to_blkno(st1.ci[cur], b, z) == to_blkno(st.ci[cur], b, z);
+        assert to_blkno(st.ci[cur], b, z) == to_blkno(st.ci[cur], b, from_inode(k)) &&
+          to_blkno(st.ci[cur], b, z) != 0 ==> z == from_inode(k);
+      }
+    }
+    fold valid_tx(ino, s, mc, mm, mg, st1);
+  }
+
+  // The entry at the index x of the current inode in its parent block ib becomes 0, by
+  // writing the block; the blocks below x were 0.
+  lemma unlink_ind(ino: Int, s: Set[Int], mc: Map[Int, Int], mm: Map[Int, Int],
+                   mg: Map[Int, FsClient.G], st: FsState.St, x: Idx, ib: Int,
+                   mm1: Map[Int, Int])
+    requires valid_tx(ino, s, mc, mm, mg, st)
+    requires idx_valid(x) && x.off.ilevel > 0
+    requires forall z: Idx :: {cur_blkno(ino, s, mm, mg, st, z)}
+      idx_valid(z) && z.off.ilevel > 0 && idx_parent(z) == x ==>
+        cur_blkno(ino, s, mm, mg, st, z) == 0
+    requires ib == cur_blkno(ino, s, mm, mg, st, idx_parent(x)) && ib != 0
+    requires FsState.dheld(s, ib)
+    requires mm1 == mm[FsState.da(ib) := mm1[FsState.da(ib)]]
+    requires IndBlocks.to_blknos(FsView.data_at(mm1, ib)) ==
+      IndBlocks.to_blknos(FsState.view(s, mm, mg)[ib])[off_child(x.off).j := 0]
+    requires is_block(FsView.data_at(mm1, ib)) && Bytes.is_bytes(FsView.data_at(mm1, ib))
+    ensures valid_tx(ino, s, mc, mm1, mg, st)
+    ensures forall z: Idx :: {cur_blkno(ino, s, mm1, mg, st, z)}
+      idx_valid(z) ==>
+        cur_blkno(ino, s, mm1, mg, st, z) ==
+        (z == x ? 0 : cur_blkno(ino, s, mm, mg, st, z))
+    ensures changed_at(s, s, mm, mg, st, s, mm1, mg, st, inode_id(ino), x,
+                       FsTree.zero_block())
+    ensures forall z: Idx :: {cur_blkno(ino, s, mm1, mg, st, z)}
+      idx_valid(z) ==>
+        cur_blkno(ino, s, mm1, mg, st, z) != cur_blkno(ino, s, mm, mg, st, x) ||
+        cur_blkno(ino, s, mm, mg, st, x) == 0
+  {
+    unfold valid_tx(ino, s, mc, mm, mg, st);
+    ghost val cur: Int := inode_id(ino);
+    ghost val b: Map[Int, Seq[Int]] := FsState.view(s, mm, mg);
+    ghost val b1: Map[Int, Seq[Int]] := FsState.view(s, mm1, mg);
+    FsClient.objs();
+    FsState.objs_apart(FsState.da(ib));
+    IndirectPos.parent_valid(mk_pos(ino, x));
+    // The parent block is the current inode's, at the parent index only.
+    assert st.uo[ib] == cur;
+    IndBlocks.to_blknos_spec(b[ib]);
+    assert forall q: Int :: {b1[q]} q != ib ==> b1[q] == b[q];
+    assert forall z: Idx :: {to_blkno(st.ci[cur], b, z)}
+      idx_valid(z) && to_blkno(st.ci[cur], b, z) == ib ==> z == idx_parent(x);
+    assert forall z: Idx :: {to_blkno(st.ci[cur], b, z)}
+      idx_valid(z) && z.off.ilevel > 0 && idx_parent(z) == x ==>
+        to_blkno(st.ci[cur], b, z) == 0
+      with {
+      assert cur_blkno(ino, s, mm, mg, st, z) == to_blkno(st.ci[cur], b, z);
+    }
+    // The new trees.
+    assert forall o: Int, y: Idx :: {to_blkno(st.ci[o], b1, y)}
+      FsState.held(s, o) && idx_valid(y) ==>
+        to_blkno(st.ci[o], b1, y) ==
+        (o == cur && y == x ? 0 : to_blkno(st.ci[o], b, y))
+      with {
+      if (FsState.held(s, o) && idx_valid(y)) {
+        if (o == cur) {
+          FsTree.unlink_below(st.ci[cur], b, b1, x, ib, y);
+        } else {
+          FsState.blkno_frame(st.ci[o], b, b1, y, o, st.uo);
+        }
+      }
+    }
+    assert FsState.inodes(s, mm1, st, cur);
+    assert FsState.trees(s, st, b1);
+    assert FsState.trees_inj(s, st, b1);
+    assert FsState.used(s, mc, mm1, mg, st);
+    assert FsState.frees(s, mc, mm1, mg, st);
+    assert FsState.writes(s, mc, mm1, mg, st);
+    assert forall z: Idx :: {to_blkno(st.ci[cur], b1, z)}
+      idx_valid(z) ==>
+        to_blkno(st.ci[cur], b1, z) != to_blkno(st.ci[cur], b, x) ||
+        to_blkno(st.ci[cur], b, x) == 0
+      with {
+      if (idx_valid(z)) {
+        assert to_blkno(st.ci[cur], b, z) == to_blkno(st.ci[cur], b, z);
+      }
+    }
+    fold valid_tx(ino, s, mc, mm1, mg, st);
+    // The data blocks are not the parent block.
+    assert forall o: Int, y: Idx :: {data_idx(s, mm1, mg, st, o, y)}
+      FsState.held(s, o) && idx_valid(y) && is_data(y) ==>
+        data_idx(s, mm1, mg, st, o, y) ==
+        (o == cur && y == x ? FsTree.zero_block() : data_idx(s, mm, mg, st, o, y))
+      with {
+      if (FsState.held(s, o) && idx_valid(y) && is_data(y)) {
+        assert to_blkno(st.ci[o], b, y) != 0 ==> st.uo[to_blkno(st.ci[o], b, y)] == o;
+      }
+    }
+  }
+
+  // A block of the current inode that its tree no longer uses is freed by clearing its
+  // bit, mm1.
+  lemma free_unused(ino: Int, s: Set[Int], mc: Map[Int, Int], mm: Map[Int, Int],
+                    mg: Map[Int, FsClient.G], st: FsState.St, bn: Int, mm1: Map[Int, Int])
+    requires valid_tx(ino, s, mc, mm, mg, st)
+    requires blkno_ok(bn) && bn != 0 && st.uo[bn] == inode_id(ino)
+    requires forall z: Idx :: {cur_blkno(ino, s, mm, mg, st, z)}
+      idx_valid(z) ==> cur_blkno(ino, s, mm, mg, st, z) != bn
+    requires FsState.ba(bn) in s && mm1 == mm[FsState.ba(bn) := 0]
+    ensures valid_tx(ino, s, mc, mm1, mg, st_free(st, bn))
+    ensures FsState.view(s, mm1, mg) == FsState.view(s, mm, mg)
+    ensures unchanged(s, s, mm, mg, st, s, mm1, mg, st_free(st, bn))
+  {
+    unfold valid_tx(ino, s, mc, mm, mg, st);
+    ghost val cur: Int := inode_id(ino);
+    ghost val st1: FsState.St := st_free(st, bn);
+    ghost val b: Map[Int, Seq[Int]] := FsState.view(s, mm, mg);
+    ghost val b1: Map[Int, Seq[Int]] := FsState.view(s, mm1, mg);
+    FsClient.objs();
+    FsState.objs_apart(FsState.ba(bn));
+    assert forall q: Int :: {b1[q]} b1[q] == b[q]
+      with {
+      if (FsState.dheld(s, q)) {
+        FsState.objs_apart(FsState.da(q));
+      }
+    }
+    assert b1 == b;
+    assert forall o: Int, z: Idx :: {to_blkno(st.ci[o], b, z)}
+      FsState.held(s, o) && idx_valid(z) ==> to_blkno(st.ci[o], b, z) != bn
+      with {
+      if (FsState.held(s, o) && idx_valid(z) && o == cur) {
+        assert cur_blkno(ino, s, mm, mg, st, z) == to_blkno(st.ci[cur], b, z);
+      }
+    }
+    assert FsState.inodes(s, mm1, st1, cur);
+    assert FsState.trees(s, st1, b);
+    assert FsState.used(s, mc, mm1, mg, st1);
+    assert FsState.frees(s, mc, mm1, mg, st1);
+    assert FsState.writes(s, mc, mm1, mg, st1);
+    fold valid_tx(ino, s, mc, mm1, mg, st1);
+  }
+
+  // The transaction's values with d as the block bn's: the block of a parent index
+  // while the code changes it in memory, Dafny's ValidInoExcept.
+  func virt(mm: Map[Int, Int], bn: Int, d: Seq[Int]) returns (mm1: Map[Int, Int]) {
+    mm[FsState.da(bn) := J.ObjBytes.of_bytes(d)]
+  }
+
+  lemma virt_block(mm: Map[Int, Int], bn: Int, d: Seq[Int])
+    requires blkno_ok(bn) && is_block(d) && Bytes.is_bytes(d)
+    ensures FsView.data_at(virt(mm, bn, d), bn) == d
+  {
+    datablk_inbounds(bn);
+  }
+
+  // A block of the current inode that the transaction holds can take its own value.
+  lemma virt_ok(ino: Int, s: Set[Int], mc: Map[Int, Int], mm: Map[Int, Int],
+                mg: Map[Int, FsClient.G], st: FsState.St, bn: Int, d: Seq[Int])
+    requires valid_tx(ino, s, mc, mm, mg, st)
+    requires FsState.dheld(s, bn) && st.uo[bn] == inode_id(ino)
+    requires is_block(d) && Bytes.is_bytes(d) && FsView.data_at(mm, bn) == d
+    ensures valid_tx(ino, s, mc, virt(mm, bn, d), mg, st)
+    ensures FsState.view(s, virt(mm, bn, d), mg) == FsState.view(s, mm, mg)
+    ensures unchanged(s, s, mm, mg, st, s, virt(mm, bn, d), mg, st)
+  {
+    unfold valid_tx(ino, s, mc, mm, mg, st);
+    ghost val mm1: Map[Int, Int] := virt(mm, bn, d);
+    ghost val b: Map[Int, Seq[Int]] := FsState.view(s, mm, mg);
+    ghost val b1: Map[Int, Seq[Int]] := FsState.view(s, mm1, mg);
+    FsClient.objs();
+    FsState.objs_apart(FsState.da(bn));
+    virt_block(mm, bn, d);
+    assert forall q: Int :: {b1[q]} b1[q] == b[q]
+      with {
+      if (FsState.dheld(s, q)) {
+        FsState.objs_apart(FsState.da(q));
+      }
+    }
+    assert b1 == b;
+    assert FsState.inodes(s, mm1, st, inode_id(ino));
+    assert FsState.used(s, mc, mm1, mg, st);
+    assert FsState.frees(s, mc, mm1, mg, st);
+    assert FsState.writes(s, mc, mm1, mg, st);
+    fold valid_tx(ino, s, mc, mm1, mg, st);
+  }
+
+  // A block of the current inode is valid bytes.
+  lemma used_blk(ino: Int, s: Set[Int], mc: Map[Int, Int], mm: Map[Int, Int],
+                 mg: Map[Int, FsClient.G], st: FsState.St, bn: Int)
+    requires valid_tx(ino, s, mc, mm, mg, st) && st.uo[bn] == inode_id(ino)
+    ensures valid_tx(ino, s, mc, mm, mg, st)
+    ensures blkno_ok(bn) && bn != 0 && is_block(FsState.view(s, mm, mg)[bn]) &&
+      Bytes.is_bytes(FsState.view(s, mm, mg)[bn])
+  {
+    unfold valid_tx(ino, s, mc, mm, mg, st);
+    fold valid_tx(ino, s, mc, mm, mg, st);
+  }
+
+  // A change at an index that is not a data index leaves the data unchanged.
+  lemma changed_nondata(s0: Set[Int], s: Set[Int], mm: Map[Int, Int],
+                        mg: Map[Int, FsClient.G], st: FsState.St,
+                        s1: Set[Int], mm1: Map[Int, Int], mg1: Map[Int, FsClient.G],
+                        st1: FsState.St, o: Int, x: Idx, d: Seq[Int])
+    requires changed_at(s0, s, mm, mg, st, s1, mm1, mg1, st1, o, x, d) && !is_data(x)
+    ensures unchanged(s0, s, mm, mg, st, s1, mm1, mg1, st1)
+  {}
+
+  // The current inode's tree is the same.
+  func same_tree(ino: Int, s: Set[Int], mm: Map[Int, Int], mg: Map[Int, FsClient.G],
+                 st: FsState.St, s1: Set[Int], mm1: Map[Int, Int],
+                 mg1: Map[Int, FsClient.G], st1: FsState.St) returns (r: Bool) {
+    forall z: Idx :: {cur_blkno(ino, s1, mm1, mg1, st1, z)}
+      idx_valid(z) ==>
+        cur_blkno(ino, s1, mm1, mg1, st1, z) == cur_blkno(ino, s, mm, mg, st, z)
+  }
+
+  // Dafny's to_blkno == old(to_blkno[pos := 0]), for the current inode.
+  func cleared(ino: Int, s: Set[Int], mm: Map[Int, Int], mg: Map[Int, FsClient.G],
+               st: FsState.St, s1: Set[Int], mm1: Map[Int, Int],
+               mg1: Map[Int, FsClient.G], st1: FsState.St, x: Idx) returns (r: Bool) {
+    forall z: Idx :: {cur_blkno(ino, s1, mm1, mg1, st1, z)}
+      idx_valid(z) ==>
+        cur_blkno(ino, s1, mm1, mg1, st1, z) ==
+        (z == x ? 0 : cur_blkno(ino, s, mm, mg, st, z))
+  }
+
+  // children_zero: the indices below x are 0.
+  func children_zero(ino: Int, s: Set[Int], mm: Map[Int, Int], mg: Map[Int, FsClient.G],
+                     st: FsState.St, x: Idx) returns (r: Bool) {
+    forall z: Idx :: {cur_blkno(ino, s, mm, mg, st, z)}
+      idx_valid(z) && z.off.ilevel > 0 && idx_parent(z) == x ==>
+        cur_blkno(ino, s, mm, mg, st, z) == 0
+  }
+
+  // The data of the inodes held in s0 are the same but those of the inode o at logical
+  // block addresses from n on; the metadata are the same.
+  func kept_below(s0: Set[Int], s: Set[Int], mm: Map[Int, Int], mg: Map[Int, FsClient.G],
+                  st: FsState.St, s1: Set[Int], mm1: Map[Int, Int],
+                  mg1: Map[Int, FsClient.G], st1: FsState.St, o: Int, n: Int)
+    returns (r: Bool)
+  {
+    (forall o1: Int, y: Idx :: {data_idx(s1, mm1, mg1, st1, o1, y)}
+       FsState.held(s0, o1) && idx_valid(y) && is_data(y) && (o1 != o || flat(y) < n) ==>
+         data_idx(s1, mm1, mg1, st1, o1, y) == data_idx(s, mm, mg, st, o1, y)) &&
+    (forall o1: Int :: {st1.ci[o1]}
+       FsState.held(s0, o1) ==> st1.ci[o1].meta == st.ci[o1].meta)
+  }
+
+  lemma kept_trans(s0: Set[Int], s: Set[Int], mm: Map[Int, Int],
+                   mg: Map[Int, FsClient.G], st: FsState.St,
+                   s1: Set[Int], mm1: Map[Int, Int], mg1: Map[Int, FsClient.G],
+                   st1: FsState.St, s2: Set[Int], mm2: Map[Int, Int],
+                   mg2: Map[Int, FsClient.G], st2: FsState.St, o: Int, n: Int)
+    requires kept_below(s0, s, mm, mg, st, s1, mm1, mg1, st1, o, n)
+    requires kept_below(s1, s1, mm1, mg1, st1, s2, mm2, mg2, st2, o, n)
+    requires forall o1: Int :: {FsState.held(s1, o1)}
+      FsState.held(s0, o1) ==> FsState.held(s1, o1)
+    ensures kept_below(s0, s, mm, mg, st, s2, mm2, mg2, st2, o, n)
+  {
+    assert forall o1: Int, y: Idx :: {data_idx(s2, mm2, mg2, st2, o1, y)}
+      FsState.held(s0, o1) && idx_valid(y) && is_data(y) && (o1 != o || flat(y) < n) ==>
+        data_idx(s2, mm2, mg2, st2, o1, y) == data_idx(s, mm, mg, st, o1, y)
+      with {
+      assert FsState.held(s0, o1) ==> FsState.held(s1, o1);
+      assert data_idx(s1, mm1, mg1, st1, o1, y) == data_idx(s1, mm1, mg1, st1, o1, y);
+    }
+    assert forall o1: Int :: {st2.ci[o1]}
+      FsState.held(s0, o1) ==> st2.ci[o1].meta == st.ci[o1].meta
+      with {
+      assert FsState.held(s0, o1) ==> FsState.held(s1, o1);
+      assert st1.ci[o1] == st1.ci[o1];
+    }
+  }
+
+  lemma unchanged_kept(s0: Set[Int], s: Set[Int], mm: Map[Int, Int],
+                       mg: Map[Int, FsClient.G], st: FsState.St,
+                       s1: Set[Int], mm1: Map[Int, Int], mg1: Map[Int, FsClient.G],
+                       st1: FsState.St, o: Int, n: Int)
+    requires unchanged(s0, s, mm, mg, st, s1, mm1, mg1, st1)
+    ensures kept_below(s0, s, mm, mg, st, s1, mm1, mg1, st1, o, n)
+  {}
+
+  lemma changed_kept(s0: Set[Int], s: Set[Int], mm: Map[Int, Int],
+                     mg: Map[Int, FsClient.G], st: FsState.St,
+                     s1: Set[Int], mm1: Map[Int, Int], mg1: Map[Int, FsClient.G],
+                     st1: FsState.St, o: Int, x: Idx, d: Seq[Int], n: Int)
+    requires changed_at(s0, s, mm, mg, st, s1, mm1, mg1, st1, o, x, d) && n <= flat(x)
+    ensures kept_below(s0, s, mm, mg, st, s1, mm1, mg1, st1, o, n)
+  {}
+
+  lemma kept_weaken(s0: Set[Int], s: Set[Int], mm: Map[Int, Int],
+                    mg: Map[Int, FsClient.G], st: FsState.St,
+                    s1: Set[Int], mm1: Map[Int, Int], mg1: Map[Int, FsClient.G],
+                    st1: FsState.St, o: Int, n: Int, n1: Int)
+    requires kept_below(s0, s, mm, mg, st, s1, mm1, mg1, st1, o, n) && n1 <= n
+    ensures kept_below(s0, s, mm, mg, st, s1, mm1, mg1, st1, o, n1)
+  {}
+
+  // The logical block addresses from n, the first of its parent's, to n + 512 have the
+  // same parent.
+  lemma flat_range(n: Int)
+    requires 0 <= n && n < config_total
+    requires idx_from_flat(n).off.ilevel > 0 && idx_from_flat(n).off.j % 512 == 0
+    ensures n + 512 <= config_total
+    ensures forall m: Int :: {idx_from_flat(m)}
+      n <= m && m < n + 512 ==>
+        idx_from_flat(m).off.ilevel > 0 &&
+        idx_parent(idx_from_flat(m)) == idx_parent(idx_from_flat(n))
+  {}
+
+  // The data indices from x0, the first of its parent's, on are 0, and so are the
+  // parent's children.
+  lemma range_children(ino: Int, s: Set[Int], mm: Map[Int, Int],
+                       mg: Map[Int, FsClient.G], st: FsState.St, x0: Idx)
+    requires x0.off.ilevel > 0 && x0.off.j % 512 == 0
+    requires forall y: Idx :: {cur_blkno(ino, s, mm, mg, st, y)}
+      idx_valid(y) && y.k == x0.k && y.off.ilevel == x0.off.ilevel &&
+      x0.off.j <= y.off.j && y.off.j < x0.off.j + 512 ==>
+        cur_blkno(ino, s, mm, mg, st, y) == 0
+    ensures children_zero(ino, s, mm, mg, st, idx_parent(x0))
+  {
+    assert forall z: Idx :: {cur_blkno(ino, s, mm, mg, st, z)}
+      idx_valid(z) && z.off.ilevel > 0 && idx_parent(z) == idx_parent(x0) ==>
+        cur_blkno(ino, s, mm, mg, st, z) == 0
+      with {
+      if (idx_valid(z) && z.off.ilevel > 0 && idx_parent(z) == idx_parent(x0)) {
+        assert z.k == x0.k && z.off.ilevel == x0.off.ilevel;
+        assert z.off.j / 512 == x0.off.j / 512;
+        assert x0.off.j <= z.off.j && z.off.j < x0.off.j + 512;
+      }
+    }
+  }
+
+  // The current inode is held.
+  lemma cur_held(ino: Int, s: Set[Int], mc: Map[Int, Int], mm: Map[Int, Int],
+                 mg: Map[Int, FsClient.G], st: FsState.St)
+    requires valid_tx(ino, s, mc, mm, mg, st)
+    ensures valid_tx(ino, s, mc, mm, mg, st) && FsState.held(s, inode_id(ino))
+  {
+    unfold valid_tx(ino, s, mc, mm, mg, st);
+    fold valid_tx(ino, s, mc, mm, mg, st);
+  }
+
+  // ValidQ: a valid transaction with no current inode.
+  pred valid_q(s: Set[Int], mc: Map[Int, Int], mm: Map[Int, Int],
+               mg: Map[Int, FsClient.G], st: FsState.St) {
+    FsState.valid(s, mc, mm, mg, st, -1)
+  }
+
+  // The ghost state after locking the inode o: its tree and blocks.
+  func st_lock(st: FsState.St, o: Int, i: Inode, t: Set[Int]) returns (st1: FsState.St) {
+    FsState.mk_st(st.ci[o := i], { bn: Int :: bn in t ? o : st.uo[bn] })
+  }
+
+  // A valid transaction stays valid when it locks the inode ino: the inode's owner parts
+  // exclude those of the transaction's blocks.
+  lemma lock_ino(s: Set[Int], mc: Map[Int, Int], mm: Map[Int, Int],
+                 mg: Map[Int, FsClient.G], st: FsState.St, ino: Int,
+                 s1: Set[Int], mc1: Map[Int, Int], mm1: Map[Int, Int],
+                 mg1: Map[Int, FsClient.G])
+    requires valid_q(s, mc, mm, mg, st) && ino_ok(ino) && !(inode_id(ino) in s)
+    requires Fs.read_at(inode_id(ino), s, mc, mm, mg, s1, mc1, mm1, mg1)
+    requires J.T.lents(s1, mc1, mg1)
+    ensures J.T.lents(s1, mc1, mg1)
+    ensures valid_q(s1, mc1, mm1, mg1,
+      st_lock(st, inode_id(ino), FsState.inode_of(inode_id(ino), mc1[inode_id(ino)]),
+              mg1[inode_id(ino)].tset))
+    ensures unchanged(s, s, mm, mg, st, s1, mm1, mg1,
+      st_lock(st, inode_id(ino), FsState.inode_of(inode_id(ino), mc1[inode_id(ino)]),
+              mg1[inode_id(ino)].tset))
+  {
+    unfold valid_q(s, mc, mm, mg, st);
+    ghost val o: Int := inode_id(ino);
+    ghost val t: Set[Int] := mg1[o].tset;
+    ghost val st1: FsState.St :=
+      st_lock(st, o, FsState.inode_of(o, mc1[o]), t);
+    FsClient.objs();
+    FsState.inode_obj(ino);
+    ghost val b: Map[Int, Seq[Int]] := FsState.view(s, mm, mg);
+    ghost val b1: Map[Int, Seq[Int]] := FsState.view(s1, mm1, mg1);
+    // The inode's tree.
+    assert FsState.inode_v_ok(o, mc1[o]) &&
+      FsTree.tree_ok(FsState.inode_of(o, mc1[o]), mg1[o].tb, t)
+      with {
+      unfold FsClient.lent(o, mc1[o], mg1[o]);
+    }
+    // Its blocks are no other held inode's, and no clear bit's.
+    assert forall a: Int, bn: Int :: {bn in mg[a].tset, bn in t}
+      FsState.held(s, a) && bn in mg[a].tset && bn in t ==> false
+      with {
+      if (FsState.held(s, a) && bn in mg[a].tset && bn in t) {
+        unfold FsClient.lent(o, mc1[o], mg1[o]);
+        unfold FsClient.lent(a, mc1[a], mg1[a]);
+        unfold FsClient.opart(o, bn, mg1[o].tb[bn]);
+        unfold FsClient.opart(a, bn, mg1[a].tb[bn]);
+      }
+    }
+    assert forall bn: Int :: {bn in t}
+      bn in t ==> !FsState.free_at(s, mc, bn) && !FsState.cowned(s, mg, bn)
+      with {
+      if (bn in t && FsState.free_at(s, mc, bn)) {
+        ghost val c: Int := FsState.ba(bn);
+        unfold FsClient.lent(o, mc1[o], mg1[o]);
+        unfold FsClient.opart(o, bn, mg1[o].tb[bn]);
+        unfold FsClient.lent(c, mc1[c], mg1[c]);
+      }
+      if (bn in t && FsState.cowned(s, mg, bn)) {
+        assert bn in mg[FsState.owner(s, mg, bn)].tset;
+      }
+    }
+    // Their blocks of the transaction agree with the tree.
+    assert forall bn: Int :: {b1[bn]} bn in t ==> b1[bn] == mg1[o].tb[bn]
+      with {
+      if (bn in t && FsState.dheld(s, bn)) {
+        ghost val d: Int := FsState.da(bn);
+        unfold FsClient.lent(o, mc1[o], mg1[o]);
+        unfold FsClient.opart(o, bn, mg1[o].tb[bn]);
+        unfold FsClient.lent(d, mc1[d], mg1[d]);
+      }
+    }
+    ghost val i: Inode := FsState.inode_of(o, mc1[o]);
+    assert o >= 0;
+    FsState.owner_add(s, mg, o, s1, mg1);
+    // A used block is no block of the inode's, and keeps its view.
+    assert forall bn: Int :: {st.uo[bn]}
+      st.uo[bn] != -1 ==> !(bn in t) && b1[bn] == b[bn] && st.uo[bn] != o;
+    assert forall bn: Int :: {b1[bn]}
+      FsState.held(s, st.uo[bn]) ==> b1[bn] == b[bn];
+    FsState.trees_frame(s, st, b, b1);
+    // The inode's tree over the view.
+    assert forall x: Idx :: {to_blkno(i, b1, x)}
+      idx_valid(x) ==> to_blkno(i, b1, x) == to_blkno(i, mg1[o].tb, x)
+      with {
+      if (idx_valid(x)) {
+        FsState.blkno_frame(i, mg1[o].tb, b1, x, o, st1.uo);
+      }
+    }
+    assert FsState.committed(s1, mg1);
+    assert FsState.inodes(s1, mm1, st1, -1);
+    assert FsState.trees(s1, st1, b1);
+    assert FsState.trees_inj(s1, st1, b1);
+    assert FsState.used(s1, mc1, mm1, mg1, st1);
+    assert FsState.frees(s1, mc1, mm1, mg1, st1);
+    assert FsState.writes(s1, mc1, mm1, mg1, st1);
+    fold valid_q(s1, mc1, mm1, mg1, st1);
+  }
+
+  // A valid transaction may commit.
+  lemma valid_step(s: Set[Int], mc: Map[Int, Int], mm: Map[Int, Int],
+                   mg: Map[Int, FsClient.G], st: FsState.St)
+    requires valid_q(s, mc, mm, mg, st)
+    ensures FsClient.step(s, mc, mm, mg)
+  {
+    unfold valid_q(s, mc, mm, mg, st);
+    fold FsClient.step(s, mc, mm, mg)[st := st];
+  }
+
+  // A held inode becomes current.
+  lemma focus(ino: Int, s: Set[Int], mc: Map[Int, Int], mm: Map[Int, Int],
+              mg: Map[Int, FsClient.G], st: FsState.St)
+    requires valid_q(s, mc, mm, mg, st) && ino_ok(ino) && FsState.held(s, inode_id(ino))
+    ensures valid_tx(ino, s, mc, mm, mg, st)
+  {
+    unfold valid_q(s, mc, mm, mg, st);
+    fold valid_tx(ino, s, mc, mm, mg, st);
+  }
+
+  // The current inode is no longer current once the transaction holds its value, mm1 at
+  // the inode.
+  lemma unfocus(ino: Int, s: Set[Int], mc: Map[Int, Int], mm: Map[Int, Int],
+                mg: Map[Int, FsClient.G], st: FsState.St, mm1: Map[Int, Int])
+    requires valid_tx(ino, s, mc, mm, mg, st)
+    requires mm1 == mm[inode_id(ino) := mm1[inode_id(ino)]]
+    requires st.ci[inode_id(ino)] == FsState.inode_of(inode_id(ino), mm1[inode_id(ino)])
+    requires FsState.inode_v_ok(inode_id(ino), mm1[inode_id(ino)])
+    ensures valid_q(s, mc, mm1, mg, st)
+    ensures FsState.view(s, mm1, mg) == FsState.view(s, mm, mg)
+    ensures unchanged(s, s, mm, mg, st, s, mm1, mg, st)
+  {
+    unfold valid_tx(ino, s, mc, mm, mg, st);
+    ghost val o: Int := inode_id(ino);
+    FsClient.objs();
+    FsState.inode_obj(ino);
+    ghost val b: Map[Int, Seq[Int]] := FsState.view(s, mm, mg);
+    ghost val b1: Map[Int, Seq[Int]] := FsState.view(s, mm1, mg);
+    assert forall bn: Int :: {b1[bn]} b1[bn] == b[bn]
+      with {
+      if (FsState.dheld(s, bn)) {
+        FsState.objs_apart(FsState.da(bn));
+      }
+    }
+    assert b1 == b;
+    assert FsState.inodes(s, mm1, st, -1);
+    assert FsState.used(s, mc, mm1, mg, st);
+    assert FsState.frees(s, mc, mm1, mg, st);
+    assert FsState.writes(s, mc, mm1, mg, st);
+    fold valid_q(s, mc, mm1, mg, st);
+  }
+
+  // The ghost state after setting the metadata of the inode o.
+  func set_meta(st: FsState.St, o: Int, meta: Inodes.Meta) returns (st1: FsState.St) {
+    FsState.mk_st(st.ci[o := Inodes.mk_inode(meta, st.ci[o].blks)], st.uo)
+  }
+
+  // Setting valid metadata keeps the transaction valid, and the data.
+  lemma meta_ok(ino: Int, s: Set[Int], mc: Map[Int, Int], mm: Map[Int, Int],
+                mg: Map[Int, FsClient.G], st: FsState.St, meta: Inodes.Meta)
+    requires valid_tx(ino, s, mc, mm, mg, st)
+    requires 0 <= meta.sz && meta.sz <= Inodes.max_sz && Inodes.attrs_valid(meta.attrs)
+    ensures valid_tx(ino, s, mc, mm, mg, set_meta(st, inode_id(ino), meta))
+    ensures forall o: Int, x: Idx ::
+      {data_idx(s, mm, mg, set_meta(st, inode_id(ino), meta), o, x)}
+      FsState.held(s, o) && idx_valid(x) && is_data(x) ==>
+        data_idx(s, mm, mg, set_meta(st, inode_id(ino), meta), o, x) ==
+        data_idx(s, mm, mg, st, o, x)
+  {
+    unfold valid_tx(ino, s, mc, mm, mg, st);
+    ghost val st1: FsState.St := set_meta(st, inode_id(ino), meta);
+    ghost val b: Map[Int, Seq[Int]] := FsState.view(s, mm, mg);
+    assert forall o: Int, x: Idx :: {to_blkno(st1.ci[o], b, x)}
+      FsState.held(s, o) && idx_valid(x) ==>
+        to_blkno(st1.ci[o], b, x) == to_blkno(st.ci[o], b, x)
+      with {
+      assert st1.ci[o].blks == st.ci[o].blks;
+    }
+    assert FsState.inodes(s, mm, st1, inode_id(ino));
+    assert FsState.trees(s, st1, b);
+    assert FsState.trees_inj(s, st1, b);
+    fold valid_tx(ino, s, mc, mm, mg, st1);
+  }
+
+  // startInode, in a transaction that may write: the inode becomes current.
+  proc start_inode_tx(fs: Ref, tx: Ref, ino: Int, implicit ghost st: FsState.St,
+      implicit ghost j: Ref, implicit ghost l: Ref, implicit ghost sh: Map[Int, Ref],
+      implicit ghost w: Ref, implicit ghost a: Ref,
+      implicit ghost max: Int, implicit ghost s: Set[Int],
+      implicit ghost mc: Map[Int, Int], implicit ghost mm: Map[Int, Int],
+      implicit ghost mg: Map[Int, FsClient.G])
+    returns (i: Ref, ghost st1: FsState.St, ghost s1: Set[Int], ghost mc1: Map[Int, Int],
+             ghost mm1: Map[Int, Int], ghost mg1: Map[Int, FsClient.G])
+    requires Fs.is_fs(fs, j, l, sh, w, a, max) && txn_rep(tx, l, sh, s, mc, mm, mg)
+    requires ino_ok(ino) && valid_q(s, mc, mm, mg, st)
+    ensures txn_rep(tx, l, sh, s1, mc1, mm1, mg1)
+    ensures mem_inode(i, st1.ci[inode_id(ino)]) && valid_tx(ino, s1, mc1, mm1, mg1, st1)
+    ensures st1.ci[inode_id(ino)] == inode_at(mm1, ino) && FsView.inode_ok(mm1, ino)
+    ensures unchanged(s, s, mm, mg, st, s1, mm1, mg1, st1)
+    ensures Fs.read_at(inode_id(ino), s, mc, mm, mg, s1, mc1, mm1, mg1)
+    lends forall k: Int :: k == inode_id(ino) && !(k in s) ==>
+      J.T.Locks.shard_inv(sh[k % J.T.Locks.nshards], k % J.T.Locks.nshards)[k]
+    crashes forall k: Int :: k in s ==> J.T.B.crash(k)
+  {
+    {!
+      FsState.inode_obj(ino);
+      unfold valid_q(s, mc, mm, mg, st);
+      assert FsState.held(s, inode_id(ino)) ==>
+        FsState.inode_v_ok(inode_id(ino), mm[inode_id(ino)]);
+      assert inode_id(ino) in s ==> FsView.inode_ok(mm, ino);
+      fold valid_q(s, mc, mm, mg, st);
+    !}
+    i, s1, mc1, mm1, mg1 := Fs.get_inode(fs, tx, ino, j, l, sh, w, a, max, s, mc, mm, mg);
+    {!
+      ghost val o: Int := inode_id(ino);
+      if (o in s) {
+        st1 := st;
+        assert s1 == s;
+        unfold valid_q(s, mc, mm, mg, st);
+        fold valid_q(s, mc, mm, mg, st);
+      } else {
+        st1 := st_lock(st, o, FsState.inode_of(o, mc1[o]), mg1[o].tset);
+        lock_ino(s, mc, mm, mg, st, ino, s1, mc1, mm1, mg1);
+      }
+      focus(ino, s1, mc1, mm1, mg1, st1);
+    !}
+    crash with { J.txn_crash(tx, l, sh, s1, mc1, mm1, mg1); }
+  }
+
+  // finishInode: writes the current inode back.
+  proc finish_inode(fs: Ref, tx: Ref, ino: Int, i: Ref, implicit ghost st: FsState.St,
+      implicit ghost j: Ref, implicit ghost l: Ref, implicit ghost sh: Map[Int, Ref],
+      implicit ghost w: Ref, implicit ghost a: Ref,
+      implicit ghost max: Int, implicit ghost s: Set[Int],
+      implicit ghost mc: Map[Int, Int], implicit ghost mm: Map[Int, Int],
+      implicit ghost mg: Map[Int, FsClient.G])
+    returns (ghost mm1: Map[Int, Int])
+    requires Fs.is_fs(fs, j, l, sh, w, a, max) && txn_rep(tx, l, sh, s, mc, mm, mg)
+    requires mem_inode(i, st.ci[inode_id(ino)]) && valid_tx(ino, s, mc, mm, mg, st)
+    ensures txn_rep(tx, l, sh, s, mc, mm1, mg) && valid_q(s, mc, mm1, mg, st)
+    ensures unchanged(s, s, mm, mg, st, s, mm1, mg, st)
+    crashes forall k: Int :: k in s ==> J.T.B.crash(k)
+  {
+    {!
+      unfold valid_tx(ino, s, mc, mm, mg, st);
+      fold valid_tx(ino, s, mc, mm, mg, st);
+    !}
+    ghost var mc1: Map[Int, Int];
+    ghost var mg1: Map[Int, FsClient.G];
+    ghost val o: Int := inode_id(ino);
+    mc1, mg1 :=
+      Fs.finish_inode(fs, tx, ino, i, st.ci[o], j, l, sh, w, a, max, s, mc, mm, mg);
+    mm1 := mm[o := J.ObjBytes.of_bytes(Inodes.enc(st.ci[o]))];
+    {!
+      assert s ++ {o} == s;
+      unfocus(ino, s, mc, mm, mg, st, mm1);
+    !}
+    crash with { J.txn_crash(tx, l, sh, s, mc, mm1, mg); }
+  }
+
+  // finishInodeReadonly: the current inode, unchanged, is no longer current.
+  lemma finish_inode_readonly(ino: Int, s: Set[Int], mc: Map[Int, Int], mm: Map[Int, Int],
+                              mg: Map[Int, FsClient.G], st: FsState.St)
+    requires valid_tx(ino, s, mc, mm, mg, st)
+    requires st.ci[inode_id(ino)] == inode_at(mm, ino) && FsView.inode_ok(mm, ino)
+    ensures valid_q(s, mc, mm, mg, st)
+  {
+    unfocus(ino, s, mc, mm, mg, st, mm);
+  }
+
+  // writeInodeMeta: sets the current inode's metadata.
+  proc write_inode_meta(i: Ref, ghost ino: Int, meta: Inodes.Meta,
+      implicit ghost st: FsState.St, implicit ghost s: Set[Int],
+      implicit ghost mc: Map[Int, Int], implicit ghost mm: Map[Int, Int],
+      implicit ghost mg: Map[Int, FsClient.G])
+    returns (ghost st1: FsState.St)
+    requires mem_inode(i, st.ci[inode_id(ino)]) && valid_tx(ino, s, mc, mm, mg, st)
+    requires 0 <= meta.sz && meta.sz <= Inodes.max_sz && Inodes.attrs_valid(meta.attrs)
+    ensures st1 == set_meta(st, inode_id(ino), meta)
+    ensures mem_inode(i, st1.ci[inode_id(ino)]) && valid_tx(ino, s, mc, mm, mg, st1)
+    ensures forall o: Int, x: Idx :: {data_idx(s, mm, mg, st1, o, x)}
+      FsState.held(s, o) && idx_valid(x) && is_data(x) ==>
+        data_idx(s, mm, mg, st1, o, x) == data_idx(s, mm, mg, st, o, x)
+  {
+    MemInodes.set_sz(i, meta.sz);
+    MemInodes.set_attrs(i, meta.attrs);
+    st1 := set_meta(st, inode_id(ino), meta);
+    meta_ok(ino, s, mc, mm, mg, st, meta);
+  }
+
   // startInode, in a read-only transaction.
   proc start_inode(fs: Ref, tx: Ref, ino: Int,
       implicit ghost j: Ref, implicit ghost l: Ref, implicit ghost sh: Map[Int, Ref],
@@ -1465,6 +2300,7 @@ module IndFs {
       FsState.held(s, o) && idx_valid(y) ==>
         to_blkno(st.ci[o], FsState.view(s1, mm1, mg1), y) ==
         to_blkno(st.ci[o], FsState.view(s, mm, mg), y)
+    ensures unchanged(s, s, mm, mg, st, s1, mm1, mg1, st)
     ensures grows(s, mc, mg, s1, mc1, mg1)
     lends forall k: Int :: k in s1 && !(k in s) ==>
       J.T.Locks.shard_inv(sh[k % J.T.Locks.nshards], k % J.T.Locks.nshards)[k]
@@ -1501,6 +2337,7 @@ module IndFs {
         pb, s1, mc1, mm1, mg1 :=
           Fs.get_data_block(fs, tx, ib, j, l, sh, w, a, max, s2, mc2, mm2, mg2);
         lock_data(ino, s2, mc2, mm2, mg2, st, ib, s1, mc1, mm1, mg1);
+        unchanged_trans(s, s, mm, mg, st, s2, mm2, mg2, st, s1, mm1, mg1, st);
         FsTree.to_blkno_parent(st.ci[inode_id(ino)], FsState.view(s1, mm1, mg1), x);
         crash with { J.txn_crash(tx, l, sh, s1, mc1, mm1, mg1); }
         bn := IndBlocks.decode_one(pb, off_child(x.off).j);
@@ -1794,6 +2631,973 @@ module IndFs {
       changed_trans(s, s, mm, mg, st, s2, mm2, mg2, st1, s1, mm1, mg1, st1,
                     inode_id(ino), x, d);
     }
+    crash with { J.txn_crash(tx, l, sh, s1, mc1, mm1, mg1); }
+  }
+
+  // zeroOutDirect: the off-th direct block of the current inode becomes zero.
+  proc zero_out_direct(fs: Ref, tx: Ref, off: Int, ghost ino: Int, i: Ref,
+      implicit ghost st: FsState.St,
+      implicit ghost j: Ref, implicit ghost l: Ref, implicit ghost sh: Map[Int, Ref],
+      implicit ghost w: Ref, implicit ghost a: Ref,
+      implicit ghost max: Int, implicit ghost s: Set[Int],
+      implicit ghost mc: Map[Int, Int], implicit ghost mm: Map[Int, Int],
+      implicit ghost mg: Map[Int, FsClient.G])
+    returns (ghost st1: FsState.St, ghost s1: Set[Int], ghost mc1: Map[Int, Int],
+             ghost mm1: Map[Int, Int], ghost mg1: Map[Int, FsClient.G])
+    requires Fs.is_fs(fs, j, l, sh, w, a, max) && txn_rep(tx, l, sh, s, mc, mm, mg)
+    requires mem_inode(i, st.ci[inode_id(ino)]) && valid_tx(ino, s, mc, mm, mg, st)
+    requires 0 <= off && off < 8
+    ensures txn_rep(tx, l, sh, s1, mc1, mm1, mg1)
+    ensures mem_inode(i, st1.ci[inode_id(ino)]) && valid_tx(ino, s1, mc1, mm1, mg1, st1)
+    ensures changed_at(s, s, mm, mg, st, s1, mm1, mg1, st1, inode_id(ino),
+                       from_inode(off), FsTree.zero_block())
+    ensures st1.ci[inode_id(ino)].meta == st.ci[inode_id(ino)].meta
+    ensures grows(s, mc, mg, s1, mc1, mg1)
+    lends forall k: Int :: k in s1 && !(k in s) ==>
+      J.T.Locks.shard_inv(sh[k % J.T.Locks.nshards], k % J.T.Locks.nshards)[k]
+    crashes forall k: Int :: k in s ==> J.T.B.crash(k)
+  {
+    st1 := st;
+    s1 := s;
+    mc1 := mc;
+    mm1 := mm;
+    mg1 := mg;
+    ghost val cur: Int := inode_id(ino);
+    Pow.pow_512();
+    tree_blk(ino, s, mc, mm, mg, st, from_inode(off));
+    crash with { J.txn_crash(tx, l, sh, s, mc, mm, mg); }
+    val bn: Int := MemInodes.get_blk(i, off);
+    if (bn == 0) {
+      assert data_idx(s, mm, mg, st, cur, from_inode(off)) == FsTree.zero_block();
+    } else {
+      ghost val t: Int := FsState.ba(bn);
+      mc1, mg1 := Fs.free_block(fs, tx, bn, j, l, sh, w, a, max, s, mc, mm, mg);
+      s1 := s ++ {t};
+      mm1 := mm[t := 0];
+      ghost val mm2: Map[Int, Int] := t in s ? mm : mm[t := mc1[t]];
+      lock_bit(ino, s, mc, mm, mg, st, bn, s1, mc1, mm2, mg1);
+      crash with { J.txn_crash(tx, l, sh, s1, mc1, mm1, mg1); }
+      MemInodes.set_blk(i, off, 0);
+      ghost val st2: FsState.St := unset_root(st, cur, off);
+      unlink_root(ino, s1, mc1, mm2, mg1, st, off);
+      changed_trans(s, s, mm, mg, st, s1, mm2, mg1, st, s1, mm2, mg1, st2, cur,
+                    from_inode(off), FsTree.zero_block());
+      assert mm2[t := 0] == mm1;
+      free_unused(ino, s1, mc1, mm2, mg1, st2, bn, mm1);
+      st1 := st_free(st2, bn);
+      changed_then(s, s, mm, mg, st, s1, mm2, mg1, st2, s1, mm1, mg1, st1, cur,
+                   from_inode(off), FsTree.zero_block());
+    }
+    crash with { J.txn_crash(tx, l, sh, s1, mc1, mm1, mg1); }
+  }
+
+  // zeroOutIndirectWithParent: the block at the data index x of the current inode
+  // becomes zero, by clearing its entry in the contents pd of its parent block ibn, in
+  // memory (Dafny's ValidInoExcept: the transaction's values are virt's).
+  proc zero_out_indirect_with_parent(fs: Ref, tx: Ref, x: Idx, ibn: Int, ib: Ref,
+      ghost ino: Int, implicit ghost pd: Seq[Int], implicit ghost st: FsState.St,
+      implicit ghost j: Ref, implicit ghost l: Ref, implicit ghost sh: Map[Int, Ref],
+      implicit ghost w: Ref, implicit ghost a: Ref,
+      implicit ghost max: Int, implicit ghost s: Set[Int],
+      implicit ghost mc: Map[Int, Int], implicit ghost mm: Map[Int, Int],
+      implicit ghost mg: Map[Int, FsClient.G])
+    returns (ghost pd1: Seq[Int], ghost st1: FsState.St, ghost s1: Set[Int],
+             ghost mc1: Map[Int, Int], ghost mm1: Map[Int, Int],
+             ghost mg1: Map[Int, FsClient.G])
+    requires Fs.is_fs(fs, j, l, sh, w, a, max) && txn_rep(tx, l, sh, s, mc, mm, mg)
+    requires valid_tx(ino, s, mc, virt(mm, ibn, pd), mg, st)
+    requires idx_valid(x) && is_data(x) && x.off.ilevel > 0
+    requires ibn != 0 && FsState.dheld(s, ibn)
+    requires ibn == cur_blkno(ino, s, virt(mm, ibn, pd), mg, st, idx_parent(x))
+    requires Bytes.valid(ib, pd) && is_block(pd) && Bytes.is_bytes(pd)
+    ensures txn_rep(tx, l, sh, s1, mc1, mm1, mg1)
+    ensures Bytes.valid(ib, pd1) && is_block(pd1) && Bytes.is_bytes(pd1)
+    ensures valid_tx(ino, s1, mc1, virt(mm1, ibn, pd1), mg1, st1) && st1.ci == st.ci
+    ensures changed_at(s, s, virt(mm, ibn, pd), mg, st, s1, virt(mm1, ibn, pd1), mg1, st1,
+                       inode_id(ino), x, FsTree.zero_block())
+    ensures forall z: Idx :: {cur_blkno(ino, s1, virt(mm1, ibn, pd1), mg1, st1, z)}
+      idx_valid(z) ==>
+        cur_blkno(ino, s1, virt(mm1, ibn, pd1), mg1, st1, z) ==
+        (z == x ? 0 : cur_blkno(ino, s, virt(mm, ibn, pd), mg, st, z))
+    ensures grows(s, mc, mg, s1, mc1, mg1)
+    lends forall k: Int :: k in s1 && !(k in s) ==>
+      J.T.Locks.shard_inv(sh[k % J.T.Locks.nshards], k % J.T.Locks.nshards)[k]
+    crashes forall k: Int :: k in s ==> J.T.B.crash(k)
+  {
+    pd1 := pd;
+    st1 := st;
+    s1 := s;
+    mc1 := mc;
+    mm1 := mm;
+    mg1 := mg;
+    ghost val cur: Int := inode_id(ino);
+    ghost val mv: Map[Int, Int] := virt(mm, ibn, pd);
+    val jx: Int := off_child(x.off).j;
+    FsClient.objs();
+    FsState.objs_apart(FsState.da(ibn));
+    IndirectPos.parent_valid(mk_pos(ino, x));
+    tree_blk(ino, s, mc, mv, mg, st, x);
+    virt_block(mm, ibn, pd);
+    FsTree.to_blkno_parent(st.ci[cur], FsState.view(s, mv, mg), x);
+    crash with { J.txn_crash(tx, l, sh, s, mc, mm, mg); }
+    val child: Int := IndBlocks.decode_one(ib, jx);
+    if (child == 0) {
+      assert data_idx(s, mv, mg, st, cur, x) == FsTree.zero_block();
+    } else {
+      ghost val t: Int := FsState.ba(child);
+      mc1, mg1 := Fs.free_block(fs, tx, child, j, l, sh, w, a, max, s, mc, mm, mg);
+      s1 := s ++ {t};
+      mm1 := mm[t := 0];
+      ghost val mm2: Map[Int, Int] := t in s ? mm : mm[t := mc1[t]];
+      ghost val mv2: Map[Int, Int] := virt(mm2, ibn, pd);
+      lock_bit(ino, s, mc, mv, mg, st, child, s1, mc1, mv2, mg1);
+      crash with { J.txn_crash(tx, l, sh, s1, mc1, mm1, mg1); }
+      IndBlocks.modify_one(ib, jx, 0);
+      pd1 := ib.Bytes.bytes;
+      ghost val mv3: Map[Int, Int] := virt(mm2, ibn, pd1);
+      virt_block(mm2, ibn, pd);
+      virt_block(mm2, ibn, pd1);
+      assert mv3 == mv2[FsState.da(ibn) := mv3[FsState.da(ibn)]];
+      unlink_ind(ino, s1, mc1, mv2, mg1, st, x, ibn, mv3);
+      changed_trans(s, s, mv, mg, st, s1, mv2, mg1, st, s1, mv3, mg1, st, cur, x,
+                    FsTree.zero_block());
+      assert mv3[t := 0] == virt(mm1, ibn, pd1);
+      free_unused(ino, s1, mc1, mv3, mg1, st, child, virt(mm1, ibn, pd1));
+      st1 := st_free(st, child);
+      changed_then(s, s, mv, mg, st, s1, mv3, mg1, st, s1, virt(mm1, ibn, pd1), mg1, st1,
+                   cur, x, FsTree.zero_block());
+      assert forall z: Idx :: {cur_blkno(ino, s1, virt(mm1, ibn, pd1), mg1, st1, z)}
+        idx_valid(z) ==>
+          cur_blkno(ino, s1, virt(mm1, ibn, pd1), mg1, st1, z) ==
+          (z == x ? 0 : cur_blkno(ino, s, mv, mg, st, z))
+        with {
+        assert cur_blkno(ino, s1, virt(mm1, ibn, pd1), mg1, st1, z) ==
+          cur_blkno(ino, s1, mv3, mg1, st, z);
+        assert to_blkno(st.ci[cur], FsState.view(s1, mv2, mg1), z) ==
+          to_blkno(st.ci[cur], FsState.view(s, mv, mg), z);
+        assert cur_blkno(ino, s1, mv2, mg1, st, z) == cur_blkno(ino, s, mv, mg, st, z);
+      }
+    }
+    crash with { J.txn_crash(tx, l, sh, s1, mc1, mm1, mg1); }
+  }
+
+  // readParent: the block number at the parent of the index x of the current inode,
+  // and its contents if it is not 0.
+  proc read_parent(fs: Ref, tx: Ref, x: Idx, i: Ref, ghost ino: Int,
+      implicit ghost st: FsState.St,
+      implicit ghost j: Ref, implicit ghost l: Ref, implicit ghost sh: Map[Int, Ref],
+      implicit ghost w: Ref, implicit ghost a: Ref,
+      implicit ghost max: Int, implicit ghost s: Set[Int],
+      implicit ghost mc: Map[Int, Int], implicit ghost mm: Map[Int, Int],
+      implicit ghost mg: Map[Int, FsClient.G])
+    returns (ibn: Int, ib: Ref, ghost s1: Set[Int], ghost mc1: Map[Int, Int],
+             ghost mm1: Map[Int, Int], ghost mg1: Map[Int, FsClient.G])
+    requires Fs.is_fs(fs, j, l, sh, w, a, max) && txn_rep(tx, l, sh, s, mc, mm, mg)
+    requires mem_inode(i, st.ci[inode_id(ino)]) && valid_tx(ino, s, mc, mm, mg, st)
+    requires idx_valid(x) && x.off.ilevel > 0
+    ensures txn_rep(tx, l, sh, s1, mc1, mm1, mg1)
+    ensures mem_inode(i, st.ci[inode_id(ino)]) && valid_tx(ino, s1, mc1, mm1, mg1, st)
+    ensures ibn == cur_blkno(ino, s1, mm1, mg1, st, idx_parent(x))
+    ensures ibn == 0 ==> cur_blkno(ino, s1, mm1, mg1, st, x) == 0
+    ensures same_tree(ino, s, mm, mg, st, s1, mm1, mg1, st)
+    ensures ibn != 0 ==>
+      Bytes.valid(ib, FsView.data_at(mm1, ibn)) && FsState.dheld(s1, ibn) &&
+      st.uo[ibn] == inode_id(ino) && is_block(FsView.data_at(mm1, ibn)) &&
+      Bytes.is_bytes(FsView.data_at(mm1, ibn))
+    ensures unchanged(s, s, mm, mg, st, s1, mm1, mg1, st)
+    ensures grows(s, mc, mg, s1, mc1, mg1)
+    lends forall k: Int :: k in s1 && !(k in s) ==>
+      J.T.Locks.shard_inv(sh[k % J.T.Locks.nshards], k % J.T.Locks.nshards)[k]
+    crashes forall k: Int :: k in s ==> J.T.B.crash(k)
+  {
+    IndirectPos.parent_valid(mk_pos(ino, x));
+    tree_blk(ino, s, mc, mm, mg, st, x);
+    ghost var s2: Set[Int];
+    ghost var mc2: Map[Int, Int];
+    ghost var mm2: Map[Int, Int];
+    ghost var mg2: Map[Int, FsClient.G];
+    ibn, s2, mc2, mm2, mg2 := resolve_blkno(fs, tx, idx_parent(x), i, ino, st, j, l, sh,
+                                            w, a, max, s, mc, mm, mg);
+    s1 := s2;
+    mc1 := mc2;
+    mm1 := mm2;
+    mg1 := mg2;
+    if (ibn == 0) {
+      FsTree.to_blkno_parent(st.ci[inode_id(ino)], FsState.view(s2, mm2, mg2), x);
+      crash with { J.txn_crash(tx, l, sh, s2, mc2, mm2, mg2); }
+      ib := Bytes.new_bytes(0);
+    } else {
+      tree_blk(ino, s2, mc2, mm2, mg2, st, idx_parent(x));
+      ib, s1, mc1, mm1, mg1 :=
+        Fs.get_data_block(fs, tx, ibn, j, l, sh, w, a, max, s2, mc2, mm2, mg2);
+      lock_data(ino, s2, mc2, mm2, mg2, st, ibn, s1, mc1, mm1, mg1);
+      unchanged_trans(s, s, mm, mg, st, s2, mm2, mg2, st, s1, mm1, mg1, st);
+      used_blk(ino, s1, mc1, mm1, mg1, st, ibn);
+    }
+    assert forall z: Idx :: {cur_blkno(ino, s1, mm1, mg1, st, z)}
+      idx_valid(z) ==>
+        cur_blkno(ino, s1, mm1, mg1, st, z) == cur_blkno(ino, s, mm, mg, st, z)
+      with {
+      assert FsState.held(s2, inode_id(ino));
+      assert to_blkno(st.ci[inode_id(ino)], FsState.view(s2, mm2, mg2), z) ==
+        to_blkno(st.ci[inode_id(ino)], FsState.view(s, mm, mg), z);
+      assert to_blkno(st.ci[inode_id(ino)], FsState.view(s1, mm1, mg1), z) ==
+        to_blkno(st.ci[inode_id(ino)], FsState.view(s2, mm2, mg2), z);
+    }
+    crash with { J.txn_crash(tx, l, sh, s1, mc1, mm1, mg1); }
+  }
+
+  // zeroOutIndirect: the block at the data index x of the current inode, below the
+  // first level, becomes zero.
+  proc zero_out_indirect(fs: Ref, tx: Ref, x: Idx, i: Ref, ghost ino: Int,
+      implicit ghost st: FsState.St,
+      implicit ghost j: Ref, implicit ghost l: Ref, implicit ghost sh: Map[Int, Ref],
+      implicit ghost w: Ref, implicit ghost a: Ref,
+      implicit ghost max: Int, implicit ghost s: Set[Int],
+      implicit ghost mc: Map[Int, Int], implicit ghost mm: Map[Int, Int],
+      implicit ghost mg: Map[Int, FsClient.G])
+    returns (ghost st1: FsState.St, ghost s1: Set[Int], ghost mc1: Map[Int, Int],
+             ghost mm1: Map[Int, Int], ghost mg1: Map[Int, FsClient.G])
+    requires Fs.is_fs(fs, j, l, sh, w, a, max) && txn_rep(tx, l, sh, s, mc, mm, mg)
+    requires mem_inode(i, st.ci[inode_id(ino)]) && valid_tx(ino, s, mc, mm, mg, st)
+    requires idx_valid(x) && is_data(x) && x.off.ilevel > 0
+    ensures txn_rep(tx, l, sh, s1, mc1, mm1, mg1)
+    ensures mem_inode(i, st1.ci[inode_id(ino)]) && valid_tx(ino, s1, mc1, mm1, mg1, st1)
+    ensures changed_at(s, s, mm, mg, st, s1, mm1, mg1, st1, inode_id(ino), x,
+                       FsTree.zero_block())
+    ensures st1.ci == st.ci
+    ensures grows(s, mc, mg, s1, mc1, mg1)
+    lends forall k: Int :: k in s1 && !(k in s) ==>
+      J.T.Locks.shard_inv(sh[k % J.T.Locks.nshards], k % J.T.Locks.nshards)[k]
+    crashes forall k: Int :: k in s ==> J.T.B.crash(k)
+  {
+    var ibn: Int;
+    var ib: Ref;
+    ghost var s2: Set[Int];
+    ghost var mc2: Map[Int, Int];
+    ghost var mm2: Map[Int, Int];
+    ghost var mg2: Map[Int, FsClient.G];
+    ibn, ib, s2, mc2, mm2, mg2 :=
+      read_parent(fs, tx, x, i, ino, st, j, l, sh, w, a, max, s, mc, mm, mg);
+    st1 := st;
+    s1 := s2;
+    mc1 := mc2;
+    mm1 := mm2;
+    mg1 := mg2;
+    if (ibn == 0) {
+      assert data_idx(s2, mm2, mg2, st, inode_id(ino), x) == FsTree.zero_block();
+    } else {
+      ghost val pd: Seq[Int] := FsView.data_at(mm2, ibn);
+      virt_ok(ino, s2, mc2, mm2, mg2, st, ibn, pd);
+      unchanged_trans(s, s, mm, mg, st, s2, mm2, mg2, st, s2, virt(mm2, ibn, pd), mg2,
+                      st);
+      ghost var pd1: Seq[Int];
+      ghost var s3: Set[Int];
+      ghost var mc3: Map[Int, Int];
+      ghost var mm3: Map[Int, Int];
+      ghost var mg3: Map[Int, FsClient.G];
+      pd1, st1, s3, mc3, mm3, mg3 :=
+        zero_out_indirect_with_parent(fs, tx, x, ibn, ib, ino, pd, st, j, l, sh, w, a,
+                                      max, s2, mc2, mm2, mg2);
+      changed_trans(s, s, mm, mg, st, s2, virt(mm2, ibn, pd), mg2, st,
+                    s3, virt(mm3, ibn, pd1), mg3, st1, inode_id(ino), x,
+                    FsTree.zero_block());
+      mc1, mg1 := Fs.write_data_block(fs, tx, ibn, ib, pd1, j, l, sh, w, a, max, s3, mc3,
+                                      mm3, mg3);
+      s1 := s3;
+      mm1 := virt(mm3, ibn, pd1);
+      assert s3 ++ {FsState.da(ibn)} == s3;
+    }
+    crash with { J.txn_crash(tx, l, sh, s1, mc1, mm1, mg1); }
+  }
+
+  // zeroOut: the block at the logical block address off of the current inode becomes
+  // zero.
+  proc zero_out(fs: Ref, tx: Ref, off: Int, ghost ino: Int, i: Ref,
+      implicit ghost st: FsState.St,
+      implicit ghost j: Ref, implicit ghost l: Ref, implicit ghost sh: Map[Int, Ref],
+      implicit ghost w: Ref, implicit ghost a: Ref,
+      implicit ghost max: Int, implicit ghost s: Set[Int],
+      implicit ghost mc: Map[Int, Int], implicit ghost mm: Map[Int, Int],
+      implicit ghost mg: Map[Int, FsClient.G])
+    returns (ghost st1: FsState.St, ghost s1: Set[Int], ghost mc1: Map[Int, Int],
+             ghost mm1: Map[Int, Int], ghost mg1: Map[Int, FsClient.G])
+    requires Fs.is_fs(fs, j, l, sh, w, a, max) && txn_rep(tx, l, sh, s, mc, mm, mg)
+    requires mem_inode(i, st.ci[inode_id(ino)]) && valid_tx(ino, s, mc, mm, mg, st)
+    requires 0 <= off && off < config_total
+    ensures txn_rep(tx, l, sh, s1, mc1, mm1, mg1)
+    ensures mem_inode(i, st1.ci[inode_id(ino)]) && valid_tx(ino, s1, mc1, mm1, mg1, st1)
+    ensures changed_at(s, s, mm, mg, st, s1, mm1, mg1, st1, inode_id(ino),
+                       idx_from_flat(off), FsTree.zero_block())
+    ensures grows(s, mc, mg, s1, mc1, mg1)
+    lends forall k: Int :: k in s1 && !(k in s) ==>
+      J.T.Locks.shard_inv(sh[k % J.T.Locks.nshards], k % J.T.Locks.nshards)[k]
+    crashes forall k: Int :: k in s ==> J.T.B.crash(k)
+  {
+    from_flat_valid(off);
+    if (off < 8) {
+      st1, s1, mc1, mm1, mg1 :=
+        zero_out_direct(fs, tx, off, ino, i, st, j, l, sh, w, a, max, s, mc, mm, mg);
+    } else {
+      st1, s1, mc1, mm1, mg1 := zero_out_indirect(fs, tx, idx_from_flat(off), i, ino, st,
+                                                  j, l, sh, w, a, max, s, mc, mm, mg);
+    }
+  }
+
+  // zeroOutIndirectFromInode: the block at the root index x of the current inode, whose
+  // children are 0, becomes 0.
+  proc zero_out_indirect_from_inode(fs: Ref, tx: Ref, x: Idx, i: Ref, ghost ino: Int,
+      implicit ghost st: FsState.St,
+      implicit ghost j: Ref, implicit ghost l: Ref, implicit ghost sh: Map[Int, Ref],
+      implicit ghost w: Ref, implicit ghost a: Ref,
+      implicit ghost max: Int, implicit ghost s: Set[Int],
+      implicit ghost mc: Map[Int, Int], implicit ghost mm: Map[Int, Int],
+      implicit ghost mg: Map[Int, FsClient.G])
+    returns (ghost st1: FsState.St, ghost s1: Set[Int], ghost mc1: Map[Int, Int],
+             ghost mm1: Map[Int, Int], ghost mg1: Map[Int, FsClient.G])
+    requires Fs.is_fs(fs, j, l, sh, w, a, max) && txn_rep(tx, l, sh, s, mc, mm, mg)
+    requires mem_inode(i, st.ci[inode_id(ino)]) && valid_tx(ino, s, mc, mm, mg, st)
+    requires idx_valid(x) && x.off.ilevel == 0 && !is_data(x)
+    requires children_zero(ino, s, mm, mg, st, x)
+    ensures txn_rep(tx, l, sh, s1, mc1, mm1, mg1)
+    ensures mem_inode(i, st1.ci[inode_id(ino)]) && valid_tx(ino, s1, mc1, mm1, mg1, st1)
+    ensures unchanged(s, s, mm, mg, st, s1, mm1, mg1, st1)
+    ensures cleared(ino, s, mm, mg, st, s1, mm1, mg1, st1, x)
+    ensures grows(s, mc, mg, s1, mc1, mg1)
+    lends forall k: Int :: k in s1 && !(k in s) ==>
+      J.T.Locks.shard_inv(sh[k % J.T.Locks.nshards], k % J.T.Locks.nshards)[k]
+    crashes forall k: Int :: k in s ==> J.T.B.crash(k)
+  {
+    st1 := st;
+    s1 := s;
+    mc1 := mc;
+    mm1 := mm;
+    mg1 := mg;
+    ghost val cur: Int := inode_id(ino);
+    val k: Int := x.k;
+    Pow.pow_512();
+    assert x == from_inode(k);
+    tree_blk(ino, s, mc, mm, mg, st, x);
+    crash with { J.txn_crash(tx, l, sh, s, mc, mm, mg); }
+    val bn: Int := MemInodes.get_blk(i, k);
+    if (bn != 0) {
+      ghost val t: Int := FsState.ba(bn);
+      mc1, mg1 := Fs.free_block(fs, tx, bn, j, l, sh, w, a, max, s, mc, mm, mg);
+      s1 := s ++ {t};
+      mm1 := mm[t := 0];
+      ghost val mm2: Map[Int, Int] := t in s ? mm : mm[t := mc1[t]];
+      lock_bit(ino, s, mc, mm, mg, st, bn, s1, mc1, mm2, mg1);
+      crash with { J.txn_crash(tx, l, sh, s1, mc1, mm1, mg1); }
+      MemInodes.set_blk(i, k, 0);
+      assert forall z: Idx :: {cur_blkno(ino, s1, mm2, mg1, st, z)}
+        idx_valid(z) && z.k == k && z.off.ilevel == 1 ==>
+          cur_blkno(ino, s1, mm2, mg1, st, z) == 0
+        with {
+        if (idx_valid(z) && z.k == k && z.off.ilevel == 1) {
+          assert idx_parent(z) == x;
+          assert to_blkno(st.ci[cur], FsState.view(s1, mm2, mg1), z) ==
+            to_blkno(st.ci[cur], FsState.view(s, mm, mg), z);
+          assert cur_blkno(ino, s, mm, mg, st, z) == 0;
+        }
+      }
+      ghost val st2: FsState.St := unset_root(st, cur, k);
+      unlink_root(ino, s1, mc1, mm2, mg1, st, k);
+      changed_trans(s, s, mm, mg, st, s1, mm2, mg1, st, s1, mm2, mg1, st2, cur, x,
+                    FsTree.zero_block());
+      assert mm2[t := 0] == mm1;
+      free_unused(ino, s1, mc1, mm2, mg1, st2, bn, mm1);
+      st1 := st_free(st2, bn);
+      changed_then(s, s, mm, mg, st, s1, mm2, mg1, st2, s1, mm1, mg1, st1, cur, x,
+                   FsTree.zero_block());
+      changed_nondata(s, s, mm, mg, st, s1, mm1, mg1, st1, cur, x, FsTree.zero_block());
+      assert forall z: Idx :: {cur_blkno(ino, s1, mm1, mg1, st1, z)}
+        idx_valid(z) ==>
+          cur_blkno(ino, s1, mm1, mg1, st1, z) ==
+          (z == x ? 0 : cur_blkno(ino, s, mm, mg, st, z))
+        with {
+        assert cur_blkno(ino, s1, mm1, mg1, st1, z) ==
+          cur_blkno(ino, s1, mm2, mg1, st2, z);
+        assert to_blkno(st.ci[cur], FsState.view(s1, mm2, mg1), z) ==
+          to_blkno(st.ci[cur], FsState.view(s, mm, mg), z);
+        assert cur_blkno(ino, s1, mm2, mg1, st, z) == cur_blkno(ino, s, mm, mg, st, z);
+      }
+    }
+    crash with { J.txn_crash(tx, l, sh, s1, mc1, mm1, mg1); }
+  }
+
+  // zeroOutIntermediateIndirectWithParent: the block at the index x of the current
+  // inode, below the first level and above the data, whose children are 0, becomes 0,
+  // by clearing its entry in its parent block ibn, whose contents ib holds.
+  proc zero_out_intermediate_indirect_with_parent(fs: Ref, tx: Ref, x: Idx, ibn: Int,
+      ib: Ref, ghost ino: Int, implicit ghost st: FsState.St,
+      implicit ghost j: Ref, implicit ghost l: Ref, implicit ghost sh: Map[Int, Ref],
+      implicit ghost w: Ref, implicit ghost a: Ref,
+      implicit ghost max: Int, implicit ghost s: Set[Int],
+      implicit ghost mc: Map[Int, Int], implicit ghost mm: Map[Int, Int],
+      implicit ghost mg: Map[Int, FsClient.G])
+    returns (ghost st1: FsState.St, ghost s1: Set[Int], ghost mc1: Map[Int, Int],
+             ghost mm1: Map[Int, Int], ghost mg1: Map[Int, FsClient.G])
+    requires Fs.is_fs(fs, j, l, sh, w, a, max) && txn_rep(tx, l, sh, s, mc, mm, mg)
+    requires valid_tx(ino, s, mc, mm, mg, st)
+    requires idx_valid(x) && !is_data(x) && x.off.ilevel > 0
+    requires children_zero(ino, s, mm, mg, st, x)
+    requires ibn != 0 && FsState.dheld(s, ibn)
+    requires ibn == cur_blkno(ino, s, mm, mg, st, idx_parent(x))
+    requires Bytes.valid(ib, FsView.data_at(mm, ibn)) && is_block(FsView.data_at(mm, ibn))
+    requires Bytes.is_bytes(FsView.data_at(mm, ibn))
+    ensures txn_rep(tx, l, sh, s1, mc1, mm1, mg1)
+    ensures valid_tx(ino, s1, mc1, mm1, mg1, st1) && st1.ci == st.ci
+    ensures unchanged(s, s, mm, mg, st, s1, mm1, mg1, st1)
+    ensures cleared(ino, s, mm, mg, st, s1, mm1, mg1, st1, x)
+    ensures grows(s, mc, mg, s1, mc1, mg1)
+    lends forall k: Int :: k in s1 && !(k in s) ==>
+      J.T.Locks.shard_inv(sh[k % J.T.Locks.nshards], k % J.T.Locks.nshards)[k]
+    crashes forall k: Int :: k in s ==> J.T.B.crash(k)
+  {
+    st1 := st;
+    s1 := s;
+    mc1 := mc;
+    mm1 := mm;
+    mg1 := mg;
+    ghost val cur: Int := inode_id(ino);
+    ghost val pd: Seq[Int] := FsView.data_at(mm, ibn);
+    val jx: Int := off_child(x.off).j;
+    FsClient.objs();
+    FsState.objs_apart(FsState.da(ibn));
+    IndirectPos.parent_valid(mk_pos(ino, x));
+    tree_blk(ino, s, mc, mm, mg, st, x);
+    FsTree.to_blkno_parent(st.ci[cur], FsState.view(s, mm, mg), x);
+    crash with { J.txn_crash(tx, l, sh, s, mc, mm, mg); }
+    val child: Int := IndBlocks.decode_one(ib, jx);
+    if (child != 0) {
+      ghost val t: Int := FsState.ba(child);
+      ghost var mc2: Map[Int, Int];
+      ghost var mg2: Map[Int, FsClient.G];
+      mc2, mg2 := Fs.free_block(fs, tx, child, j, l, sh, w, a, max, s, mc, mm, mg);
+      s1 := s ++ {t};
+      ghost val mmf: Map[Int, Int] := mm[t := 0];
+      ghost val mm2: Map[Int, Int] := t in s ? mm : mm[t := mc2[t]];
+      lock_bit(ino, s, mc, mm, mg, st, child, s1, mc2, mm2, mg2);
+      crash with { J.txn_crash(tx, l, sh, s1, mc2, mmf, mg2); }
+      IndBlocks.modify_one(ib, jx, 0);
+      ghost val pd1: Seq[Int] := ib.Bytes.bytes;
+      mc1, mg1 :=
+        Fs.write_data_block(fs, tx, ibn, ib, pd1, j, l, sh, w, a, max, s1, mc2, mmf, mg2);
+      assert s1 ++ {FsState.da(ibn)} == s1;
+      mm1 := virt(mmf, ibn, pd1);
+      ghost val mm3: Map[Int, Int] := virt(mm2, ibn, pd1);
+      virt_block(mm2, ibn, pd1);
+      assert FsState.view(s1, mm2, mg2)[ibn] == pd;
+      assert mm3 == mm2[FsState.da(ibn) := mm3[FsState.da(ibn)]];
+      assert forall z: Idx :: {cur_blkno(ino, s1, mm2, mg2, st, z)}
+        idx_valid(z) ==>
+          cur_blkno(ino, s1, mm2, mg2, st, z) == cur_blkno(ino, s, mm, mg, st, z)
+        with {
+        assert to_blkno(st.ci[cur], FsState.view(s1, mm2, mg2), z) ==
+          to_blkno(st.ci[cur], FsState.view(s, mm, mg), z);
+      }
+      unlink_ind(ino, s1, mc2, mm2, mg2, st, x, ibn, mm3);
+      changed_trans(s, s, mm, mg, st, s1, mm2, mg2, st, s1, mm3, mg2, st, cur, x,
+                    FsTree.zero_block());
+      assert mm3[t := 0] == mm1;
+      free_unused(ino, s1, mc2, mm3, mg2, st, child, mm1);
+      st1 := st_free(st, child);
+      changed_then(s, s, mm, mg, st, s1, mm3, mg2, st, s1, mm1, mg2, st1, cur, x,
+                   FsTree.zero_block());
+      changed_nondata(s, s, mm, mg, st, s1, mm1, mg1, st1, cur, x, FsTree.zero_block());
+      assert forall z: Idx :: {cur_blkno(ino, s1, mm1, mg1, st1, z)}
+        idx_valid(z) ==>
+          cur_blkno(ino, s1, mm1, mg1, st1, z) ==
+          (z == x ? 0 : cur_blkno(ino, s, mm, mg, st, z))
+        with {
+        assert cur_blkno(ino, s1, mm1, mg1, st1, z) ==
+          cur_blkno(ino, s1, mm3, mg2, st, z);
+        assert cur_blkno(ino, s1, mm2, mg2, st, z) == cur_blkno(ino, s, mm, mg, st, z);
+      }
+    }
+    crash with { J.txn_crash(tx, l, sh, s1, mc1, mm1, mg1); }
+  }
+
+  // zeroOutIndirectPointer: the block at the index x of the current inode, not a data
+  // index, whose children are 0, becomes 0.
+  proc zero_out_indirect_pointer(fs: Ref, tx: Ref, x: Idx, i: Ref, ghost ino: Int,
+      implicit ghost st: FsState.St,
+      implicit ghost j: Ref, implicit ghost l: Ref, implicit ghost sh: Map[Int, Ref],
+      implicit ghost w: Ref, implicit ghost a: Ref,
+      implicit ghost max: Int, implicit ghost s: Set[Int],
+      implicit ghost mc: Map[Int, Int], implicit ghost mm: Map[Int, Int],
+      implicit ghost mg: Map[Int, FsClient.G])
+    returns (ghost st1: FsState.St, ghost s1: Set[Int], ghost mc1: Map[Int, Int],
+             ghost mm1: Map[Int, Int], ghost mg1: Map[Int, FsClient.G])
+    requires Fs.is_fs(fs, j, l, sh, w, a, max) && txn_rep(tx, l, sh, s, mc, mm, mg)
+    requires mem_inode(i, st.ci[inode_id(ino)]) && valid_tx(ino, s, mc, mm, mg, st)
+    requires idx_valid(x) && !is_data(x)
+    requires children_zero(ino, s, mm, mg, st, x)
+    ensures txn_rep(tx, l, sh, s1, mc1, mm1, mg1)
+    ensures mem_inode(i, st1.ci[inode_id(ino)]) && valid_tx(ino, s1, mc1, mm1, mg1, st1)
+    ensures unchanged(s, s, mm, mg, st, s1, mm1, mg1, st1)
+    ensures cleared(ino, s, mm, mg, st, s1, mm1, mg1, st1, x)
+    ensures grows(s, mc, mg, s1, mc1, mg1)
+    lends forall k: Int :: k in s1 && !(k in s) ==>
+      J.T.Locks.shard_inv(sh[k % J.T.Locks.nshards], k % J.T.Locks.nshards)[k]
+    crashes forall k: Int :: k in s ==> J.T.B.crash(k)
+  {
+    if (x.off.ilevel == 0) {
+      st1, s1, mc1, mm1, mg1 :=
+        zero_out_indirect_from_inode(fs, tx, x, i, ino, st, j, l, sh, w, a, max, s, mc,
+                                     mm, mg);
+    } else {
+      var ibn: Int;
+      var ib: Ref;
+      ibn, ib, s1, mc1, mm1, mg1 :=
+        read_parent(fs, tx, x, i, ino, st, j, l, sh, w, a, max, s, mc, mm, mg);
+      st1 := st;
+      if (ibn != 0) {
+        ghost val s2: Set[Int] := s1;
+        ghost val mc2: Map[Int, Int] := mc1;
+        ghost val mm2: Map[Int, Int] := mm1;
+        ghost val mg2: Map[Int, FsClient.G] := mg1;
+        assert children_zero(ino, s2, mm2, mg2, st, x);
+        st1, s1, mc1, mm1, mg1 :=
+          zero_out_intermediate_indirect_with_parent(fs, tx, x, ibn, ib, ino, st, j, l,
+                                                     sh, w, a, max, s2, mc2, mm2, mg2);
+        unchanged_trans(s, s, mm, mg, st, s2, mm2, mg2, st, s1, mm1, mg1, st1);
+      }
+    }
+    crash with { J.txn_crash(tx, l, sh, s1, mc1, mm1, mg1); }
+  }
+
+  // zeroIndirectIfPossible: the block at the index x of the current inode, not a data
+  // index, becomes 0 if its block numbers are all 0.
+  proc zero_indirect_if_possible(fs: Ref, tx: Ref, x: Idx, i: Ref, ghost ino: Int,
+      implicit ghost st: FsState.St,
+      implicit ghost j: Ref, implicit ghost l: Ref, implicit ghost sh: Map[Int, Ref],
+      implicit ghost w: Ref, implicit ghost a: Ref,
+      implicit ghost max: Int, implicit ghost s: Set[Int],
+      implicit ghost mc: Map[Int, Int], implicit ghost mm: Map[Int, Int],
+      implicit ghost mg: Map[Int, FsClient.G])
+    returns (ghost st1: FsState.St, ghost s1: Set[Int], ghost mc1: Map[Int, Int],
+             ghost mm1: Map[Int, Int], ghost mg1: Map[Int, FsClient.G])
+    requires Fs.is_fs(fs, j, l, sh, w, a, max) && txn_rep(tx, l, sh, s, mc, mm, mg)
+    requires mem_inode(i, st.ci[inode_id(ino)]) && valid_tx(ino, s, mc, mm, mg, st)
+    requires idx_valid(x) && !is_data(x)
+    ensures txn_rep(tx, l, sh, s1, mc1, mm1, mg1)
+    ensures mem_inode(i, st1.ci[inode_id(ino)]) && valid_tx(ino, s1, mc1, mm1, mg1, st1)
+    ensures unchanged(s, s, mm, mg, st, s1, mm1, mg1, st1)
+    ensures grows(s, mc, mg, s1, mc1, mg1)
+    lends forall k: Int :: k in s1 && !(k in s) ==>
+      J.T.Locks.shard_inv(sh[k % J.T.Locks.nshards], k % J.T.Locks.nshards)[k]
+    crashes forall k: Int :: k in s ==> J.T.B.crash(k)
+  {
+    var bn: Int;
+    ghost var s2: Set[Int];
+    ghost var mc2: Map[Int, Int];
+    ghost var mm2: Map[Int, Int];
+    ghost var mg2: Map[Int, FsClient.G];
+    bn, s2, mc2, mm2, mg2 :=
+      resolve_blkno(fs, tx, x, i, ino, st, j, l, sh, w, a, max, s, mc, mm, mg);
+    st1 := st;
+    s1 := s2;
+    mc1 := mc2;
+    mm1 := mm2;
+    mg1 := mg2;
+    if (bn != 0) {
+      tree_blk(ino, s2, mc2, mm2, mg2, st, x);
+      var bs: Ref;
+      ghost var s3: Set[Int];
+      ghost var mc3: Map[Int, Int];
+      ghost var mm3: Map[Int, Int];
+      ghost var mg3: Map[Int, FsClient.G];
+      bs, s3, mc3, mm3, mg3 :=
+        Fs.get_data_block(fs, tx, bn, j, l, sh, w, a, max, s2, mc2, mm2, mg2);
+      lock_data(ino, s2, mc2, mm2, mg2, st, bn, s3, mc3, mm3, mg3);
+      unchanged_trans(s, s, mm, mg, st, s2, mm2, mg2, st, s3, mm3, mg3, st);
+      s1 := s3;
+      mc1 := mc3;
+      mm1 := mm3;
+      mg1 := mg3;
+      crash with { J.txn_crash(tx, l, sh, s3, mc3, mm3, mg3); }
+      val is_zero: Bool := ByteHelpers.is_zero(bs);
+      if (is_zero) {
+        ghost val d: Seq[Int] := FsView.data_at(mm3, bn);
+        assert d == FsTree.zero_block();
+        IndBlocks.to_blknos_zero();
+        assert children_zero(ino, s3, mm3, mg3, st, x)
+          with {
+          assert forall z: Idx :: {cur_blkno(ino, s3, mm3, mg3, st, z)}
+            idx_valid(z) && z.off.ilevel > 0 && idx_parent(z) == x ==>
+              cur_blkno(ino, s3, mm3, mg3, st, z) == 0
+            with {
+            if (idx_valid(z) && z.off.ilevel > 0 && idx_parent(z) == x) {
+              FsTree.to_blkno_parent(st.ci[inode_id(ino)], FsState.view(s3, mm3, mg3),
+                                     z);
+              IndirectPos.parent_valid(mk_pos(ino, z));
+            }
+          }
+        }
+        st1, s1, mc1, mm1, mg1 := zero_out_indirect_pointer(fs, tx, x, i, ino, st, j, l,
+                                                            sh, w, a, max, s3, mc3, mm3,
+                                                            mg3);
+        unchanged_trans(s, s, mm, mg, st, s3, mm3, mg3, st, s1, mm1, mg1, st1);
+      }
+    }
+    crash with { J.txn_crash(tx, l, sh, s1, mc1, mm1, mg1); }
+  }
+
+  // zeroIndirectBlockRange (and its primed version): the data blocks of the current
+  // inode under the parent of the data index x0, the first of its parent's, become zero,
+  // and the parent too if it can; the data below x0's logical block address are kept.
+  proc zero_indirect_block_range(fs: Ref, tx: Ref, x0: Idx, i: Ref, ghost ino: Int,
+      implicit ghost st: FsState.St,
+      implicit ghost j: Ref, implicit ghost l: Ref, implicit ghost sh: Map[Int, Ref],
+      implicit ghost w: Ref, implicit ghost a: Ref,
+      implicit ghost max: Int, implicit ghost s: Set[Int],
+      implicit ghost mc: Map[Int, Int], implicit ghost mm: Map[Int, Int],
+      implicit ghost mg: Map[Int, FsClient.G])
+    returns (ghost st1: FsState.St, ghost s1: Set[Int], ghost mc1: Map[Int, Int],
+             ghost mm1: Map[Int, Int], ghost mg1: Map[Int, FsClient.G])
+    requires Fs.is_fs(fs, j, l, sh, w, a, max) && txn_rep(tx, l, sh, s, mc, mm, mg)
+    requires mem_inode(i, st.ci[inode_id(ino)]) && valid_tx(ino, s, mc, mm, mg, st)
+    requires idx_valid(x0) && is_data(x0) && x0.off.ilevel > 0 && x0.off.j % 512 == 0
+    ensures txn_rep(tx, l, sh, s1, mc1, mm1, mg1)
+    ensures mem_inode(i, st1.ci[inode_id(ino)]) && valid_tx(ino, s1, mc1, mm1, mg1, st1)
+    ensures kept_below(s, s, mm, mg, st, s1, mm1, mg1, st1, inode_id(ino), flat(x0))
+    ensures grows(s, mc, mg, s1, mc1, mg1)
+    lends forall k: Int :: k in s1 && !(k in s) ==>
+      J.T.Locks.shard_inv(sh[k % J.T.Locks.nshards], k % J.T.Locks.nshards)[k]
+    crashes forall k: Int :: k in s ==> J.T.B.crash(k)
+  {
+    ghost val cur: Int := inode_id(ino);
+    var ibn: Int;
+    var ib: Ref;
+    ibn, ib, s1, mc1, mm1, mg1 :=
+      read_parent(fs, tx, x0, i, ino, st, j, l, sh, w, a, max, s, mc, mm, mg);
+    st1 := st;
+    unchanged_kept(s, s, mm, mg, st, s1, mm1, mg1, st, cur, flat(x0));
+    if (ibn != 0) {
+      ghost val sr: Set[Int] := s1;
+      ghost val mcr: Map[Int, Int] := mc1;
+      ghost val mmr: Map[Int, Int] := mm1;
+      ghost val mgr: Map[Int, FsClient.G] := mg1;
+      ghost var pd: Seq[Int] := FsView.data_at(mmr, ibn);
+      virt_ok(ino, sr, mcr, mmr, mgr, st, ibn, pd);
+      assert cur_blkno(ino, sr, virt(mmr, ibn, pd), mgr, st, idx_parent(x0)) ==
+        cur_blkno(ino, sr, mmr, mgr, st, idx_parent(x0));
+      unchanged_kept(sr, sr, mmr, mgr, st, sr, virt(mmr, ibn, pd), mgr, st, cur,
+                     flat(x0));
+      kept_trans(s, s, mm, mg, st, sr, mmr, mgr, st, sr, virt(mmr, ibn, pd), mgr, st,
+                 cur, flat(x0));
+      val k: Int := x0.k;
+      val lvl: Int := x0.off.ilevel;
+      val j0: Int := x0.off.j;
+      Pow.pow_512();
+      assert j0 + 511 < Pow.pow(512, lvl);
+      var jj: Int := 0;
+      ghost var st2: FsState.St := st;
+      ghost var s2: Set[Int] := sr;
+      ghost var mc2: Map[Int, Int] := mcr;
+      ghost var mm2: Map[Int, Int] := mmr;
+      ghost var mg2: Map[Int, FsClient.G] := mgr;
+      while (jj < 512)
+        invariant Fs.is_fs(fs, j, l, sh, w, a, max)
+        invariant txn_rep(tx, l, sh, s2, mc2, mm2, mg2)
+        invariant mem_inode(i, st.ci[cur]) && st2.ci == st.ci
+        invariant valid_tx(ino, s2, mc2, virt(mm2, ibn, pd), mg2, st2)
+        invariant Bytes.valid(ib, pd) && is_block(pd) && Bytes.is_bytes(pd)
+        invariant 0 <= jj && jj <= 512 && ibn != 0 && FsState.dheld(s2, ibn)
+        invariant k == x0.k && lvl == x0.off.ilevel && j0 == x0.off.j &&
+          cur == inode_id(ino)
+        invariant j0 + 511 < Pow.pow(512, lvl)
+        invariant ibn == cur_blkno(ino, s2, virt(mm2, ibn, pd), mg2, st2, idx_parent(x0))
+        invariant kept_below(s, s, mm, mg, st, s2, virt(mm2, ibn, pd), mg2, st2, cur,
+                             flat(x0))
+        invariant forall y: Idx :: {cur_blkno(ino, s2, virt(mm2, ibn, pd), mg2, st2, y)}
+          idx_valid(y) && y.k == k && y.off.ilevel == lvl && j0 <= y.off.j &&
+          y.off.j < j0 + jj ==> cur_blkno(ino, s2, virt(mm2, ibn, pd), mg2, st2, y) == 0
+        invariant grows(s, mc, mg, s2, mc2, mg2)
+        lends forall kk: Int :: kk in s2 && !(kk in s) ==>
+          J.T.Locks.shard_inv(sh[kk % J.T.Locks.nshards], kk % J.T.Locks.nshards)[kk]
+        crashes forall kk: Int :: kk in s ==> J.T.B.crash(kk)
+      {
+        val y: Idx := mk_idx(k, mk_ind_off(lvl, j0 + jj));
+        assert idx_valid(y) && is_data(y) && idx_parent(y) == idx_parent(x0);
+        ghost val pd0: Seq[Int] := pd;
+        ghost val st0: FsState.St := st2;
+        ghost val s0: Set[Int] := s2;
+        ghost val mm0: Map[Int, Int] := mm2;
+        ghost val mg0: Map[Int, FsClient.G] := mg2;
+        pd, st2, s2, mc2, mm2, mg2 :=
+          zero_out_indirect_with_parent(fs, tx, y, ibn, ib, ino, pd0, st0, j, l, sh, w, a,
+                                        max, s0, mc2, mm0, mg0);
+        changed_kept(s0, s0, virt(mm0, ibn, pd0), mg0, st0, s2, virt(mm2, ibn, pd), mg2,
+                     st2, cur, y, FsTree.zero_block(), flat(x0));
+        kept_trans(s, s, mm, mg, st, s0, virt(mm0, ibn, pd0), mg0, st0,
+                   s2, virt(mm2, ibn, pd), mg2, st2, cur, flat(x0));
+        jj := jj + 1;
+      }
+      // The parent's block numbers are all 0.
+      mc1, mg1 := Fs.write_data_block(fs, tx, ibn, ib, pd, j, l, sh, w, a, max, s2, mc2,
+                                      mm2, mg2);
+      assert s2 ++ {FsState.da(ibn)} == s2;
+      ghost val mm3: Map[Int, Int] := virt(mm2, ibn, pd);
+      assert mg1 == mg2;
+      range_children(ino, s2, mm3, mg2, st2, x0);
+      st1, s1, mc1, mm1, mg1 :=
+        zero_out_indirect_pointer(fs, tx, idx_parent(x0), i, ino, st2, j, l, sh, w, a,
+                                  max, s2, mc1, mm3, mg1);
+      unchanged_kept(s2, s2, mm3, mg2, st2, s1, mm1, mg1, st1, cur, flat(x0));
+      kept_trans(s, s, mm, mg, st, s2, mm3, mg2, st2, s1, mm1, mg1, st1, cur, flat(x0));
+    }
+    crash with { J.txn_crash(tx, l, sh, s1, mc1, mm1, mg1); }
+  }
+
+  // checkZeroAt: how far the data of the current inode are zero from the logical block
+  // address off; end == off if the block at off may not be.
+  proc check_zero_at(fs: Ref, tx: Ref, off: Int, ghost ino: Int, i: Ref,
+      implicit ghost st: FsState.St,
+      implicit ghost j: Ref, implicit ghost l: Ref, implicit ghost sh: Map[Int, Ref],
+      implicit ghost w: Ref, implicit ghost a: Ref,
+      implicit ghost max: Int, implicit ghost s: Set[Int],
+      implicit ghost mc: Map[Int, Int], implicit ghost mm: Map[Int, Int],
+      implicit ghost mg: Map[Int, FsClient.G])
+    returns (end: Int, ghost s1: Set[Int], ghost mc1: Map[Int, Int],
+             ghost mm1: Map[Int, Int], ghost mg1: Map[Int, FsClient.G])
+    requires Fs.is_fs(fs, j, l, sh, w, a, max) && txn_rep(tx, l, sh, s, mc, mm, mg)
+    requires mem_inode(i, st.ci[inode_id(ino)]) && valid_tx(ino, s, mc, mm, mg, st)
+    requires 0 <= off && off < config_total
+    ensures txn_rep(tx, l, sh, s1, mc1, mm1, mg1)
+    ensures mem_inode(i, st.ci[inode_id(ino)]) && valid_tx(ino, s1, mc1, mm1, mg1, st)
+    ensures off <= end && end <= config_total
+    ensures forall n: Int :: {idx_from_flat(n)}
+      off <= n && n < end ==>
+        data_idx(s1, mm1, mg1, st, inode_id(ino), idx_from_flat(n)) == FsTree.zero_block()
+    ensures unchanged(s, s, mm, mg, st, s1, mm1, mg1, st)
+    ensures grows(s, mc, mg, s1, mc1, mg1)
+    lends forall k: Int :: k in s1 && !(k in s) ==>
+      J.T.Locks.shard_inv(sh[k % J.T.Locks.nshards], k % J.T.Locks.nshards)[k]
+    crashes forall k: Int :: k in s ==> J.T.B.crash(k)
+  {
+    ghost val cur: Int := inode_id(ino);
+    end := off;
+    s1 := s;
+    mc1 := mc;
+    mm1 := mm;
+    mg1 := mg;
+    from_flat_valid(off);
+    val x0: Idx := idx_from_flat(off);
+    var found: Bool := false;
+    if (x0.off.j % 512 == 0 && x0.off.ilevel > 0) {
+      IndirectPos.parent_valid(mk_pos(ino, x0));
+      var pbn: Int;
+      pbn, s1, mc1, mm1, mg1 := resolve_blkno(fs, tx, idx_parent(x0), i, ino, st, j, l,
+                                              sh, w, a, max, s, mc, mm, mg);
+      if (pbn == 0) {
+        flat_range(off);
+        end := off + 512;
+        found := true;
+        assert forall n: Int :: {idx_from_flat(n)}
+          off <= n && n < end ==>
+            data_idx(s1, mm1, mg1, st, cur, idx_from_flat(n)) == FsTree.zero_block()
+          with {
+          if (off <= n && n < end) {
+            from_flat_valid(n);
+            FsTree.to_blkno_parent(st.ci[cur], FsState.view(s1, mm1, mg1),
+                                   idx_from_flat(n));
+          }
+        }
+      }
+    }
+    if (!found) {
+      ghost val s2: Set[Int] := s1;
+      ghost val mc2: Map[Int, Int] := mc1;
+      ghost val mm2: Map[Int, Int] := mm1;
+      ghost val mg2: Map[Int, FsClient.G] := mg1;
+      var bn: Int;
+      bn, s1, mc1, mm1, mg1 :=
+        resolve_blkno(fs, tx, x0, i, ino, st, j, l, sh, w, a, max, s2, mc2, mm2, mg2);
+      unchanged_trans(s, s, mm, mg, st, s2, mm2, mg2, st, s1, mm1, mg1, st);
+      if (bn == 0) {
+        end := off + 1;
+        assert data_idx(s1, mm1, mg1, st, cur, x0) == FsTree.zero_block();
+      }
+    }
+    crash with { J.txn_crash(tx, l, sh, s1, mc1, mm1, mg1); }
+  }
+
+  // checkZero: whether the data of the current inode are zero from the logical block
+  // address off to off + len.
+  proc check_zero(fs: Ref, tx: Ref, off: Int, len: Int, ghost ino: Int, i: Ref,
+      implicit ghost st: FsState.St,
+      implicit ghost j: Ref, implicit ghost l: Ref, implicit ghost sh: Map[Int, Ref],
+      implicit ghost w: Ref, implicit ghost a: Ref,
+      implicit ghost max: Int, implicit ghost s: Set[Int],
+      implicit ghost mc: Map[Int, Int], implicit ghost mm: Map[Int, Int],
+      implicit ghost mg: Map[Int, FsClient.G])
+    returns (ok: Bool, ghost s1: Set[Int], ghost mc1: Map[Int, Int],
+             ghost mm1: Map[Int, Int], ghost mg1: Map[Int, FsClient.G])
+    requires Fs.is_fs(fs, j, l, sh, w, a, max) && txn_rep(tx, l, sh, s, mc, mm, mg)
+    requires mem_inode(i, st.ci[inode_id(ino)]) && valid_tx(ino, s, mc, mm, mg, st)
+    requires 0 <= off && 0 <= len && off + len <= config_total
+    ensures txn_rep(tx, l, sh, s1, mc1, mm1, mg1)
+    ensures mem_inode(i, st.ci[inode_id(ino)]) && valid_tx(ino, s1, mc1, mm1, mg1, st)
+    ensures ok ==>
+      (forall n: Int :: {idx_from_flat(n)}
+         off <= n && n < off + len ==>
+           data_idx(s1, mm1, mg1, st, inode_id(ino), idx_from_flat(n)) ==
+           FsTree.zero_block())
+    ensures unchanged(s, s, mm, mg, st, s1, mm1, mg1, st)
+    ensures grows(s, mc, mg, s1, mc1, mg1)
+    lends forall k: Int :: k in s1 && !(k in s) ==>
+      J.T.Locks.shard_inv(sh[k % J.T.Locks.nshards], k % J.T.Locks.nshards)[k]
+    crashes forall k: Int :: k in s ==> J.T.B.crash(k)
+  {
+    ghost val cur: Int := inode_id(ino);
+    cur_held(ino, s, mc, mm, mg, st);
+    s1 := s;
+    mc1 := mc;
+    mm1 := mm;
+    mg1 := mg;
+    var end: Int := off;
+    ok := true;
+    while (ok && end < off + len)
+      invariant Fs.is_fs(fs, j, l, sh, w, a, max)
+      invariant txn_rep(tx, l, sh, s1, mc1, mm1, mg1)
+      invariant mem_inode(i, st.ci[cur]) && valid_tx(ino, s1, mc1, mm1, mg1, st)
+      invariant cur == inode_id(ino) && FsState.held(s1, cur)
+      invariant off <= end && end <= config_total && off + len <= config_total
+      invariant ok ==>
+        (forall n: Int :: {idx_from_flat(n)}
+           off <= n && n < end ==>
+             data_idx(s1, mm1, mg1, st, cur, idx_from_flat(n)) == FsTree.zero_block())
+      invariant unchanged(s, s, mm, mg, st, s1, mm1, mg1, st)
+      invariant grows(s, mc, mg, s1, mc1, mg1)
+      lends forall k: Int :: k in s1 && !(k in s) ==>
+        J.T.Locks.shard_inv(sh[k % J.T.Locks.nshards], k % J.T.Locks.nshards)[k]
+      crashes forall k: Int :: k in s ==> J.T.B.crash(k)
+    {
+      ghost val s2: Set[Int] := s1;
+      ghost val mc2: Map[Int, Int] := mc1;
+      ghost val mm2: Map[Int, Int] := mm1;
+      ghost val mg2: Map[Int, FsClient.G] := mg1;
+      var new_end: Int;
+      new_end, s1, mc1, mm1, mg1 :=
+        check_zero_at(fs, tx, end, ino, i, st, j, l, sh, w, a, max, s2, mc2, mm2, mg2);
+      unchanged_trans(s, s, mm, mg, st, s2, mm2, mg2, st, s1, mm1, mg1, st);
+      assert forall n: Int :: {idx_from_flat(n)}
+        off <= n && n < end ==>
+          data_idx(s1, mm1, mg1, st, cur, idx_from_flat(n)) ==
+          data_idx(s2, mm2, mg2, st, cur, idx_from_flat(n))
+        with {
+        if (off <= n && n < end) {
+          from_flat_valid(n);
+        }
+      }
+      if (new_end == end) {
+        ok := false;
+      } else {
+        end := new_end;
+      }
+    }
+    crash with { J.txn_crash(tx, l, sh, s1, mc1, mm1, mg1); }
+  }
+
+  // zeroFrom: the data of the current inode from the logical block address off to
+  // off + len become zero, unless the transaction runs out of room first (done false);
+  // the data below off are kept.
+  proc zero_from(fs: Ref, tx: Ref, off: Int, len: Int, ghost ino: Int, i: Ref,
+      implicit ghost st: FsState.St,
+      implicit ghost j: Ref, implicit ghost l: Ref, implicit ghost sh: Map[Int, Ref],
+      implicit ghost w: Ref, implicit ghost a: Ref,
+      implicit ghost max: Int, implicit ghost s: Set[Int],
+      implicit ghost mc: Map[Int, Int], implicit ghost mm: Map[Int, Int],
+      implicit ghost mg: Map[Int, FsClient.G])
+    returns (done: Bool, ghost st1: FsState.St, ghost s1: Set[Int],
+             ghost mc1: Map[Int, Int], ghost mm1: Map[Int, Int],
+             ghost mg1: Map[Int, FsClient.G])
+    requires Fs.is_fs(fs, j, l, sh, w, a, max) && txn_rep(tx, l, sh, s, mc, mm, mg)
+    requires mem_inode(i, st.ci[inode_id(ino)]) && valid_tx(ino, s, mc, mm, mg, st)
+    requires 0 <= off && 0 <= len && off + len <= config_total
+    ensures txn_rep(tx, l, sh, s1, mc1, mm1, mg1)
+    ensures mem_inode(i, st1.ci[inode_id(ino)]) && valid_tx(ino, s1, mc1, mm1, mg1, st1)
+    ensures kept_below(s, s, mm, mg, st, s1, mm1, mg1, st1, inode_id(ino), off)
+    ensures grows(s, mc, mg, s1, mc1, mg1)
+    lends forall k: Int :: k in s1 && !(k in s) ==>
+      J.T.Locks.shard_inv(sh[k % J.T.Locks.nshards], k % J.T.Locks.nshards)[k]
+    crashes forall k: Int :: k in s ==> J.T.B.crash(k)
+  {
+    ghost val cur: Int := inode_id(ino);
+    cur_held(ino, s, mc, mm, mg, st);
+    st1 := st;
+    s1 := s;
+    mc1 := mc;
+    mm1 := mm;
+    mg1 := mg;
+    unchanged_kept(s, s, mm, mg, st, s, mm, mg, st, cur, off);
+    var off1: Int := off;
+    var space: Int := 1000;
+    var stop: Bool := false;
+    while (!stop && off1 < off + len)
+      invariant Fs.is_fs(fs, j, l, sh, w, a, max)
+      invariant txn_rep(tx, l, sh, s1, mc1, mm1, mg1)
+      invariant mem_inode(i, st1.ci[cur]) && valid_tx(ino, s1, mc1, mm1, mg1, st1)
+      invariant cur == inode_id(ino) && FsState.held(s1, cur)
+      invariant off <= off1 && off1 <= config_total && 0 <= space
+      invariant kept_below(s, s, mm, mg, st, s1, mm1, mg1, st1, cur, off)
+      invariant grows(s, mc, mg, s1, mc1, mg1)
+      lends forall k: Int :: k in s1 && !(k in s) ==>
+        J.T.Locks.shard_inv(sh[k % J.T.Locks.nshards], k % J.T.Locks.nshards)[k]
+      crashes forall k: Int :: k in s ==> J.T.B.crash(k)
+    {
+      if (space == 0) {
+        stop := true;
+      } else {
+        ghost val s2: Set[Int] := s1;
+        ghost val mc2: Map[Int, Int] := mc1;
+        ghost val mm2: Map[Int, Int] := mm1;
+        ghost val mg2: Map[Int, FsClient.G] := mg1;
+        ghost val st2: FsState.St := st1;
+        var new_end: Int;
+        new_end, s1, mc1, mm1, mg1 :=
+          check_zero_at(fs, tx, off1, ino, i, st2, j, l, sh, w, a, max, s2, mc2, mm2,
+                        mg2);
+        unchanged_kept(s2, s2, mm2, mg2, st2, s1, mm1, mg1, st2, cur, off);
+        kept_trans(s, s, mm, mg, st, s2, mm2, mg2, st2, s1, mm1, mg1, st2, cur, off);
+        if (new_end == off1) {
+          ghost val s3: Set[Int] := s1;
+          ghost val mc3: Map[Int, Int] := mc1;
+          ghost val mm3: Map[Int, Int] := mm1;
+          ghost val mg3: Map[Int, FsClient.G] := mg1;
+          from_flat_valid(off1);
+          from_to_flat_id(off1);
+          val x: Idx := idx_from_flat(off1);
+          if (x.off.ilevel > 0 && x.off.j % 512 == 0) {
+            flat_range(off1);
+            st1, s1, mc1, mm1, mg1 :=
+              zero_indirect_block_range(fs, tx, x, i, ino, st2, j, l, sh, w, a, max, s3,
+                                        mc3, mm3, mg3);
+            kept_weaken(s3, s3, mm3, mg3, st2, s1, mm1, mg1, st1, cur, flat(x), off);
+            kept_trans(s, s, mm, mg, st, s3, mm3, mg3, st2, s1, mm1, mg1, st1, cur, off);
+            off1 := off1 + 512;
+            if (space >= 100) {
+              space := space - 100;
+            } else {
+              space := 0;
+            }
+          } else {
+            st1, s1, mc1, mm1, mg1 :=
+              zero_out(fs, tx, off1, ino, i, st2, j, l, sh, w, a, max, s3, mc3, mm3, mg3);
+            changed_kept(s3, s3, mm3, mg3, st2, s1, mm1, mg1, st1, cur, x,
+                         FsTree.zero_block(), off);
+            kept_trans(s, s, mm, mg, st, s3, mm3, mg3, st2, s1, mm1, mg1, st1, cur, off);
+            off1 := off1 + 1;
+            space := space - 1;
+          }
+        } else {
+          off1 := new_end;
+        }
+      }
+    }
+    done := !stop;
     crash with { J.txn_crash(tx, l, sh, s1, mc1, mm1, mg1); }
   }
 }
