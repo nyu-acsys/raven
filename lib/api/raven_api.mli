@@ -95,7 +95,10 @@ module Expr : sig
       regardless of locations and type annotations. *)
 
   val int : loc:Loc.t -> int -> t
+
   val real : loc:Loc.t -> float -> t
+  (** The float's exact value: [0.1] is the binary float nearest to one tenth. *)
+
   val bool : loc:Loc.t -> bool -> t
   val null : loc:Loc.t -> t
   val var : loc:Loc.t -> Name.t -> t

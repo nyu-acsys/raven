@@ -1,0 +1,4 @@
+// A tuple index beyond the native integers is a syntax error.
+lemma big()
+  ensures (1, 2)#99999999999999999999 == 2
+{}

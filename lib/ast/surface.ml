@@ -111,8 +111,8 @@ module Expr = struct
   (** A literal such as [1], [2.5], [true] or [null]. *)
   let constant ~loc (c : Expr.constr) : t = app ~loc c []
 
-  let int ~loc n = constant ~loc (Int (Int64.of_int n))
-  let real ~loc r = constant ~loc (Real r)
+  let int ~loc n = constant ~loc (Int (Z.of_int n))
+  let real ~loc r = constant ~loc (Real (Q.of_float r))
   let bool ~loc b = constant ~loc (Bool b)
   let null ~loc = constant ~loc Null
   let var ~loc (name : QualIdent.t) : t = app ~loc (Var name) []

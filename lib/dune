@@ -6,7 +6,7 @@
 (library
  (name raven)
  (package raven-ivl)
- (libraries base stdio str unix logs fmt logs.fmt sexplib yojson)
+ (libraries base stdio str unix logs fmt logs.fmt sexplib yojson zarith)
  (preprocessor_deps
   (file library/base_types.rav)
   (file library/resource_algebra.rav)

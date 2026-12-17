@@ -54,7 +54,9 @@ let rec normalize_key state expr =
       let fallback = Expr.App (TupleLookUp, [ tuple; position ], attr) in
       begin match tuple with
       | App (Tuple, components, _) ->
-          Option.bind (Int64.to_int index) ~f:(List.nth components)
+          Option.bind
+            (Option.some_if (Z.fits_int index) (Z.to_int index))
+            ~f:(List.nth components)
           |> Option.value ~default:fallback
       | _ -> fallback
       end

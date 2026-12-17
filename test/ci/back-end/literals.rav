@@ -1,0 +1,13 @@
+// Literals are exact: Int literals beyond 64 bits, and decimal Real literals.
+lemma ints()
+  ensures 18446744073709551615 == 4294967296 * 4294967296 - 1
+  ensures 9223372036854775807 + 1 == 9223372036854775808
+  ensures (1, 2)#1 == 2
+{}
+
+lemma reals()
+  ensures 0.1 + 0.2 == 0.3
+  ensures 100000000000000000001.0 != 100000000000000000000.0
+  ensures 0.30000000000000001 != 0.3
+  ensures 0.000000000000000000001 * 1000000000000000000000.0 == 1.0
+{}

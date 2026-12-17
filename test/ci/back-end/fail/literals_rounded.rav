@@ -1,0 +1,4 @@
+// Real literals that differ beyond a float's precision are not equal.
+lemma rounded()
+  ensures 0.30000000000000001 == 0.3
+{}

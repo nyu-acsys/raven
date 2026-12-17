@@ -157,7 +157,7 @@ let validate_predicate ~loc root =
         match expr with
         | Expr.App (Eq, [ a; b ], _) -> add b a (add a b known)
         | Expr.App (Own, [ reference; _; value; Expr.App (Real fraction, [], _) ], _)
-          when Float.equal fraction 1. && determined known reference ->
+          when Q.equal fraction Q.one && determined known reference ->
             begin match variable value with
             | Some name -> Set.add known name
             | None -> known

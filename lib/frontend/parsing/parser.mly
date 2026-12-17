@@ -88,7 +88,7 @@ let inline_modifier ~loc (kind : Callable.call_kind) (is_inline : bool) : bool =
    `::` itself lands. *)
 %token <Ast.Ident.t> MULTOPSYM ADDOPSYM RABINOPSYM RELOPSYM EQOPSYM ANDOPSYM OROPSYM
 %token EQ EQEQ NEQ LEQ GEQ LT GT IN NOTIN SUBSETEQ
-%token <Int64.t> HASH
+%token <int> HASH
 %token AND OR IMPLIES IFF NOT COMMA
 %token <Ast.Expr.binder> QUANT
 %token <Ast.Stmt.spec_kind> SPEC
@@ -1041,7 +1041,7 @@ lookup_expr:
 }
 | n = HASH; cont = lookup_or_update_opt {
   let loc = Loc.make $startpos(n) $endpos(n) in
-  fun e1 -> cont (Surface.Expr.tuple_get ~loc ~index_loc:loc e1 (Int64.to_int n))
+  fun e1 -> cont (Surface.Expr.tuple_get ~loc ~index_loc:loc e1 n)
 }
 
   

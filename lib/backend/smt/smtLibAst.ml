@@ -160,6 +160,8 @@ let rec pr_var_decls ppf = function
 
 let term_constr_to_string loc (constr : Expr.constr) : string =
   match constr with
+  | Real r when Option.is_none (Expr.decimal_of_rational r) ->
+      Printf.sprintf "(/ %s.0 %s.0)" (Z.to_string (Q.num r)) (Z.to_string (Q.den r))
   | Bool _ | Int _ | Real _ | Gt | Lt | Geq | Leq | Plus | Minus | Mult | Div ->
       Expr.constr_to_string constr
   | DataConstr id | DataDestr id -> Stdlib.Format.asprintf "%a" pr_smt_ident id

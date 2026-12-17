@@ -4,7 +4,7 @@
 
 module Bytes {
   // Machine's U64.MAX.
-  val u64_max: Int = 4294967296 * 4294967296 - 1
+  val u64_max: Int = 18446744073709551615
 
   field bytes: Seq[Int]
 

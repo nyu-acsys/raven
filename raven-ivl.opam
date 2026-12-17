@@ -28,6 +28,7 @@ depends: [
   "ppx_blob" {>= "0.7.2"}
   "sexplib" {>= "0.17.0"}
   "yojson" {>= "2.2.2"}
+  "zarith" {>= "1.12"}
   "odoc" {with-doc}
 ]
 build: [

@@ -24,6 +24,7 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- Int literals beyond 64 bits are accepted, and Real literals are exact rationals rather than rounded floats.
 - Implicit arguments are inferred past a branch that ends in `assume false`, which no longer hides held instances.
 - Symbolic execution's counterexamples show predicates as their instances, without names of the encoding.
 - Iterated separating conjunctions over every value of their variable no longer make proofs vacuous.

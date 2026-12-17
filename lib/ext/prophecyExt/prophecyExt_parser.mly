@@ -31,7 +31,7 @@ let lhs_list_loc ~fallback_loc es =
 }
 | PROPH LBRACKET t=type_expr COMMA n=CONSTVAL RBRACKET {
   match n with
-  | Expr.Int 1L -> Type.mk_app ~loc:(Loc.make $symbolstartpos $endpos) (TypeExt (ProphId true)) [t]
+  | Expr.Int n when Z.equal n Z.one -> Type.mk_app ~loc:(Loc.make $symbolstartpos $endpos) (TypeExt (ProphId true)) [t]
   | _ -> Error.syntax_error (Loc.make $symbolstartpos $endpos) "Proph[T, n] only supports n = 1 (one-shot); omit the second argument for a multi-shot prophecy"
 }
 
@@ -55,7 +55,7 @@ let lhs_list_loc ~fallback_loc es =
   function
   | [proph_id; proph_val], _ ->
     begin match n with
-    | Expr.Int 1L ->
+    | Expr.Int n when Z.equal n Z.one ->
       Stmt.(Basic (BasicStmtExt ((NewProph (true, t)), [proph_id; proph_val]))), None
     | _ ->
       Error.syntax_error (Type.to_loc t) "new Proph[T, n] only supports n = 1 (one-shot); omit the second argument for a multi-shot prophecy"

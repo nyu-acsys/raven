@@ -14,6 +14,16 @@ let lexical_error lexbuf msg =
   let loc = Loc.make pos pos in
   Error.syntax_error loc msg
 
+(* A tuple index or a version number. *)
+let small_int lexbuf num =
+  match int_of_string_opt num with
+  | Some n -> n
+  | None -> lexical_error lexbuf ("The number " ^ num ^ " is too large here")
+
+(* The exact value of the decimal whole.fraction. *)
+let decimal whole fraction =
+  Q.make (Z.of_string (whole ^ fraction)) Z.(pow (of_int 10) (String.length fraction))
+
 (* --- Automatic semicolon insertion ---
 
    A semicolon is only ever meaningful in two places in the grammar: terminating a statement in
@@ -387,7 +397,6 @@ let uppercase_char = ['A'-'Z']
 let ident = lowercase_char ('\'' | ident_char | digit_char)*
 let mod_ident = uppercase_char ('\'' | ident_char | digit_char)*
 let digits = digit_char+
-let float = digits '.' digits
 let enum_open = ['(' '[' '{' '<']+ '|'
 let enum_close = '|' [')' ']' '}' '>']+
 (* Consume a punctuation run, then put unused characters back for the next token. *)
@@ -524,8 +533,8 @@ rule token_lex st = parse
          rejected rather than guessed at. *)
       emit_operator st lexbuf op
   }
-| '#' (digit_char+ as num) { emit st (HASH(Int64.of_string num)) }
-| ident as name '^' (digit_char+ as num) { emit st (IDENT(Ident.make (Loc.make lexbuf.lex_start_p lexbuf.lex_curr_p) name (int_of_string num))) }
+| '#' (digit_char+ as num) { emit st (HASH (small_int lexbuf num)) }
+| ident as name '^' (digit_char+ as num) { emit st (IDENT(Ident.make (Loc.make lexbuf.lex_start_p lexbuf.lex_curr_p) name (small_int lexbuf num))) }
 | mod_ident as kw
     { try
       emit st (Hashtbl.find Terminals.keyword_table kw)
@@ -538,8 +547,9 @@ rule token_lex st = parse
     with Not_found ->
       emit st (IDENT (Ident.make (Loc.make lexbuf.lex_start_p lexbuf.lex_curr_p) kw 0))
     }
-| digits as num { emit st (CONSTVAL (Expr.Int (Int64.of_string num))) }
-| float as num { emit st (CONSTVAL (Expr.Real (Float.of_string num))) }
+| digits as num { emit st (CONSTVAL (Expr.Int (Z.of_string num))) }
+| (digits as whole) '.' (digits as fraction)
+    { emit st (CONSTVAL (Expr.Real (decimal whole fraction))) }
 | eof { st, EOF, None }
 | _ { lexical_error lexbuf (Printf.sprintf "Unexpected character '%c'" (lexeme_char lexbuf 0)) }
 

@@ -79,7 +79,7 @@ let classify ~loc ?element_type (atom : ResourceDescriptor.atom) : classified Re
       (* A full fraction, or an exclusive chunk: two at one key are invalid. *)
       let exclusive =
         match (encoding, chunk) with
-        | Counted { amount = App (Real q, [], _); _ }, _ -> Float.equal q 1.
+        | Counted { amount = App (Real q, [], _); _ }, _ -> Q.equal q Q.one
         | _, App (DataConstr ctor, [ _ ], _) ->
             QualIdent.equal origin Predefs.lib_excl_mod_qual_ident
             && String.equal (Ident.name (QualIdent.unqualify ctor)) "excl"

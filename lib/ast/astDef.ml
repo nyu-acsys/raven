@@ -864,8 +864,8 @@ module Expr = struct
     | Null
     (* | Unit <- obsolete (use empty tuple) *)
     | Bool of bool
-    | Int of Int64.t
-    | Real of Float.t
+    | Int of Z.t
+    | Real of Q.t
     | Empty
     (* Unary operators *)
     | Not
@@ -996,6 +996,28 @@ module Expr = struct
       | _ -> invalid_arg "Expected an enumeration opener")
     |> String.of_char_list
 
+  (** The decimal digits of the rational [q], with a digit after the point, if its
+      denominator divides a power of ten. *)
+  let decimal_of_rational q =
+    let rec strip d p n =
+      if Z.(equal (rem d p) zero) then strip Z.(d / p) p (n + 1) else (d, n)
+    in
+    let rest, twos = strip (Q.den q) (Z.of_int 2) 0 in
+    let rest, fives = strip rest (Z.of_int 5) 0 in
+    if not (Z.equal rest Z.one) then None
+    else
+      let places = Int.max 1 (Int.max twos fives) in
+      let scaled = Z.(Q.num q * pow (of_int 10) places / Q.den q) in
+      let digits = Z.to_string (Z.abs scaled) in
+      let digits =
+        String.make (Int.max 0 (places + 1 - String.length digits)) '0' ^ digits
+      in
+      let point = String.length digits - places in
+      Some
+        ((if Z.sign scaled < 0 then "-" else "")
+        ^ String.prefix digits point ^ "."
+        ^ String.drop_prefix digits point)
+
   (** How an enumeration literal with [opener] is delimited: sets and sequences without
       pipes, other enumerations with them. *)
   let enumeration_delimiters opener =
@@ -1010,11 +1032,13 @@ module Expr = struct
       ~expr_ext_to_string = function
     (* function symbols *)
     | Bool b -> Printf.sprintf "%b" b
-    | Int i -> Int64.to_string i
+    | Int i -> Z.to_string i
     | Real r ->
-        (* With a digit after the point, as the lexer requires. *)
-        let s = Float.to_string r in
-        if String.is_suffix s ~suffix:"." then s ^ "0" else s
+        begin match decimal_of_rational r with
+        | Some decimal -> decimal
+        | None ->
+            Printf.sprintf "(%s.0 / %s.0)" (Z.to_string (Q.num r)) (Z.to_string (Q.den r))
+        end
     | Null -> "null"
     | Tuple -> "()"
     | DataConstr id | DataDestr id -> qual_ident_to_string id
@@ -1283,7 +1307,7 @@ module Expr = struct
           else fprintf ppf "%a.(%a)" pr_e1 e1 QualIdent.pr field
       | App (TupleLookUp, [ e; App (Int index, [], _) ], _) ->
           let pr_operand = if to_prio e > 1 then pr_paran else pr in
-          fprintf ppf "%a#%Ld" pr_operand e index
+          fprintf ppf "%a#%s" pr_operand e (Z.to_string index)
       | App (MapLookUp, [ e1; e2 ], _) ->
           let pr_e1 = if to_prio e1 > 1 then pr_paran else pr in
           fprintf ppf "%a[%a]" pr_e1 e1 pr e2
@@ -1453,8 +1477,8 @@ module Expr = struct
     | _ -> Binder (b, vs, trigs, e, mk_attr loc typ)
 
   let mk_bool ?(loc = Loc.dummy) b = mk_app ~loc ~typ:Type.bool (Bool b) []
-  let mk_int ?(loc = Loc.dummy) i = mk_app ~loc ~typ:Type.int (Int (Int64.of_int i)) []
-  let mk_real ?(loc = Loc.dummy) r = mk_app ~loc ~typ:Type.real (Real r) []
+  let mk_int ?(loc = Loc.dummy) i = mk_app ~loc ~typ:Type.int (Int (Z.of_int i)) []
+  let mk_real ?(loc = Loc.dummy) r = mk_app ~loc ~typ:Type.real (Real (Q.of_float r)) []
 
   let mk_to_real ?(loc = Loc.dummy) e =
     mk_app ~loc ~typ:(Type.set_ghost (Type.is_ghost (to_type e)) Type.real) ToReal [ e ]
@@ -1561,7 +1585,8 @@ module Expr = struct
 
   let to_int expr =
     match expr with
-    | App (Int i, _, _) -> Int.of_int64_exn i
+    | App (Int i, _, _) when Z.fits_int i -> Z.to_int i
+    | App (Int _, _, _) -> Error.type_error (to_loc expr) "This Int constant is too large"
     | _ -> Error.type_error (to_loc expr) "Expected Int constant"
 
   let unfold_tuple expr = match expr with App (Tuple, es, _) -> es | _ -> [ expr ]

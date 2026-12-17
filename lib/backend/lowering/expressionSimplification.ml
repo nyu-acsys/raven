@@ -32,7 +32,7 @@ let rec simplify (expr : expr) : expr Rewriter.t =
   | App (TupleLookUp, [ App (Tuple, args, _); App (Int index, [], _) ], _) ->
       let result =
         let open Option.Let_syntax in
-        let%bind index = Int64.to_int index in
+        let%bind index = Option.some_if (Z.fits_int index) (Z.to_int index) in
         List.nth args index
       in
       Rewriter.return (Option.value result ~default:expr)
@@ -48,7 +48,7 @@ let rec simplify (expr : expr) : expr Rewriter.t =
         in
         simplify (Expr.mk_and ~loc equalities)
   | App (Eq, [ App (Int left, [], _); App (Int right, [], _) ], _) ->
-      bool (Int64.equal left right)
+      bool (Z.equal left right)
   | App (Eq, [ App (Bool left, [], _); App (Bool right, [], _) ], _) ->
       bool (Bool.equal left right)
   | App (Not, [ App (Bool value, [], _) ], _) -> bool (not value)
