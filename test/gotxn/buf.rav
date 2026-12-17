@@ -35,6 +35,9 @@ interface BlockObjects {
   auto lemma obj_blk()
     ensures forall o: Int :: {obj(o)} obj(o) ==> WalSpec.valid(blkof(o))
 
+  auto lemma obj_kind()
+    ensures forall o: Int :: {kind(blkof(o))} obj(o) ==> 1 <= kind(blkof(o)) && kind(blkof(o)) <= nbits
+
   auto lemma blk_flat()
     ensures forall blkno: Int, off: Int :: {flat(blkno, off)}
       0 <= off && off < nbits ==> blkof(flat(blkno, off)) == blkno
@@ -79,6 +82,7 @@ module Objs : BlockObjects {
   free func fits(v: Int, o: Int) returns (r: Bool)
 
   free auto lemma obj_blk()
+  free auto lemma obj_kind()
   free auto lemma blk_flat()
   free auto lemma get_fits()
   free auto lemma get_put_same()

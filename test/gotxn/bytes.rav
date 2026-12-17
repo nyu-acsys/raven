@@ -1,0 +1,113 @@
+// DaisyNFS's byte slices: its specification ByteSlice, implemented by dafny_go/bytes. A
+// Bytes object holds a Go byte slice, here the sequence of its bytes; as in the
+// specification, two objects never share their bytes.
+
+module Bytes {
+  // Machine's U64.MAX.
+  val u64_max: Int = 4294967296 * 4294967296 - 1
+
+  field bytes: Seq[Int]
+
+  // n copies of b: C.repeat.
+  func repeat(b: Int, n: Int) returns (s: Seq[Int])
+    ensures Seq.length(s) == (n <= 0 ? 0 : n)
+    ensures forall i: Int :: {s[i]} 0 <= i && i < n ==> s[i] == b
+    decreases n
+  {
+    n <= 0 ? [] : repeat(b, n - 1) ++ [b]
+  }
+
+  // Dafny's byte type.
+  inline func is_bytes(d: Seq[Int]) returns (r: Bool) {
+    forall i: Int :: {d[i]} 0 <= i && i < Seq.length(d) ==> 0 <= d[i] && d[i] < 256
+  }
+
+  // Dafny's Valid.
+  inline pred valid(bs: Ref, d: Seq[Int]) {
+    own(bs.bytes, d) && Seq.length(d) < u64_max
+  }
+
+  proc new_bytes(sz: Int)
+    returns (bs: Ref)
+    requires 0 <= sz && sz <= u64_max
+    ensures own(bs.bytes, repeat(0, sz))
+  {
+    bs := new(bytes: repeat(0, sz));
+  }
+
+  proc len(bs: Ref, implicit ghost d: Seq[Int])
+    returns (n: Int)
+    requires valid(bs, d)
+    ensures valid(bs, d) && n == Seq.length(d)
+  {
+    val b: Seq[Int] := bs.bytes;
+    n := Seq.length(b);
+  }
+
+  proc get(bs: Ref, i: Int, implicit ghost d: Seq[Int])
+    returns (x: Int)
+    requires own(bs.bytes, d) && 0 <= i && i < Seq.length(d)
+    ensures own(bs.bytes, d) && x == d[i]
+  {
+    val b: Seq[Int] := bs.bytes;
+    x := b[i];
+  }
+
+  proc set(bs: Ref, i: Int, x: Int, implicit ghost d: Seq[Int])
+    requires own(bs.bytes, d) && 0 <= i && i < Seq.length(d)
+    ensures own(bs.bytes, d[i := x])
+  {
+    val b: Seq[Int] := bs.bytes;
+    bs.bytes := b[i := x];
+  }
+
+  proc append(bs: Ref, x: Int, implicit ghost d: Seq[Int])
+    requires own(bs.bytes, d) && Seq.length(d) + 1 < u64_max
+    ensures own(bs.bytes, d ++ [x])
+  {
+    val b: Seq[Int] := bs.bytes;
+    bs.bytes := b ++ [x];
+  }
+
+  proc append_bytes(bs: Ref, other: Ref, implicit ghost d: Seq[Int],
+                    implicit ghost e: Seq[Int])
+    requires own(bs.bytes, d) && own(other.bytes, e)
+    requires Seq.length(d) + Seq.length(e) < u64_max
+    ensures own(bs.bytes, d ++ e) && own(other.bytes, e)
+  {
+    val b: Seq[Int] := bs.bytes;
+    val o: Seq[Int] := other.bytes;
+    bs.bytes := b ++ o;
+  }
+
+  proc subslice(bs: Ref, start: Int, end: Int, implicit ghost d: Seq[Int])
+    requires own(bs.bytes, d) && 0 <= start && start <= end && end <= Seq.length(d)
+    ensures own(bs.bytes, d[start..end])
+  {
+    val b: Seq[Int] := bs.bytes;
+    bs.bytes := b[start..end];
+  }
+
+  // copy(bs[dst:], other[src:src+count]): C.splice.
+  proc copy_segment(bs: Ref, dst: Int, other: Ref, src: Int, count: Int,
+                    implicit ghost d: Seq[Int], implicit ghost e: Seq[Int])
+    requires own(bs.bytes, d) && own(other.bytes, e) && 0 <= dst && 0 <= src && 0 <= count
+    requires src + count <= Seq.length(e) && dst + count <= Seq.length(d)
+    ensures own(bs.bytes, d[..dst] ++ e[src..src + count] ++ d[dst + count..])
+    ensures own(other.bytes, e)
+  {
+    val b: Seq[Int] := bs.bytes;
+    val o: Seq[Int] := other.bytes;
+    bs.bytes := b[..dst] ++ o[src..src + count] ++ b[dst + count..];
+  }
+
+  proc split(bs: Ref, off: Int, implicit ghost d: Seq[Int])
+    returns (rest: Ref)
+    requires valid(bs, d) && 0 <= off && off <= Seq.length(d)
+    ensures own(bs.bytes, d[..off]) && own(rest.bytes, d[off..])
+  {
+    val b: Seq[Int] := bs.bytes;
+    bs.bytes := b[..off];
+    rest := new(bytes: b[off..]);
+  }
+}
