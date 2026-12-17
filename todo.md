@@ -1,3 +1,21 @@
+17 dec, 2026:
+- [ ] Keep trigger terms when splitting a quantified conjunction in a postcondition:
+    `ensures forall x :: {t(x)} A(x) && B(x)` is checked as two quantifiers with the
+    trigger `t(x)`, and the check of `B` alone lacks the term `t(x)`, so a fact the body
+    proved with that trigger is not used (`owner_same` in
+    `test/daisynfs/indirect_fs.rav` states the conjuncts separately).
+- [ ] Bound the unfolding of recursive function definitions: the definitional axiom of
+    a recursive `func` (e.g. `Pow.pow`, a former recursive `to_blkno`) triggers on every
+    application and creates the application at the recursive argument, an unbounded
+    matching loop that made unrelated checks time out. Limited functions (fuel) would
+    fix it.
+- [ ] Consider opaque functions (or a way to hide a definition outside of a scope):
+    a large pure invariant in scope made crash checks time out; wrapping it in a pure
+    predicate (`valid_tx`) works around it.
+- [ ] Explain the failure of a `crash with` proof before a call whose callee has its
+    own crash condition: the callee's crash variant consumes the resources first, so
+    the proof's precondition fails, with no hint that the proof is unnecessary there.
+
 13 dec, 2026:
 - [x] Fix vacuous proofs with an unguarded quantified permission: after
     `requires forall a: Int :: own(loc(a).blk, d[a], 0.5)`, with `loc` a `free func`

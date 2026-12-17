@@ -64,6 +64,7 @@ module IndBlocks {
     requires is_u64(bn)
     ensures Bytes.valid(bs, splice(d, k * 8, le_enc64(bn)))
     ensures is_block(splice(d, k * 8, le_enc64(bn)))
+    ensures is_bytes(splice(d, k * 8, le_enc64(bn)))
     ensures to_blknos(splice(d, k * 8, le_enc64(bn))) == to_blknos(d)[k := bn]
   {
     decode_uint64_seq_modify_one(d, k, bn);

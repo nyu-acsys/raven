@@ -448,6 +448,8 @@ module InodeFs[C: InodeClient] {
     ensures ok ==> is_alloc_bn(bn) && mm1 == mm[id(data_bit_addr(bn)) := 1]
     ensures ok ==>
       (id(data_bit_addr(bn)) in s ? !used(mm, bn) : mc1[id(data_bit_addr(bn))] != 1)
+    ensures bn != 0 && !ok ==>
+      read_at(id(data_bit_addr(bn)), s, mc, mm, mg, s1, mc1, mm1, mg1)
     lends forall k: Int :: k == id(data_bit_addr(bn)) && bn != 0 && !(k in s) ==>
       J.T.Locks.shard_inv(sh[k % J.T.Locks.nshards], k % J.T.Locks.nshards)[k]
     crashes forall k: Int :: k in s ==> J.T.B.crash(k)
