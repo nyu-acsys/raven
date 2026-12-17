@@ -15,8 +15,8 @@
 - [ ] Keep the definitions of outer `ghost val`s inside loop bodies: loops become
     procedures, which lose a val's defining equation (e.g. `cur == inode_id(ino)`), so
     it must be repeated in the loop invariant, although vals never change.
-- [ ] Parse a quantifier on the right of `==>` without parentheses: `ok ==> forall n ::
-    ...` is a syntax error; `ok ==> (forall n :: ...)` is accepted.
+- [x] Allow `forall` and `exists` directly after `==>`, as in
+    `ok ==> forall n: Int :: P(n)`.
 
 13 dec, 2026:
 - [x] Fix vacuous proofs with an unguarded quantified permission: after

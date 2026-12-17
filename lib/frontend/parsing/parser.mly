@@ -112,6 +112,10 @@ let function_decl ~loc k modifier (decl : Callable.call_decl) =
 %token RETURNS REQUIRES ENSURES INVARIANT OPENS WITHIN DEPENDS MASK
 %token EOF
 
+(* An unparenthesized quantifier after ==> takes the entire remaining
+   expression, including a trailing equivalence or conditional. *)
+%nonassoc QUANT
+%nonassoc QMARK
 %nonassoc IFF
 (* EQOPSYM joins EQEQ/NEQ's group: eq_expr is written bidirectionally recursive
    (both operands recurse into eq_expr, not just the left), so without this a
@@ -1181,7 +1185,7 @@ or_expr:
 
 impl_expr:
 | e = or_expr { e }
-| e1 = or_expr; IMPLIES; e2 = impl_expr {
+| e1 = or_expr; IMPLIES; e2 = quant_expr(impl_expr) {
     Surface.Expr.binary ~loc:(Loc.make $symbolstartpos $endpos) Impl e1 e2
   }
 ;
@@ -1195,7 +1199,7 @@ iff_expr:
 
 (* Right-associative: `a ? b : c ? d : e` is `a ? b : (c ? d : e)`. *)
 ite_expr:
-| e = iff_expr { e }
+| e = iff_expr %prec QUANT { e }
 | e1 = iff_expr; QMARK; e2 = ite_expr; COLON; e3 = ite_expr {
     Surface.Expr.ite ~loc:(Loc.make $symbolstartpos $endpos) e1 e2 e3
   }
@@ -1245,9 +1249,9 @@ quant_vars:
 | v = quant_var; vs = quant_var_list { v :: vs }
 ;
 
-quant_expr: 
-| e = ite_expr { e }
-| q = QUANT; vs = quant_vars; COLONCOLON; trigs = patterns; e = quant_expr {
+quant_expr(operand):
+| e = operand { e }
+| q = QUANT; vs = quant_vars; COLONCOLON; trigs = patterns; e = expr {
     Surface.Expr.quant ~loc:(Loc.make $symbolstartpos $endpos) ~triggers:trigs q vs e
   }
 ;
@@ -1257,7 +1261,7 @@ patterns:
 | /* empty */ { [] }
 
 %public expr:
-| e = quant_expr { e } 
+| e = quant_expr(ite_expr) { e }
 ;
 
 %public expr_list:

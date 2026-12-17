@@ -1,0 +1,20 @@
+func f(n: Int) returns (r: Int) { n + 1 }
+
+lemma guarded(ok: Bool)
+  requires ok ==> forall n: Int :: {f(n)} f(n) > n
+  ensures ok ==> exists m: Int :: m == f(0) && m > 0
+{
+  assert ok ==> forall n: Int :: n >= 0 ==> f(n) > 0;
+}
+
+lemma scope() {
+  // Both sides of the equivalence and all branches belong to the quantifier.
+  assert true ==> forall n: Int :: n == 0 <=> 0 == n;
+  assert true ==> forall n: Int :: n > 0 ? n >= 1 : n <= 0;
+
+  // Implication still associates to the right and binds tighter than <=> and ?.
+  assert false ==> false ==> exists n: Int :: n != n;
+  assert !(false ==> false <=> false);
+  assert !(false ==> false ? false : true);
+  assert !(false ==> (forall n: Int :: n == n) <=> false);
+}

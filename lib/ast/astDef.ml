@@ -1341,10 +1341,13 @@ module Expr = struct
              as c),
             [ e1; e2 ],
             _ ) ->
-          (* Implication associates to the right, the others to the left. *)
+          (* Equality is non-associative, including when it came from <=>. *)
           let right = equal_constr c Impl in
+          let left = not (right || equal_constr c Eq) in
           let pr_e1 =
-            if constr_to_prio c < to_prio e1 || (right && constr_to_prio c = to_prio e1)
+            if
+              constr_to_prio c < to_prio e1
+              || ((not left) && constr_to_prio c = to_prio e1)
             then pr_paran
             else pr
           in
