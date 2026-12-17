@@ -1221,6 +1221,47 @@ module Obj {
         b := commit, fm := commit ? { a: Int :: tid } : f0];
     }
   }
+
+  // MkLog: the log's recovery, with the commit lock free.
+  recovery proc mk_log()
+    returns (l: Ref, ghost w: Ref, ghost c: Ref)
+    requires JWal.wal_crash() && Circ.circ_crash()
+    ensures is_obj(l, w) && own(w.ctoks, Keys.set({wkey}))
+    ensures Circ.circ_inv(c) && own(c.Circ.ctok, true)
+    crashes JWal.wal_crash() && Circ.circ_crash()
+    opens Circ.circ_inv(_), JWal.wal_inv(_), JWal.lock_inv(_)
+  {
+    var lw: Ref;
+    lw, c := JWal.mk_log();
+    w := lw;
+    crash with {
+      crash from JWal.wal_inv(w)[wkey];
+      crash from Circ.circ_inv(c);
+    }
+    l := new(log: lw, mu: false, pos: 0);
+    fold log_ref(l, w);
+    fold obj_lock(l, w)[b := false];
+    crash with {
+      crash from JWal.wal_inv(w)[wkey];
+      crash from Circ.circ_inv(c);
+    }
+  }
+
+  // Flush: waits until the last commit is durable.
+  proc flush(l: Ref, implicit ghost w: Ref)
+    returns (r: Bool)
+    requires is_obj(l, w)
+    ensures r
+  {
+    lock(l);
+    ghost var q: Pin;
+    q :| own(w.cpin, q, 0.5);
+    val p: Int := l.pos;
+    unlock(l, q);
+    val lw: Ref := get_log(l);
+    JWal.flush(lw, p, 0, JrnlRes.rx(0, 0, 0, 0), -1);
+    r := true;
+  }
 }
 
 // Families of ghost cells, one per object, allocated at once.
@@ -1346,6 +1387,18 @@ module Jrnl {
               dxa: { i: Int :: 0 }, ddi: { a: Int :: -1 });
     fold op_rep(op, l, vs, {}, { a: Int :: 0 });
     fold durables({}, { a: Int :: 0 })[fm := { a: Int :: 0 }];
+  }
+
+  // NDirty: the number of dirty buffers, on which callers cannot rely.
+  proc ndirty(op: Ref, implicit ghost l: Ref, implicit ghost vs: Views.T,
+              implicit ghost ds: Set[Int], implicit ghost m0: Map[Int, Int])
+    returns (n: Int)
+    requires op_rep(op, l, vs, ds, m0)
+    ensures op_rep(op, l, vs, ds, m0)
+  {
+    unfold op_rep(op, l, vs, ds, m0);
+    n := op.dk;
+    fold op_rep(op, l, vs, ds, m0);
   }
 
   lemma join_one(ds: Set[Int], ds1: Set[Int], m: Map[Int, Int], a: Int, v: Int)

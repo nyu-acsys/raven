@@ -845,15 +845,22 @@ module WalLog[C: WalClient] {
     wait_durable(w, pos);
   }
 
-  // GoJournal's Flush: waits until the transaction at pos is durable.
+  // GoJournal's Flush: waits until the transaction at pos is durable. It hands back the
+  // deposit d of transaction tid, or none if d is -1.
   proc flush(w: Ref, pos: Int, ghost tid: Int, ghost x: C.A, ghost d: Int)
-    requires is_wal(w) && txn_pos(w, tid, pos) && C.flush_pre(w, x, tid, d) && 0 <= d
-    requires own(w.ctoks, Keys.set({d}))
-    ensures txn_pos(w, tid, pos) && C.flush_post(w, x, tid)
-    crashes C.flush_crash(w, x, tid)
+    requires is_wal(w)
+    requires 0 <= d
+      ? txn_pos(w, tid, pos) && C.flush_pre(w, x, tid, d) && own(w.ctoks, Keys.set({d}))
+      : d == -1
+    ensures 0 <= d ? txn_pos(w, tid, pos) && C.flush_post(w, x, tid) : true
+    crashes 0 <= d ? C.flush_crash(w, x, tid) : true
     crashes with {
-      crash from wal_inv(w)[d];
-      C.flush_key_crash(w, x, tid, d);
+      {!
+        if (0 <= d) {
+          crash from wal_inv(w)[d];
+          C.flush_key_crash(w, x, tid, d);
+        }
+      !}
     }
   {
     acquire(w);
@@ -865,18 +872,30 @@ module WalLog[C: WalClient] {
     fold wal_rep(w);
     wait_durable(w, pos);
     unfold wal_durable(w, pos);
-    // The linearization point.
-    ghost var s0: LS;
-    ghost var em: Mem;
-    unfold wal_inv(w)[s0 := s, em := em];
-    txn_known(w, s0, tid, pos);
-    ghost val nd: Int := em.etd;
-    flush_lp(w, x, s0, tid, nd, d);
-    fold wal_inv(w)[s := with_lbs(s0, s0.sil, nd)];
+    {!
+      if (0 <= d) {
+        // The linearization point.
+        ghost var s0: LS;
+        ghost var em: Mem;
+        unfold wal_inv(w)[s0 := s, em := em];
+        txn_known(w, s0, tid, pos);
+        ghost val nd: Int := em.etd;
+        flush_lp(w, x, s0, tid, nd, d);
+        fold wal_inv(w)[s := with_lbs(s0, s0.sil, nd)];
+      }
+    !}
     fold wal_rep(w);
-    crash with { C.flush_post_crash(w, x, tid); }
+    crash with {
+      if (0 <= d) {
+        C.flush_post_crash(w, x, tid);
+      }
+    }
     release(w);
-    crash with { C.flush_post_crash(w, x, tid); }
+    crash with {
+      if (0 <= d) {
+        C.flush_post_crash(w, x, tid);
+      }
+    }
   }
 
   // A ReadMem miss: the address is unwritten since the start's transaction, and the
@@ -1756,15 +1775,17 @@ module WalLog[C: WalClient] {
 
   // GoJournal's MkLog: recovery, then the logger and installer threads.
   recovery proc mk_log()
-    returns (w: Ref)
+    returns (w: Ref, ghost cg: Ref)
     requires wal_crash() && Circ.circ_crash()
     ensures is_wal(w) && own(w.ctoks, Keys.set({wkey}))
+    ensures Circ.circ_inv(cg) && own(cg.Circ.ctok, true)
     ensures exists p: Pin :: own(w.cpin, p, 0.5)
     crashes wal_crash() && Circ.circ_crash()
     opens Circ.circ_inv(_), wal_inv(_), lock_inv(_)
   {
     var c: Ref;
     w, c := recover();
+    cg := c;
     crash with {
       crash from wal_inv(w)[wkey];
       crash from Circ.circ_inv(c);

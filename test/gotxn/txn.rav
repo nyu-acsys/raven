@@ -9,8 +9,9 @@
 // the predicates at mc to those at mm; here it is the client's lemma `commit_step`, which
 // a permission `step(s, mc, mm)` licenses.
 //
-// Not modeled: txn.Log's Init and Flush, which need the obj log's MkLog and Flush, and
-// NDirty. A bit object's data is its bit rather than a byte holding it.
+// Init is a recovery procedure from the log's crash state and the locks' crash parts.
+// Flush and NDirty, which Perennial leaves unspecified, are only safe. A bit object's data
+// is its bit rather than a byte holding it.
 
 include "jrnl.rav"
 include "lockmap.rav"
@@ -50,6 +51,14 @@ module Blocks[C: TxnClient] : AddrResource {
   {
     unfold res(a);
     fold crash(a);
+  }
+
+  lemma crash_res(a: Int)
+    requires crash(a)
+    ensures res(a)
+  {
+    unfold crash(a);
+    fold res(a);
   }
 }
 
@@ -147,6 +156,42 @@ module Txn[C: TxnClient] {
     }
   }
 
+  // Init: the object log's recovery, and a lock map whose locks hold every object.
+  recovery proc init()
+    returns (p: Ref, ghost l: Ref, ghost sh: Map[Int, Ref], ghost w: Ref, ghost c: Ref)
+    requires JWal.wal_crash() && Circ.circ_crash() && (forall a: Int :: covered(a) ==> crash(a))
+    ensures log_inv(p, l, sh) && Obj.is_obj(l, w) && is_lockmap(sh)
+    ensures own(w.WalSpec.ctoks, WalSpec.Keys.set({WalSpec.wkey}))
+    ensures Circ.circ_inv(c) && own(c.Circ.ctok, true)
+    ensures forall i: Int, k: Int :: {sh[i], sh[k]}
+      0 <= i && i < k && k < Locks.nshards ==> sh[i] != sh[k]
+    ensures forall i: Int :: 0 <= i && i < Locks.nshards ==> own(sh[i].Locks.tok, true)
+    crashes JWal.wal_crash() && Circ.circ_crash() && (forall a: Int :: covered(a) ==> crash(a))
+    opens Circ.circ_inv(_), JWal.wal_inv(_), JWal.lock_inv(_), Locks.shard_inv(_, _)
+  {
+    var ol: Ref;
+    ol, w, c := Obj.mk_log();
+    l := ol;
+    assert forall a: Int :: covered(a) ==> res(a) requires crash(a) with {
+      B.crash_res(a);
+    }
+    crash with {
+      crash from JWal.wal_inv(w)[WalSpec.wkey];
+      crash from Circ.circ_inv(c);
+    }
+    val shs: Map[Int, Ref] := Locks.create();
+    sh := shs;
+    assert forall i: Int, j: Int :: {sh[i], sh[j]}
+      0 <= i && i < j && j < Locks.nshards ==> sh[i] != sh[j];
+    p := new(log: ol, locks: shs);
+    fold log_inv(p, l, sh);
+    crash with {
+      crash from JWal.wal_inv(w)[WalSpec.wkey];
+      crash from Circ.circ_inv(c);
+      crash from forall i: Int :: 0 <= i && i < Locks.nshards ==> Locks.shard_inv(sh[i], i);
+    }
+  }
+
   proc begin(p: Ref, implicit ghost l: Ref, implicit ghost sh: Map[Int, Ref])
     returns (t: Ref)
     requires log_inv(p, l, sh)
@@ -164,6 +209,32 @@ module Txn[C: TxnClient] {
     t := new(buftxn: op, locks: shs, acquired: { a: Int :: false });
     fold locks_rep(t, sh, {});
     fold jrnl_rep(t, l, {}, { a: Int :: 0 }, { a: Int :: 0 })[op := op, vs := vs];
+  }
+
+  // Flush: flushes the object log.
+  proc flush(p: Ref, implicit ghost l: Ref, implicit ghost sh: Map[Int, Ref],
+             implicit ghost w: Ref)
+    requires log_inv(p, l, sh) && Obj.is_obj(l, w)
+  {
+    unfold log_inv(p, l, sh);
+    val lo: Ref := p.log;
+    fold log_inv(p, l, sh);
+    val r: Bool := Obj.flush(lo, w);
+  }
+
+  // NDirty: an upper bound on the size of the transaction, on which callers cannot rely.
+  proc ndirty(t: Ref, implicit ghost l: Ref, implicit ghost s: Set[Int],
+              implicit ghost mc: Map[Int, Int], implicit ghost mm: Map[Int, Int])
+    returns (n: Int)
+    requires jrnl_rep(t, l, s, mc, mm)
+    ensures jrnl_rep(t, l, s, mc, mm)
+  {
+    ghost var op: Ref;
+    ghost var vs: Views.T;
+    unfold jrnl_rep(t, l, s, mc, mm)[op := op, vs := vs];
+    val o: Ref := t.buftxn;
+    n := Jrnl.ndirty(o, l, vs, s, mc);
+    fold jrnl_rep(t, l, s, mc, mm)[op := op, vs := vs];
   }
 
   // Acquire: locks a unless the transaction holds it, and lifts it with its value v.
