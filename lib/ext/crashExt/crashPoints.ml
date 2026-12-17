@@ -379,8 +379,18 @@ let owed ~loc (f : family) (settled : expr option) =
   in
   match (f.key, f.known) with
   | Some key, Some keys ->
-      Expr.mk_and ~loc
-        (List.map keys ~f:(fun k -> guard_part ~loc (cond k) (subst_var key k f.part)))
+      (* A key equal to an earlier one owes no second part. *)
+      let instance (earlier, parts) k =
+        let distinct =
+          List.map earlier ~f:(fun e -> Expr.mk_not ~loc (Expr.mk_eq ~loc k e))
+        in
+        let part =
+          guard_part ~loc (Expr.mk_and ~loc (cond k :: distinct)) (subst_var key k f.part)
+        in
+        (k :: earlier, part :: parts)
+      in
+      let _, parts = List.fold keys ~init:([], []) ~f:instance in
+      Expr.mk_and ~loc (List.rev parts)
   | Some key, None ->
       Expr.mk_binder ~loc ~typ:(Expr.to_type f.part) ~trigs:f.trigs Forall [ key ]
         (guard_part ~loc (cond (var_expr key)) f.part)

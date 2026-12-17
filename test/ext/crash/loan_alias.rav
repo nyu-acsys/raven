@@ -1,0 +1,95 @@
+// Loans at keys that may be equal: the second acquire lends b only if a does not hold it,
+// so with a == b one part is owed, not two, and the callee's crash condition covers it.
+include "disk.rav"
+
+module LockMap {
+  import Disk._
+
+  field held: Map[Int, Bool]
+  ghost field out: Map[Int, Bool]
+  ghost field tok: Bool
+
+  inline pred block(a: Int) {
+    exists v: Int :: own(loc(a).blk, v)
+  }
+
+  free atomic proc try_lock(m: Ref, a: Int, implicit ghost h: Map[Int, Bool])
+    returns (res: Bool)
+    requires own(m.held, h)
+    ensures own(m.held, res ? h[a := true] : h) && (res ==> !h[a])
+
+  free atomic proc unlock(m: Ref, a: Int, implicit ghost h: Map[Int, Bool])
+    requires own(m.held, h)
+    ensures own(m.held, h[a := false])
+
+  inv map_inv(m: Ref)
+    crashes forall a: Int :: {loc(a)} block(a) with m.tok lent m.out
+  {
+    exists h: Map[Int, Bool] ::
+      own(m.held, h) && own(m.out, h)
+      && (forall a: Int :: {loc(a)} !h[a] ==> block(a))
+  }
+
+  proc acquire(m: Ref, a: Int)
+    requires map_inv(m)
+    ensures map_inv(m) && block(a)
+    lends map_inv(m)[a]
+  {
+    unfold map_inv(m);
+    val res: Bool := try_lock(m, a);
+    if (res) {
+      lend map_inv(m)[a];
+    }
+    fold map_inv(m);
+    if (!res) {
+      acquire(m, a);
+    }
+  }
+
+  // Acquires b unless it is a, which the caller holds.
+  proc acquire_other(m: Ref, a: Int, b: Int)
+    requires map_inv(m)
+    ensures map_inv(m) && (a == b ? true : block(b))
+    lends forall k: Int :: k == b && a != b ==> map_inv(m)[k]
+  {
+    if (a != b) {
+      acquire(m, b);
+    }
+  }
+
+  proc release(m: Ref, a: Int)
+    requires map_inv(m) && block(a)
+    ensures map_inv(m)
+    repays map_inv(m)[a]
+  {
+    unfold map_inv(m);
+    unlock(m, a);
+    repay map_inv(m)[a];
+    fold map_inv(m);
+  }
+
+  // Writes a, and b if it differs.
+  proc write_both(m: Ref, a: Int, b: Int, x: Int)
+    requires block(a) && (a == b ? true : block(b))
+    ensures block(a) && (a == b ? true : block(b))
+    crashes block(a) && (a == b ? true : block(b))
+  {
+    Disk.write(a, x);
+    if (a != b) {
+      Disk.write(b, x);
+    }
+  }
+
+  proc write(m: Ref, a: Int, b: Int, x: Int)
+    requires map_inv(m)
+    ensures map_inv(m)
+  {
+    acquire(m, a);
+    acquire_other(m, a, b);
+    write_both(m, a, b, x);
+    release(m, a);
+    if (a != b) {
+      release(m, b);
+    }
+  }
+}
