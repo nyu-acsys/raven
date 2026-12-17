@@ -30,7 +30,9 @@ interface TxnClient {
 }
 
 // The locks' resources: Perennial's twophase_linv.
-module Blocks[C: TxnClient] : AddrResource {
+module Blocks[K: KindSchema, C: TxnClient] : AddrResource {
+  module Objs = Objs[K]
+  module Jrnl = Jrnl[K]
   import Jrnl.dpt
 
   func covered(a: Int) returns (r: Bool) {
@@ -62,14 +64,19 @@ module Blocks[C: TxnClient] : AddrResource {
   }
 }
 
-module Txn[C: TxnClient] {
+module Txn[K: KindSchema, C: TxnClient] {
+  module Objs = Objs[K]
+  module JrnlRes = JrnlRes[K]
+  module JWal = WalLog[JrnlRes]
+  module Obj = Obj[K]
+  module Jrnl = Jrnl[K]
   import Jrnl._
   import Objs.fits
   import Objs.kind
   import Objs.flat
   import Objs.nbits
 
-  module B = Blocks[C]
+  module B = Blocks[K, C]
   import B.covered
   import B.res
   import B.crash
@@ -538,8 +545,10 @@ module Nats : TxnClient {
 
 // Moves x from the object at ab, ao to the one at bb, bo if both stay naturals and fit
 // their objects; otherwise releases the locks unchanged.
-module Bank {
-  module T = Txn[Nats]
+module Bank[K: KindSchema] {
+  module Objs = Objs[K]
+  module Obj = Obj[K]
+  module T = Txn[K, Nats]
   import T.Locks.is_lockmap
   import T.B.covered
   import Objs.fits

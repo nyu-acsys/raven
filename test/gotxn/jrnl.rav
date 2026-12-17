@@ -8,7 +8,7 @@
 // points-to into its views `view(vs, o, v)`; `durable_pred` is its volatile state
 // `op_rep` together with the lifted durable points-to. CommitWait installs the views
 // atomically: its crash condition is the footprint with either the old or the new
-// values. Abort hands the footprint back.
+// values. Abort hands the footprint back. All are functors over the kind schema.
 //
 // Assumed, besides the disk and log models and the objects' laws: the allocation of view
 // cells.
@@ -24,7 +24,8 @@ include "buf.rav"
 // gets its halves. A ReadMem miss leaves a lower bound jil on the installed transaction,
 // for ReadInstalled. The log's pin holds the latest disk; the commit lock holds its other
 // half, so that the blocks it reads stay the latest until it appends.
-module JrnlRes : WalClient {
+module JrnlRes[K: KindSchema] : WalClient {
+  module Objs = Objs[K]
   import Disk._
   import WalSpec._
   import Objs.obj
@@ -885,11 +886,12 @@ module JrnlRes : WalClient {
   }
 }
 
-module JWal = WalLog[JrnlRes]
-
 // GoJournal's obj.Log over the log with the journal's resources: its lock mu guards the
 // position of the last commit and keeps half of the log's pin while free.
-module Obj {
+module Obj[K: KindSchema] {
+  module Objs = Objs[K]
+  module JrnlRes = JrnlRes[K]
+  module JWal = WalLog[JrnlRes]
   import Disk._
   import WalSpec._
   import Objs.obj
@@ -1287,7 +1289,10 @@ module Views : Library.Type {
 // starting transaction; an operation lifts durable points-to into its views
 // view(vs, a, v), and commit installs the views atomically. The operation's buffers are
 // keyed by the objects' flat ids.
-module Jrnl {
+module Jrnl[K: KindSchema] {
+  module Objs = Objs[K]
+  module JrnlRes = JrnlRes[K]
+  module Obj = Obj[K]
   import Disk._
   import WalSpec._
   import Objs.obj
@@ -1617,7 +1622,10 @@ module Jrnl {
 
 // A client: moves x from the object at ab, ao to the one at bb, bo, all or nothing even
 // across crashes.
-module Transfer {
+module Transfer[K: KindSchema] {
+  module Objs = Objs[K]
+  module Obj = Obj[K]
+  module Jrnl = Jrnl[K]
   import Jrnl._
   import Objs.fits
   import Objs.kind

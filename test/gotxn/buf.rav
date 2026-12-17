@@ -1,9 +1,15 @@
 // The objects of disk blocks, after go-journal's addr and buf packages. A static schema
 // gives each block one object size, its kind, in bits; an object at the flat address
 // o = blkno * nbits + off has the kind's bits of block blkno from the bit offset off.
-// Layers above see objects only through get and put and their laws.
+// Layers above see objects only through get and put and their laws, and are functors
+// over the schema, which the file system's layout fixes.
 
 include "wal_log.rav"
+
+// A kind schema: the object size of each block, in bits.
+interface KindSchema {
+  func kind(b: Int) returns (sz: Int)
+}
 
 interface BlockObjects {
 
@@ -38,6 +44,14 @@ interface BlockObjects {
   auto lemma obj_kind()
     ensures forall o: Int :: {kind(blkof(o))} obj(o) ==> 1 <= kind(blkof(o)) && kind(blkof(o)) <= nbits
 
+  // A valid block of a kind has an object at each multiple of the kind.
+  auto lemma obj_flat()
+    ensures forall blkno: Int, off: Int :: {obj(flat(blkno, off))}
+      0 <= off && off < nbits ==>
+        obj(flat(blkno, off)) ==
+          (WalSpec.valid(blkno) && 1 <= kind(blkno) && kind(blkno) <= nbits &&
+           off % kind(blkno) == 0)
+
   auto lemma blk_flat()
     ensures forall blkno: Int, off: Int :: {flat(blkno, off)}
       0 <= off && off < nbits ==> blkof(flat(blkno, off)) == blkno
@@ -66,10 +80,12 @@ interface BlockObjects {
 
 // The objects of Ints read as bit-strings, assumed: an Int b is the bits of a natural
 // number n(b) under a bijection, get(b, o) the kind's bits of n(b) from o's offset, and
-// put replaces them. The laws hold of that reading.
-module Objs : BlockObjects {
+// put replaces them. The laws hold of that reading, for the kinds of the schema K.
+module Objs[K: KindSchema] : BlockObjects {
 
-  free func kind(b: Int) returns (sz: Int)
+  func kind(b: Int) returns (sz: Int) {
+    K.kind(b)
+  }
 
   free func blkof(o: Int) returns (b: Int)
 
@@ -83,6 +99,7 @@ module Objs : BlockObjects {
 
   free auto lemma obj_blk()
   free auto lemma obj_kind()
+  free auto lemma obj_flat()
   free auto lemma blk_flat()
   free auto lemma get_fits()
   free auto lemma get_put_same()

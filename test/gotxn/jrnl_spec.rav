@@ -2,7 +2,8 @@
 // dafny_go/jrnl over GoTxn's txn package. Their specifications are those of txn.rav,
 // over DaisyNFS's addresses and byte slices: a transaction holds the objects it has
 // touched, rather than JrnlSpec's sequential view of all objects, which Perennial derives
-// from this specification by refinement. A Jrnl's kinds are those of the objects model.
+// from this specification by refinement. A Jrnl's kinds are those of the kind schema K,
+// which DaisyNFS passes to NewJrnl and the file system fixes by its layout.
 //
 // Assumed, besides the models of txn.rav: the bytes of an object's value. Not modeled:
 // DiskSize, and the Allocator, which DaisyNFS assumes without a model.
@@ -13,7 +14,8 @@ include "bytes.rav"
 // The bytes of objects, assumed of Objs' reading: the bytes of value v of object o, of a
 // kind of whole bytes, are its bits in groups of eight, and the value of bytes s is their
 // inverse. In Go, both are one byte slice.
-module ObjBytes {
+module ObjBytes[K: KindSchema] {
+  module Objs = Objs[K]
   import Objs.obj
   import Objs.kind
   import Objs.blkof
@@ -61,8 +63,26 @@ module Kinds {
   }
 }
 
-module JrnlSpec[C: TxnClient] {
-  module T = Txn[C]
+// DaisyNFS's JrnlTypes, with JrnlSpec's addresses: a block number and a bit offset.
+module JrnlTypes {
+  type Addr = data {
+    case addr(blkno: Int, off: Int)
+  }
+
+  // A block's bytes.
+  inline func is_block(b: Seq[Int]) returns (r: Bool) {
+    Seq.length(b) == 4096
+  }
+}
+
+module JrnlSpec[K: KindSchema, C: TxnClient] {
+  import JrnlTypes.Addr
+  module Objs = Objs[K]
+  module JrnlRes = JrnlRes[K]
+  module JWal = WalLog[JrnlRes]
+  module Obj = Obj[K]
+  module ObjBytes = ObjBytes[K]
+  module T = Txn[K, C]
   import T.Locks.is_lockmap
   import T.B.covered
   import T.B.crash
@@ -71,10 +91,6 @@ module JrnlSpec[C: TxnClient] {
   import Objs.nbits
   import ObjBytes.obj_bytes
   import ObjBytes.of_bytes
-
-  type Addr = data {
-    case addr(blkno: Int, off: Int)
-  }
 
   // The object's flat id.
   func id(a: Addr) returns (o: Int) {
@@ -348,9 +364,11 @@ module Anything : TxnClient {
 }
 
 // Copies the object at a to the one at b of the same size, and sets the bit at c.
-module Copy {
-  module J = JrnlSpec[Anything]
+module Copy[K: KindSchema] {
+  module ObjBytes = ObjBytes[K]
+  module J = JrnlSpec[K, Anything]
   import J._
+  import JrnlTypes.Addr
   import ObjBytes.obj_bytes
   import ObjBytes.of_bytes
 
