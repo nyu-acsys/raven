@@ -16,8 +16,8 @@ import Library.Atomics._
 
 // Perennial's log_state and its transitions, shared by the log and its client.
 module WalSpec {
-  // Home blocks follow the circular log's blocks.
-  val dstart: Int = 1024
+  // Home blocks follow the circular log's LOGDISKBLOCKS blocks.
+  val dstart: Int = 513
   func valid(a: Int) returns (r: Bool) {
     dstart <= a
   }

@@ -1,5 +1,6 @@
-// GoJournal's circular log (CIRCULAR): a ring of logsz update slots on disk, a header
-// block holding the end and one holding the start. The logger appends at the end and the
+// GoJournal's circular log (circularAppender): a ring of logsz update slots on disk, a
+// header block holding the end and the slots' addresses, and one holding the start; the
+// appender keeps the addresses in memory, diskAddrs. The logger appends at the end and the
 // installer advances the start, concurrently. The logical state is durable ghost state,
 // half for the client and half for the log; `append` and `advance` are logically atomic
 // and commit at their header write.
@@ -10,6 +11,9 @@
 // crash token has `circ_crash()`. The rest is volatile ghost state on the in-memory
 // handle: the logger's and installer's tokens and their monotone counters, which recovery
 // allocates afresh.
+//
+// Assumed, besides the disk model: the marshaling of the end and the addresses into the
+// header block.
 
 include "disk.rav"
 
@@ -20,13 +24,26 @@ module Circ {
   import AM.frag
   import AM.auth_frag
 
+  // HDRADDRS: the addresses that fit in a block after the end.
   val logsz: Int = 511
 
-  // The disk layout: the headers, then the slots' addresses, then their values.
+  // The disk layout: LOGHDR, LOGHDR2, then from LOGSTART the slots' values, in the first
+  // LOGDISKBLOCKS blocks.
   val hdr1: Int = 0
   val hdr2: Int = 1
-  val la: Int = 2
-  val lv: Int = 513
+  val lstart: Int = 2
+  val ldisk: Int = 513
+
+  // The header hdr1 of the end e and the slots' addresses da, and its decoding.
+  free func hdr1_enc(e: Int, da: Map[Int, Int]) returns (b: Int)
+  free func hdr1_end(b: Int) returns (e: Int)
+  free func hdr1_addrs(b: Int) returns (da: Map[Int, Int])
+
+  free auto lemma hdr1_dec()
+    ensures forall e: Int, da: Map[Int, Int] :: {hdr1_enc(e, da)}
+      hdr1_end(hdr1_enc(e, da)) == e &&
+      (forall i: Int :: {hdr1_addrs(hdr1_enc(e, da))[i]}
+         0 <= i && i < logsz ==> hdr1_addrs(hdr1_enc(e, da))[i] == da[i])
 
   func slot(p: Int) returns (i: Int) {
     p % logsz
@@ -54,13 +71,9 @@ module Circ {
     own(loc(hdr1).ga, as, 0.5) && own(loc(hdr1).gv, vs, 0.5)
   }
 
-  // The slots' address and value blocks, and their contents.
-  pred addr_slots(r: Map[Int, Int]) {
-    forall i: Int :: 0 <= i && i < logsz ==> own(loc(la + i).blk, r[i])
-  }
-
+  // The slots' value blocks, and their contents.
   pred val_slots(r: Map[Int, Int]) {
-    forall i: Int :: 0 <= i && i < logsz ==> own(loc(lv + i).blk, r[i])
+    forall i: Int :: 0 <= i && i < logsz ==> own(loc(lstart + i).blk, r[i])
   }
 
   // The slots of the positions [s, e) hold the updates.
@@ -68,22 +81,28 @@ module Circ {
     forall p: Int :: {r[slot(p)]} s <= p && p < e ==> r[slot(p)] == xs[p]
   }
 
-  // The crash invariant.
+  // The crash invariant: the header b holds the end and the addresses.
   inline pred circ_crash() {
-    exists s: Int, e: Int, as: Map[Int, Int], vs: Map[Int, Int],
-           ra: Map[Int, Int], rv: Map[Int, Int] ::
-      half(s, e, as, vs) && own(loc(hdr1).blk, e) && own(loc(hdr2).blk, s) &&
-      addr_slots(ra) && val_slots(rv) &&
-      0 <= s && s <= e && e <= s + logsz && logged(s, e, as, ra) && logged(s, e, vs, rv)
+    exists s: Int, e: Int, as: Map[Int, Int], vs: Map[Int, Int], b: Int,
+           rv: Map[Int, Int] ::
+      half(s, e, as, vs) && own(loc(hdr1).blk, b) && hdr1_end(b) == e &&
+      own(loc(hdr2).blk, s) && val_slots(rv) && 0 <= s && s <= e && e <= s + logsz &&
+      logged(s, e, as, hdr1_addrs(b)) && logged(s, e, vs, rv)
   }
 
-  // Volatile ghost state of a handle: the logger's end and its pending address and
-  // value blocks [e, pa_end) and [e, pv_end), written but not yet committed; the
-  // installer's start; lower bounds on both.
+  // The addresses in memory, diskAddrs.
+  field daddrs: Map[Int, Int]
+
+  inline pred same_slots(d: Map[Int, Int], r: Map[Int, Int]) {
+    forall i: Int :: {d[i]} 0 <= i && i < logsz ==> d[i] == r[i]
+  }
+
+  // Volatile ghost state of a handle: the logger's end, the header it last wrote, and its
+  // pending value blocks [e, pv_end), written but not yet committed; the installer's
+  // start; lower bounds on both.
   ghost field etok: Int
-  ghost field patok: Int
+  ghost field ghdr: Int
   ghost field pvtok: Int
-  ghost field pa: Map[Int, Int]
   ghost field pv: Map[Int, Int]
   ghost field stok: Int
   ghost field emon: AM
@@ -94,22 +113,23 @@ module Circ {
   inv circ_inv(c: Ref)
     crashes circ_crash() with c.ctok
   {
-    exists s: Int, e: Int, as: Map[Int, Int], vs: Map[Int, Int],
-           ra: Map[Int, Int], rv: Map[Int, Int],
-           pae: Int, pve: Int, xa: Map[Int, Int], xv: Map[Int, Int] ::
-      half(s, e, as, vs) && own(loc(hdr1).blk, e) && own(loc(hdr2).blk, s) &&
-      addr_slots(ra) && val_slots(rv) &&
-      0 <= s && s <= e && e <= pae && pae <= s + logsz && e <= pve && pve <= s + logsz &&
-      logged(s, e, as, ra) && logged(s, e, vs, rv) &&
-      logged(e, pae, xa, ra) && logged(e, pve, xv, rv) &&
-      own(c.etok, e, 0.5) && own(c.patok, pae, 0.5) && own(c.pvtok, pve, 0.5) &&
-      own(c.pa, xa, 0.5) && own(c.pv, xv, 0.5) && own(c.stok, s, 0.5) &&
+    exists s: Int, e: Int, as: Map[Int, Int], vs: Map[Int, Int], b: Int,
+           rv: Map[Int, Int], pve: Int, xv: Map[Int, Int] ::
+      half(s, e, as, vs) && own(loc(hdr1).blk, b) && hdr1_end(b) == e &&
+      own(loc(hdr2).blk, s) && val_slots(rv) &&
+      0 <= s && s <= e && e <= pve && pve <= s + logsz &&
+      logged(s, e, as, hdr1_addrs(b)) && logged(s, e, vs, rv) && logged(e, pve, xv, rv) &&
+      own(c.etok, e, 0.5) && own(c.ghdr, b, 0.5) && own(c.pvtok, pve, 0.5) &&
+      own(c.pv, xv, 0.5) && own(c.stok, s, 0.5) &&
       own(c.emon, auth_frag(e, e)) && own(c.smon, auth_frag(s, s))
   }
 
+  // The logger's state: diskAddrs holds the header's addresses.
   inline pred end_is(c: Ref, e: Int) {
-    own(c.etok, e, 0.5) && own(c.patok, e, 0.5) && own(c.pvtok, e, 0.5) &&
-    (exists xa: Map[Int, Int], xv: Map[Int, Int] :: own(c.pa, xa, 0.5) && own(c.pv, xv, 0.5))
+    own(c.etok, e, 0.5) && own(c.pvtok, e, 0.5) &&
+    (exists b: Int, d: Map[Int, Int], xv: Map[Int, Int] ::
+       own(c.ghdr, b, 0.5) && own(c.daddrs, d) && same_slots(d, hdr1_addrs(b)) &&
+       own(c.pv, xv, 0.5))
   }
 
   inline pred start_is(c: Ref, s: Int) {
@@ -128,8 +148,8 @@ module Circ {
     { p: Int :: e <= p && p < e + n ? x[p - e] : m[p] }
   }
 
-  // The logger: writes the n updates into free slots, then commits them at the end
-  // header's write.
+  // The logger: writes the n updates' values into free slots and their addresses into
+  // diskAddrs, then commits them at the header's write.
   proc append(c: Ref, e: Int, s0: Int, n: Int, xa: Map[Int, Int], xv: Map[Int, Int],
               implicit ghost s: Int, implicit ghost e1: Int,
               implicit ghost as: Map[Int, Int], implicit ghost vs: Map[Int, Int])
@@ -140,41 +160,38 @@ module Circ {
     atomic ensures circ_state(s, e1 + n, ext(as, e1, n, xa), ext(vs, e1, n, xv))
   {
     ghost val phi := bindAU();
+    ghost val b0: Int := c.ghdr;
     var k: Int := 0;
     while (k < n)
       invariant 0 <= k && k <= n && e + n <= s0 + logsz
       invariant circ_inv(c) && start_lb(c, s0)
-      invariant own(c.etok, e, 0.5) && own(c.patok, e + k, 0.5) && own(c.pvtok, e + k, 0.5)
-      invariant exists ya: Map[Int, Int], yv: Map[Int, Int] ::
-        own(c.pa, ya, 0.5) && own(c.pv, yv, 0.5) &&
-        (forall q: Int :: e <= q && q < e + k ==> ya[q] == xa[q - e] && yv[q] == xv[q - e])
+      invariant own(c.etok, e, 0.5) && own(c.ghdr, b0, 0.5) && own(c.pvtok, e + k, 0.5)
+      invariant exists d: Map[Int, Int], yv: Map[Int, Int] ::
+        own(c.daddrs, d) && own(c.pv, yv, 0.5) &&
+        (forall p: Int :: {d[slot(p)]} e + k - logsz <= p && p < e ==>
+           d[slot(p)] == hdr1_addrs(b0)[slot(p)]) &&
+        (forall q: Int :: e <= q && q < e + k ==> d[slot(q)] == xa[q - e] && yv[q] == xv[q - e])
     {
       val p: Int := e + k;
-      ghost var r0: Map[Int, Int];
       ghost var r1: Map[Int, Int];
 
-      unfold circ_inv(c)[r0 := ra, r1 := rv];
-      unfold addr_slots(r0);
-      Disk.write(la + slot(p), xa[k]);
-      fold addr_slots(r0[slot(p) := xa[k]]);
-      ghost val ya: Map[Int, Int] := c.pa;
-      c.pa := ya[p := xa[k]];
-      c.patok := p + 1;
-      fold circ_inv(c)[ra := r0[slot(p) := xa[k]], rv := r1];
-
-      unfold circ_inv(c)[r0 := ra, r1 := rv];
+      unfold circ_inv(c)[r1 := rv];
       unfold val_slots(r1);
-      Disk.write(lv + slot(p), xv[k]);
+      Disk.write(lstart + slot(p), xv[k]);
       fold val_slots(r1[slot(p) := xv[k]]);
       ghost val yv: Map[Int, Int] := c.pv;
       c.pv := yv[p := xv[k]];
       c.pvtok := p + 1;
-      fold circ_inv(c)[ra := r0, rv := r1[slot(p) := xv[k]]];
+      fold circ_inv(c)[rv := r1[slot(p) := xv[k]]];
 
+      val d: Map[Int, Int] := c.daddrs;
+      c.daddrs := d[slot(p) := xa[k]];
       k := k + 1;
     }
 
     // The commit point.
+    val d: Map[Int, Int] := c.daddrs;
+    val b: Int := hdr1_enc(e + n, d);
     unfold circ_inv(c);
     ghost var s2: Int;
     ghost var e2: Int;
@@ -182,11 +199,12 @@ module Circ {
     ghost var vs2: Map[Int, Int];
     s2, e2, as2, vs2 := openAU(phi);
     unfold circ_state(s2, e2, as2, vs2);
-    Disk.write(hdr1, e + n);
+    Disk.write(hdr1, b);
     loc(hdr1).ge := e + n;
     loc(hdr1).ga := ext(as2, e, n, xa);
     loc(hdr1).gv := ext(vs2, e, n, xv);
     c.etok := e + n;
+    c.ghdr := b;
     fpu(c.emon, auth_frag(e, e), auth_frag(e + n, e + n));
     fold circ_state(s2, e2 + n, ext(as2, e2, n, xa), ext(vs2, e2, n, xv));
     commitAU(phi, ());
@@ -252,37 +270,32 @@ module Circ {
     ensures forall p: Int :: s <= p && p < e ==> xa[p] == as[p] && xv[p] == vs[p]
     crashes circ_crash() && circ_state(s, e, as, vs)
   {
+    val b: Int := Disk.read(hdr1);
     s1 := Disk.read(hdr2);
-    e1 := Disk.read(hdr1);
+    e1 := hdr1_end(b);
+    val da: Map[Int, Int] := hdr1_addrs(b);
     unfold circ_state(s, e, as, vs);
     fold circ_state(s, e, as, vs);
-    ghost var r0: Map[Int, Int];
     ghost var r1: Map[Int, Int];
-    r0 :| addr_slots(r0);
     r1 :| val_slots(r1);
-    unfold addr_slots(r0);
     unfold val_slots(r1);
     var p: Int := s1;
     while (p < e1)
       invariant s1 <= p && p <= e1
-      invariant forall i: Int :: 0 <= i && i < logsz ==> own(loc(la + i).blk, r0[i])
-      invariant forall i: Int :: 0 <= i && i < logsz ==> own(loc(lv + i).blk, r1[i])
-      invariant forall q: Int :: s1 <= q && q < p ==> xa[q] == r0[slot(q)] && xv[q] == r1[slot(q)]
-      crashes addr_slots(r0) && val_slots(r1)
+      invariant forall i: Int :: 0 <= i && i < logsz ==> own(loc(lstart + i).blk, r1[i])
+      invariant forall q: Int :: s1 <= q && q < p ==> xa[q] == da[slot(q)] && xv[q] == r1[slot(q)]
+      crashes val_slots(r1)
     {
-      crash with { fold addr_slots(r0); fold val_slots(r1); }
-      val ya: Int := Disk.read(la + slot(p));
-      crash with { fold addr_slots(r0); fold val_slots(r1); }
-      val yv: Int := Disk.read(lv + slot(p));
-      xa := xa[p := ya];
+      crash with { fold val_slots(r1); }
+      val yv: Int := Disk.read(lstart + slot(p));
+      xa := xa[p := da[slot(p)]];
       xv := xv[p := yv];
       p := p + 1;
     }
-    fold addr_slots(r0);
     fold val_slots(r1);
-    c := new(etok: e1, patok: e1, pvtok: e1, pa: { q: Int :: 0 }, pv: { q: Int :: 0 }, stok: s1,
+    c := new(daddrs: da, etok: e1, ghdr: b, pvtok: e1, pv: { q: Int :: 0 }, stok: s1,
              emon: auth_frag(e1, e1), smon: auth_frag(s1, s1), ctok: true);
-    fold circ_inv(c)[ra := r0, rv := r1];
+    fold circ_inv(c)[rv := r1];
     crash with { crash from circ_inv(c); }
   }
 }
