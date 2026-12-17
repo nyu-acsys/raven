@@ -1,0 +1,311 @@
+// DaisyNFS's machine integers and their little-endian encoding (Machine, IntEncoding),
+// implemented by dafny_go/encoding, and the marshaling of uint64 sequences (Marshal).
+//
+// Assumed, as in DaisyNFS: the encoding functions and their laws.
+
+include "../gotxn/jrnl_spec.rav"
+
+module Machine {
+  inline func is_u64(x: Int) returns (r: Bool) {
+    0 <= x && x <= Bytes.u64_max
+  }
+
+  inline func is_u32(x: Int) returns (r: Bool) {
+    0 <= x && x <= 4294967295
+  }
+}
+
+module IntEncoding {
+  import Machine._
+  import Bytes.is_bytes
+  import Bytes.repeat
+
+  val u64_bytes: Int = 8
+  val u32_bytes: Int = 4
+
+  free func le_enc64(x: Int) returns (bs: Seq[Int])
+  free func le_dec64(bs: Seq[Int]) returns (x: Int)
+
+  free auto lemma le_enc64_bytes()
+    ensures forall x: Int :: {le_enc64(x)}
+      Seq.length(le_enc64(x)) == u64_bytes && is_bytes(le_enc64(x))
+
+  free auto lemma le_dec64_u64()
+    ensures forall bs: Seq[Int] :: {le_dec64(bs)} is_u64(le_dec64(bs))
+
+  free auto lemma lemma_le_enc_dec64()
+    ensures forall x: Int :: {le_dec64(le_enc64(x))}
+      is_u64(x) ==> le_dec64(le_enc64(x)) == x
+
+  free auto lemma lemma_le_dec_enc64()
+    ensures forall bs: Seq[Int] :: {le_enc64(le_dec64(bs))}
+      Seq.length(bs) == u64_bytes && is_bytes(bs) ==> le_enc64(le_dec64(bs)) == bs
+
+  free lemma lemma_enc_0()
+    ensures le_enc64(0) == repeat(0, 8)
+
+  lemma lemma_dec_0()
+    ensures le_dec64(repeat(0, 8)) == 0
+  {
+    lemma_enc_0();
+  }
+
+  free func le_enc32(x: Int) returns (bs: Seq[Int])
+  free func le_dec32(bs: Seq[Int]) returns (x: Int)
+
+  free auto lemma le_enc32_bytes()
+    ensures forall x: Int :: {le_enc32(x)}
+      Seq.length(le_enc32(x)) == u32_bytes && is_bytes(le_enc32(x))
+
+  free auto lemma le_dec32_u32()
+    ensures forall bs: Seq[Int] :: {le_dec32(bs)} is_u32(le_dec32(bs))
+
+  free auto lemma lemma_le_enc_dec32()
+    ensures forall x: Int :: {le_dec32(le_enc32(x))}
+      is_u32(x) ==> le_dec32(le_enc32(x)) == x
+
+  free lemma lemma_enc_32_0()
+    ensures le_enc32(0) == repeat(0, 4)
+
+  // bs[off:] with x's encoding at its start.
+  proc uint64_put(x: Int, off: Int, bs: Ref, implicit ghost d: Seq[Int])
+    requires Bytes.valid(bs, d) && is_u64(x) && 0 <= off &&
+      off + u64_bytes <= Seq.length(d)
+    ensures Bytes.valid(bs, d[..off] ++ le_enc64(x) ++ d[off + u64_bytes..])
+  {
+    val b: Seq[Int] := bs.Bytes.bytes;
+    bs.Bytes.bytes := b[..off] ++ le_enc64(x) ++ b[off + u64_bytes..];
+  }
+
+  proc uint64_get(bs: Ref, off: Int, implicit ghost d: Seq[Int])
+    returns (x: Int)
+    requires Bytes.valid(bs, d) && 0 <= off && off + u64_bytes <= Seq.length(d)
+    ensures Bytes.valid(bs, d) && x == le_dec64(d[off..off + u64_bytes])
+  {
+    val b: Seq[Int] := bs.Bytes.bytes;
+    x := le_dec64(b[off..off + u64_bytes]);
+  }
+
+  proc uint32_put(x: Int, off: Int, bs: Ref, implicit ghost d: Seq[Int])
+    requires Bytes.valid(bs, d) && is_u32(x) && 0 <= off &&
+      off + u32_bytes <= Seq.length(d)
+    ensures Bytes.valid(bs, d[..off] ++ le_enc32(x) ++ d[off + u32_bytes..])
+  {
+    val b: Seq[Int] := bs.Bytes.bytes;
+    bs.Bytes.bytes := b[..off] ++ le_enc32(x) ++ b[off + u32_bytes..];
+  }
+
+  proc uint32_get(bs: Ref, off: Int, implicit ghost d: Seq[Int])
+    returns (x: Int)
+    requires Bytes.valid(bs, d) && 0 <= off && off + u32_bytes <= Seq.length(d)
+    ensures Bytes.valid(bs, d) && x == le_dec32(d[off..off + u32_bytes])
+  {
+    val b: Seq[Int] := bs.Bytes.bytes;
+    x := le_dec32(b[off..off + u32_bytes]);
+  }
+}
+
+// DaisyNFS's Collections: replacing a segment of a sequence.
+module Collections {
+  // s with x from off on.
+  func splice(s: Seq[Int], off: Int, x: Seq[Int]) returns (r: Seq[Int]) {
+    s[..off] ++ x ++ s[off + Seq.length(x)..]
+  }
+
+  lemma splice_length(s: Seq[Int], off: Int, x: Seq[Int])
+    requires 0 <= off && off + Seq.length(x) <= Seq.length(s)
+    ensures Seq.length(splice(s, off, x)) == Seq.length(s)
+  {}
+
+  // Splicing x and then y right after it splices x ++ y.
+  lemma splice_app(s: Seq[Int], off: Int, x: Seq[Int], y: Seq[Int])
+    requires 0 <= off && off + Seq.length(x) + Seq.length(y) <= Seq.length(s)
+    ensures splice(splice(s, off, x), off + Seq.length(x), y) == splice(s, off, x ++ y)
+  {
+    assert splice(s, off, x)[..off + Seq.length(x)] == s[..off] ++ x;
+    assert splice(s, off, x)[off + Seq.length(x) + Seq.length(y)..] ==
+      s[off + Seq.length(x) + Seq.length(y)..];
+  }
+
+  // The segment at off of a splice there.
+  lemma splice_segment(s: Seq[Int], off: Int, x: Seq[Int])
+    requires 0 <= off && off + Seq.length(x) <= Seq.length(s)
+    ensures splice(s, off, x)[off..off + Seq.length(x)] == x
+  {}
+}
+
+module Marshal {
+  import Machine._
+  import IntEncoding._
+  import Bytes.repeat
+
+  proc uint64_decode(bs: Ref, off: Int, ghost x: Int, implicit ghost d: Seq[Int])
+    returns (x1: Int)
+    requires Bytes.valid(bs, d) && 0 <= off && off + 8 <= Seq.length(d) && is_u64(x)
+    requires d[off..off + 8] == le_enc64(x)
+    ensures Bytes.valid(bs, d) && x1 == x
+  {
+    x1 := uint64_get(bs, off);
+  }
+
+  proc uint32_decode(bs: Ref, off: Int, ghost x: Int, implicit ghost d: Seq[Int])
+    returns (x1: Int)
+    requires Bytes.valid(bs, d) && 0 <= off && off + 4 <= Seq.length(d) && is_u32(x)
+    requires d[off..off + 4] == le_enc32(x)
+    ensures Bytes.valid(bs, d) && x1 == x
+  {
+    x1 := uint32_get(bs, off);
+  }
+
+  // The encodings of xs, one after the other.
+  func seq_enc_uint64(xs: Seq[Int]) returns (bs: Seq[Int])
+    decreases Seq.length(xs)
+  {
+    Seq.length(xs) == 0 ? [] : le_enc64(xs[0]) ++ seq_enc_uint64(xs[1..])
+  }
+
+  lemma enc_uint64_len(xs: Seq[Int])
+    ensures Seq.length(seq_enc_uint64(xs)) == 8 * Seq.length(xs)
+    decreases Seq.length(xs)
+  {
+    if (Seq.length(xs) > 0) {
+      enc_uint64_len(xs[1..]);
+    }
+  }
+
+  lemma enc_uint64_bytes(xs: Seq[Int])
+    ensures Bytes.is_bytes(seq_enc_uint64(xs))
+    decreases Seq.length(xs)
+  {
+    if (Seq.length(xs) > 0) {
+      enc_uint64_bytes(xs[1..]);
+    }
+  }
+
+  // The k-th uint64 of bs.
+  func decode_uint64_seq_one(bs: Seq[Int], k: Int) returns (x: Int) {
+    le_dec64(bs[k * 8..(k + 1) * 8])
+  }
+
+  // The k-th encoding in seq_enc_uint64(xs) is xs[k]'s.
+  lemma enc_uint64_one(xs: Seq[Int], k: Int)
+    requires 0 <= k && k < Seq.length(xs)
+    ensures seq_enc_uint64(xs)[k * 8..(k + 1) * 8] == le_enc64(xs[k])
+    decreases Seq.length(xs)
+  {
+    enc_uint64_len(xs);
+    enc_uint64_len(xs[1..]);
+    if (k > 0) {
+      enc_uint64_one(xs[1..], k - 1);
+    }
+  }
+
+  // Replacing xs[k] replaces its encoding: C.splice.
+  lemma enc_uint64_modify_one(xs: Seq[Int], k: Int, x: Int)
+    requires 0 <= k && k < Seq.length(xs)
+    ensures seq_enc_uint64(xs[k := x]) ==
+      seq_enc_uint64(xs)[..k * 8] ++ le_enc64(x) ++ seq_enc_uint64(xs)[(k + 1) * 8..]
+    decreases Seq.length(xs)
+  {
+    enc_uint64_len(xs);
+    enc_uint64_len(xs[1..]);
+    enc_uint64_len(xs[k := x]);
+    if (k > 0) {
+      enc_uint64_modify_one(xs[1..], k - 1, x);
+      assert xs[k := x][1..] == xs[1..][k - 1 := x];
+      assert seq_enc_uint64(xs)[..k * 8] ==
+        le_enc64(xs[0]) ++ seq_enc_uint64(xs[1..])[..(k - 1) * 8];
+      assert seq_enc_uint64(xs)[(k + 1) * 8..] == seq_enc_uint64(xs[1..])[k * 8..];
+    } else {
+      assert xs[k := x][1..] == xs[1..];
+      assert seq_enc_uint64(xs)[8..] == seq_enc_uint64(xs[1..]);
+    }
+  }
+
+  // The uint64s of bs, eight bytes each.
+  func decode_uint64_seq(bs: Seq[Int]) returns (xs: Seq[Int])
+    decreases Seq.length(bs)
+  {
+    Seq.length(bs) < 8 ? [] : [le_dec64(bs[..8])] ++ decode_uint64_seq(bs[8..])
+  }
+
+  lemma decode_uint64_seq_len(bs: Seq[Int])
+    requires Seq.length(bs) % 8 == 0
+    ensures Seq.length(decode_uint64_seq(bs)) == Seq.length(bs) / 8
+    ensures forall i: Int :: {decode_uint64_seq(bs)[i]}
+      0 <= i && i < Seq.length(bs) / 8 ==> is_u64(decode_uint64_seq(bs)[i])
+    decreases Seq.length(bs)
+  {
+    if (Seq.length(bs) >= 8) {
+      decode_uint64_seq_len(bs[8..]);
+    }
+  }
+
+  lemma decode_encode_uint64_seq_id(xs: Seq[Int])
+    requires forall i: Int :: {xs[i]} 0 <= i && i < Seq.length(xs) ==> is_u64(xs[i])
+    ensures decode_uint64_seq(seq_enc_uint64(xs)) == xs
+    decreases Seq.length(xs)
+  {
+    enc_uint64_len(xs);
+    if (Seq.length(xs) > 0) {
+      decode_encode_uint64_seq_id(xs[1..]);
+      assert seq_enc_uint64(xs)[..8] == le_enc64(xs[0]);
+      assert seq_enc_uint64(xs)[8..] == seq_enc_uint64(xs[1..]);
+    }
+  }
+
+  lemma encode_decode_uint64_seq(bs: Seq[Int])
+    requires Seq.length(bs) % 8 == 0 && Bytes.is_bytes(bs)
+    ensures seq_enc_uint64(decode_uint64_seq(bs)) == bs
+    decreases Seq.length(bs)
+  {
+    if (Seq.length(bs) >= 8) {
+      encode_decode_uint64_seq(bs[8..]);
+      assert Bytes.is_bytes(bs[..8]);
+      assert bs == bs[..8] ++ bs[8..];
+    }
+  }
+
+  lemma decode_uint64_seq_one_spec(bs: Seq[Int], k: Int)
+    requires Seq.length(bs) % 8 == 0 && 0 <= k && k * 8 < Seq.length(bs)
+    ensures decode_uint64_seq_one(bs, k) == decode_uint64_seq(bs)[k]
+    decreases Seq.length(bs)
+  {
+    val rest: Seq[Int] := decode_uint64_seq(bs[8..]);
+    decode_uint64_seq_len(bs[8..]);
+    assert decode_uint64_seq(bs) == [le_dec64(bs[..8])] ++ rest;
+    if (k > 0) {
+      decode_uint64_seq_one_spec(bs[8..], k - 1);
+      assert bs[8..][(k - 1) * 8..k * 8] == bs[k * 8..(k + 1) * 8];
+      assert decode_uint64_seq(bs)[k] == rest[k - 1];
+    } else {
+      assert bs[0..8] == bs[..8];
+    }
+  }
+
+  lemma decode_uint64_seq_modify_one(bs: Seq[Int], k: Int, x: Int)
+    requires Seq.length(bs) % 8 == 0 && Bytes.is_bytes(bs) && 0 <= k &&
+      k * 8 < Seq.length(bs) && is_u64(x)
+    ensures decode_uint64_seq(Collections.splice(bs, k * 8, le_enc64(x))) ==
+      decode_uint64_seq(bs)[k := x]
+  {
+    val xs: Seq[Int] := decode_uint64_seq(bs);
+    decode_uint64_seq_len(bs);
+    encode_decode_uint64_seq(bs);
+    enc_uint64_modify_one(xs, k, x);
+    decode_encode_uint64_seq_id(xs[k := x]);
+  }
+
+  lemma zero_encode_seq_uint64(n: Int)
+    requires 0 <= n
+    ensures seq_enc_uint64(repeat(0, n)) == repeat(0, 8 * n)
+    decreases n
+  {
+    lemma_enc_0();
+    enc_uint64_len(repeat(0, n));
+    if (n > 0) {
+      zero_encode_seq_uint64(n - 1);
+      assert repeat(0, n)[1..] == repeat(0, n - 1);
+    }
+  }
+}

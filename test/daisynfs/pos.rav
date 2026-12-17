@@ -1,0 +1,169 @@
+// DaisyNFS's abstract block positions (IndirectPos): Pos(ino, Idx(k, IndOff(ilevel, j)))
+// is the block at offset j of indirection level ilevel below the inode's k-th block;
+// leaves, at the k-th block's full level, are data. Dafny's subset types are validity
+// functions here.
+
+include "super.rav"
+
+module Pow {
+  func pow(x: Int, k: Int) returns (p: Int)
+    decreases k
+  {
+    k <= 0 ? 1 : x * pow(x, k - 1)
+  }
+
+  lemma pow_pos(x: Int, k: Int)
+    requires 0 < x
+    ensures 0 < pow(x, k)
+    decreases k
+  {
+    if (k > 0) {
+      pow_pos(x, k - 1);
+    }
+  }
+
+  lemma pow_incr(x: Int, k1: Int, k2: Int)
+    requires 0 < x && 0 <= k1 && k1 <= k2
+    ensures pow(x, k1) <= pow(x, k2)
+    decreases k2
+  {
+    if (k1 < k2) {
+      pow_incr(x, k1, k2 - 1);
+      pow_pos(x, k2 - 1);
+    }
+  }
+
+  lemma pow_512()
+    ensures pow(512, 0) == 1 && pow(512, 1) == 512 && pow(512, 2) == 512 * 512 &&
+      pow(512, 3) == 512 * 512 * 512
+  {
+    assert pow(512, 1) == 512 * pow(512, 0);
+    assert pow(512, 2) == 512 * pow(512, 1);
+    assert pow(512, 3) == 512 * pow(512, 2);
+  }
+}
+
+module IndirectPos {
+  import Pow.pow
+
+  type IndOff = data {
+    case mk_ind_off(ilevel: Int, j: Int)
+  }
+
+  func ind_off_valid(o: IndOff) returns (r: Bool) {
+    0 <= o.ilevel && 0 <= o.j && o.j < pow(512, o.ilevel)
+  }
+
+  func direct() returns (o: IndOff) {
+    mk_ind_off(0, 0)
+  }
+
+  func off_parent(o: IndOff) returns (p: IndOff) {
+    mk_ind_off(o.ilevel - 1, o.j / 512)
+  }
+
+  func off_child(o: IndOff) returns (c: IndOff) {
+    mk_ind_off(1, o.j % 512)
+  }
+
+  // The inode's configuration: the indirection level of each of its 12 blocks.
+  val ilevels: Seq[Int] = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 2, 3]
+
+  val config_total: Int = 8 + 2 * 512 + 512 * 512 + 512 * 512 * 512
+
+  // config.total_to(k): the data blocks below the inode's first k blocks.
+  func total_to(k: Int) returns (t: Int) {
+    k <= 8 ? k : k == 9 ? 8 + 512 : k == 10 ? 8 + 2 * 512 :
+    k == 11 ? 8 + 2 * 512 + 512 * 512 : config_total
+  }
+
+  type Idx = data {
+    case mk_idx(k: Int, off: IndOff)
+  }
+
+  func idx_valid(i: Idx) returns (r: Bool) {
+    0 <= i.k && i.k < 12 && ind_off_valid(i.off) && i.off.ilevel <= ilevels[i.k]
+  }
+
+  func is_data(i: Idx) returns (r: Bool) {
+    0 <= i.k && i.k < 12 && i.off.ilevel == ilevels[i.k]
+  }
+
+  func from_inode(k: Int) returns (i: Idx) {
+    mk_idx(k, direct())
+  }
+
+  // The inode's logical block address of a data index.
+  func flat(i: Idx) returns (n: Int) {
+    total_to(i.k) + i.off.j
+  }
+
+  // The data index of the logical block address n.
+  func idx_from_flat(n: Int) returns (i: Idx) {
+    n < 8 ? mk_idx(n, direct()) :
+    n - 8 < 2 * 512 ? mk_idx(8 + (n - 8) / 512, mk_ind_off(1, (n - 8) % 512)) :
+    n - 8 - 2 * 512 < 512 * 512 ?
+      mk_idx(8 + 2, mk_ind_off(2, (n - 8 - 2 * 512) % (512 * 512))) :
+    mk_idx(8 + 3, mk_ind_off(3, n - 8 - 2 * 512 - 512 * 512))
+  }
+
+  lemma from_flat_valid(n: Int)
+    requires 0 <= n && n < config_total
+    ensures idx_valid(idx_from_flat(n)) && is_data(idx_from_flat(n))
+  {
+    Pow.pow_512();
+  }
+
+  lemma from_to_flat_id(n: Int)
+    requires 0 <= n && n < config_total
+    ensures flat(idx_from_flat(n)) == n
+  {
+  }
+
+  lemma from_flat_inj(n1: Int, n2: Int)
+    requires 0 <= n1 && n1 < config_total && 0 <= n2 && n2 < config_total
+    ensures idx_from_flat(n1) == idx_from_flat(n2) ==> n1 == n2
+  {
+    from_to_flat_id(n1);
+    from_to_flat_id(n2);
+  }
+
+  type Pos = data {
+    case mk_pos(ino: Int, idx: Idx)
+  }
+
+  func pos_valid(p: Pos) returns (r: Bool) {
+    idx_valid(p.idx)
+  }
+
+  func pos_ilevel(p: Pos) returns (l: Int) {
+    p.idx.off.ilevel
+  }
+
+  func pos_data(p: Pos) returns (r: Bool) {
+    is_data(p.idx)
+  }
+
+  func pos_from_flat(ino: Int, n: Int) returns (p: Pos) {
+    mk_pos(ino, idx_from_flat(n))
+  }
+
+  func parent(p: Pos) returns (q: Pos) {
+    mk_pos(p.ino, mk_idx(p.idx.k, off_parent(p.idx.off)))
+  }
+
+  func child(p: Pos) returns (o: IndOff) {
+    off_child(p.idx.off)
+  }
+
+  lemma parent_valid(p: Pos)
+    requires pos_valid(p) && pos_ilevel(p) > 0
+    ensures pos_valid(parent(p)) && !pos_data(parent(p)) &&
+      ind_off_valid(child(p)) && pos_ilevel(parent(p)) == pos_ilevel(p) - 1
+  {
+    val l: Int := pos_ilevel(p);
+    assert pow(512, l) == 512 * pow(512, l - 1);
+    Pow.pow_pos(512, l - 1);
+    Pow.pow_512();
+  }
+}

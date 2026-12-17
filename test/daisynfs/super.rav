@@ -1,0 +1,259 @@
+// DaisyNFS's static file-system configuration and disk layout (FsKinds): after the
+// journal's log, the superblock, the inode blocks, the data bitmaps and the data blocks.
+// The layout's kinds are the journal's kind schema.
+
+include "int_encoding.rav"
+
+module FsKinds : KindSchema {
+  import Machine._
+  import IntEncoding.le_enc64
+  import Bytes.repeat
+  import JrnlTypes.Addr
+  import JrnlTypes.addr
+  import Kinds.kind_size
+
+  type Super = data {
+    case mk_super(inode_blocks: Int, data_bitmaps: Int)
+  }
+
+  func num_inodes(s: Super) returns (n: Int) {
+    32 * s.inode_blocks
+  }
+
+  func num_data_blocks(s: Super) returns (n: Int) {
+    s.data_bitmaps * (4096 * 8)
+  }
+
+  // Prior to data, the disk holds 513 blocks for the journal, the superblock, then
+  // inode_blocks blocks of inodes, then data_bitmaps bitmaps of the data blocks.
+  val block_addr: Int = 513
+
+  func data_bitmap_start(s: Super) returns (n: Int) {
+    513 + 1 + s.inode_blocks
+  }
+
+  func data_start(s: Super) returns (n: Int) {
+    data_bitmap_start(s) + s.data_bitmaps
+  }
+
+  func disk_size(s: Super) returns (n: Int) {
+    data_start(s) + num_data_blocks(s)
+  }
+
+  func super_valid(s: Super) returns (r: Bool) {
+    0 < s.inode_blocks && 0 < s.data_bitmaps && disk_size(s) < Bytes.u64_max
+  }
+
+  // The static configuration: NUM_INODES, NUM_INODE_BLOCKS and NUM_DATA_BITMAPS.
+  val nr_inodes: Int = 19200
+  val nr_inode_blocks: Int = 600
+  val nr_data_bitmaps: Int = 200
+
+  func fs_super() returns (s: Super) {
+    mk_super(nr_inode_blocks, nr_data_bitmaps)
+  }
+
+  lemma super_size()
+    ensures num_inodes(fs_super()) == 19200 && num_inodes(fs_super()) == nr_inodes
+    ensures num_data_blocks(fs_super()) * 4096 / (1024 * 1024) == 25600
+  {}
+
+  lemma super_ok()
+    ensures super_valid(fs_super())
+  {}
+
+  val super_data_bitmap_start: Int = 513 + 1 + nr_inode_blocks
+  val super_num_data_blocks: Int = nr_data_bitmaps * (4096 * 8)
+  val super_data_start: Int = 513 + 1 + nr_inode_blocks + nr_data_bitmaps
+
+  lemma super_consts_ok()
+    ensures super_num_data_blocks == num_data_blocks(fs_super())
+    ensures super_data_bitmap_start == data_bitmap_start(fs_super())
+    ensures super_data_start == data_start(fs_super())
+  {}
+
+  type SuperBlock = data {
+    case mk_sb(info: Super, actual_blocks: Int)
+  }
+
+  // A random number: 0x5211cc92a57dd76b.
+  val magic: Int = 5913732715927951211
+
+  func sb_valid(sb: SuperBlock) returns (r: Bool) {
+    super_valid(sb.info) && is_u64(sb.actual_blocks)
+  }
+
+  func sb_enc(sb: SuperBlock) returns (bs: Seq[Int]) {
+    le_enc64(magic) ++ le_enc64(sb.info.inode_blocks) ++ le_enc64(sb.info.data_bitmaps) ++
+    le_enc64(sb.actual_blocks) ++ repeat(0, 4096 - 8 * 4)
+  }
+
+  // The superblock is a block.
+  lemma sb_enc_block(sb: SuperBlock)
+    ensures Seq.length(sb_enc(sb)) == 4096
+  {}
+
+  // Dafny's expect: a runtime check that stops the program if it fails.
+  free proc expect(c: Bool)
+    ensures c
+
+  // A block value; the components of a valid superblock are 64-bit.
+  proc sb_encode(sb: SuperBlock)
+    returns (b: Ref)
+    requires sb_valid(sb)
+    ensures Bytes.valid(b, sb_enc(sb))
+  {
+    b := Bytes.new_bytes(4096);
+    IntEncoding.uint64_put(magic, 0, b);
+    IntEncoding.uint64_put(sb.info.inode_blocks, 8, b);
+    IntEncoding.uint64_put(sb.info.data_bitmaps, 16, b);
+    IntEncoding.uint64_put(sb.actual_blocks, 24, b);
+  }
+
+  proc correct_magic(b: Ref, implicit ghost d: Seq[Int])
+    returns (ok: Bool)
+    requires Bytes.valid(b, d) && Bytes.is_bytes(d) && Seq.length(d) == 4096
+    ensures Bytes.valid(b, d) && ok == (d[0..8] == le_enc64(magic))
+  {
+    val m: Int := IntEncoding.uint64_get(b, 0);
+    ok := magic == m;
+  }
+
+  // Checks at runtime that the configuration has not changed.
+  proc sb_decode(b: Ref, ghost sb0: SuperBlock)
+    returns (sb: SuperBlock)
+    requires sb_valid(sb0) && Bytes.valid(b, sb_enc(sb0))
+    ensures Bytes.valid(b, sb_enc(sb0)) && sb == sb0 && sb.info == fs_super()
+  {
+    assert sb_enc(sb0)[0..8] == le_enc64(magic);
+    val m: Int := Marshal.uint64_decode(b, 0, magic);
+    if (m != magic) {
+      assert false;
+    }
+    assert sb_enc(sb0)[8..16] == le_enc64(sb0.info.inode_blocks);
+    val inode_blocks: Int := Marshal.uint64_decode(b, 8, sb0.info.inode_blocks);
+    expect(inode_blocks == nr_inode_blocks);
+    assert sb_enc(sb0)[16..24] == le_enc64(sb0.info.data_bitmaps);
+    val data_bitmaps: Int := Marshal.uint64_decode(b, 16, sb0.info.data_bitmaps);
+    expect(data_bitmaps == nr_data_bitmaps);
+    assert sb_enc(sb0)[24..32] == le_enc64(sb0.actual_blocks);
+    val actual_blocks: Int := Marshal.uint64_decode(b, 24, sb0.actual_blocks);
+    sb := mk_sb(mk_super(inode_blocks, data_bitmaps), actual_blocks);
+  }
+
+  // Inode numbers (Ino) and block numbers.
+  func ino_ok(ino: Int) returns (r: Bool) {
+    0 <= ino && ino < num_inodes(fs_super())
+  }
+
+  proc is_ino_ok(ino: Int)
+    returns (ok: Bool)
+    requires is_u64(ino)
+    ensures ok == ino_ok(ino)
+  {
+    ok := ino < nr_inodes;
+  }
+
+  func blkno_ok(bn: Int) returns (r: Bool) {
+    0 <= bn && bn < num_data_blocks(fs_super())
+  }
+
+  val super_blk_addr: Addr = addr(block_addr, 0)
+
+  func inode_blk(ino: Int) returns (bn: Int) {
+    513 + 1 + ino / 32
+  }
+
+  func is_inode_blk(bn: Int) returns (r: Bool) {
+    513 + 1 <= bn && bn < 513 + 1 + nr_inode_blocks
+  }
+
+  func data_alloc_blk(bn: Int) returns (b: Int) {
+    super_data_bitmap_start + bn / (4096 * 8)
+  }
+
+  func is_data_alloc_blk(bn: Int) returns (r: Bool) {
+    super_data_bitmap_start <= bn && bn < super_data_bitmap_start + nr_data_bitmaps
+  }
+
+  func inode_addr(ino: Int) returns (a: Addr) {
+    addr(inode_blk(ino), ino % 32 * 128 * 8)
+  }
+
+  func data_bit_addr(bn: Int) returns (a: Addr) {
+    addr(data_alloc_blk(bn), bn % (4096 * 8))
+  }
+
+  func data_blk(bn: Int) returns (a: Addr) {
+    addr(super_data_start + bn, 0)
+  }
+
+  func is_data_blk(bn: Int) returns (r: Bool) {
+    super_data_start <= bn
+  }
+
+  lemma inode_blk_ok(ino: Int)
+    requires ino_ok(ino)
+    ensures is_inode_blk(inode_blk(ino))
+  {}
+
+  lemma data_alloc_blk_ok(bn: Int)
+    requires blkno_ok(bn)
+    ensures is_data_alloc_blk(data_alloc_blk(bn))
+  {}
+
+  lemma inode_addr_inj(ino: Int, ino1: Int)
+    requires ino_ok(ino) && ino_ok(ino1) && inode_addr(ino) == inode_addr(ino1)
+    ensures ino == ino1
+  {}
+
+  // The inodes, bits and data blocks are apart.
+  lemma inode_addr_disjoint(ino: Int, bn: Int)
+    requires ino_ok(ino) && blkno_ok(bn)
+    ensures inode_addr(ino) != data_bit_addr(bn) && inode_addr(ino) != data_blk(bn)
+  {}
+
+  lemma data_bit_addr_disjoint(bn: Int, bn1: Int)
+    requires blkno_ok(bn) && blkno_ok(bn1)
+    ensures data_bit_addr(bn) != data_blk(bn1)
+  {}
+
+  // fs_kinds: the superblock and the data blocks are whole blocks, and the bitmaps bits.
+  func kind(b: Int) returns (sz: Int) {
+    b == block_addr ? kind_size(Kinds.kind_block) :
+    is_inode_blk(b) ? kind_size(Kinds.kind_inode) :
+    is_data_alloc_blk(b) ? kind_size(Kinds.kind_bit) :
+    super_data_start <= b && b < disk_size(fs_super()) ? kind_size(Kinds.kind_block) : 0
+  }
+}
+
+// The layout's objects in the journal: in_data and their sizes.
+module FsObjs {
+  module Objs = Objs[FsKinds]
+  import Objs.obj
+  import Objs.flat
+  import FsKinds._
+
+  lemma super_block_inbounds()
+    ensures obj(flat(super_blk_addr.blkno, super_blk_addr.off))
+    ensures kind(super_blk_addr.blkno) == 4096 * 8
+  {}
+
+  lemma blkno_bit_inbounds(bn: Int)
+    requires blkno_ok(bn)
+    ensures obj(flat(data_bit_addr(bn).blkno, data_bit_addr(bn).off))
+    ensures kind(data_bit_addr(bn).blkno) == 1
+  {}
+
+  lemma inode_inbounds(ino: Int)
+    requires ino_ok(ino)
+    ensures obj(flat(inode_addr(ino).blkno, inode_addr(ino).off))
+    ensures kind(inode_addr(ino).blkno) == 8 * 128
+  {}
+
+  lemma datablk_inbounds(bn: Int)
+    requires blkno_ok(bn)
+    ensures obj(flat(data_blk(bn).blkno, data_blk(bn).off))
+    ensures kind(data_blk(bn).blkno) == 8 * 4096
+  {}
+}

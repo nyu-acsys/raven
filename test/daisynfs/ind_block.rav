@@ -1,0 +1,73 @@
+// DaisyNFS's indirect blocks (IndBlocks): 512 block numbers, encoded as uint64s.
+
+include "int_encoding.rav"
+
+module IndBlocks {
+  import Machine._
+  import IntEncoding._
+  import Marshal._
+  import Collections.splice
+  import Bytes.repeat
+  import Bytes.is_bytes
+  import JrnlTypes.is_block
+
+  // IndBlknos.Valid, with its uint64 elements.
+  inline func valid(s: Seq[Int]) returns (r: Bool) {
+    Seq.length(s) == 512 && (forall i: Int :: {s[i]} 0 <= i && i < 512 ==> is_u64(s[i]))
+  }
+
+  func zero() returns (s: Seq[Int]) {
+    repeat(0, 512)
+  }
+
+  func block_has_blknos(b: Seq[Int], blknos: Seq[Int]) returns (r: Bool) {
+    b == seq_enc_uint64(blknos)
+  }
+
+  lemma zero_block_blknos()
+    ensures block_has_blknos(repeat(0, 4096), zero())
+  {
+    zero_encode_seq_uint64(512);
+  }
+
+  func to_blknos(bs: Seq[Int]) returns (blknos: Seq[Int]) {
+    decode_uint64_seq(bs)
+  }
+
+  // to_blknos's postcondition.
+  lemma to_blknos_spec(bs: Seq[Int])
+    requires is_block(bs) && is_bytes(bs)
+    ensures valid(to_blknos(bs)) && block_has_blknos(bs, to_blknos(bs))
+  {
+    decode_uint64_seq_len(bs);
+    encode_decode_uint64_seq(bs);
+  }
+
+  lemma to_blknos_zero()
+    ensures to_blknos(repeat(0, 4096)) == zero()
+  {
+    zero_encode_seq_uint64(512);
+    decode_encode_uint64_seq_id(zero());
+  }
+
+  proc decode_one(bs: Ref, k: Int, implicit ghost d: Seq[Int])
+    returns (bn: Int)
+    requires Bytes.valid(bs, d) && is_block(d) && 0 <= k && k < 512
+    ensures Bytes.valid(bs, d) && bn == to_blknos(d)[k]
+  {
+    bn := uint64_get(bs, k * 8);
+    decode_uint64_seq_one_spec(d, k);
+  }
+
+  proc modify_one(bs: Ref, k: Int, bn: Int, implicit ghost d: Seq[Int])
+    requires Bytes.valid(bs, d) && is_block(d) && is_bytes(d) && 0 <= k && k < 512
+    requires is_u64(bn)
+    ensures Bytes.valid(bs, splice(d, k * 8, le_enc64(bn)))
+    ensures is_block(splice(d, k * 8, le_enc64(bn)))
+    ensures to_blknos(splice(d, k * 8, le_enc64(bn))) == to_blknos(d)[k := bn]
+  {
+    decode_uint64_seq_modify_one(d, k, bn);
+    Collections.splice_length(d, k * 8, le_enc64(bn));
+    uint64_put(bn, k * 8, bs);
+  }
+}
