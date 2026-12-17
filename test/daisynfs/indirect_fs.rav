@@ -397,9 +397,8 @@ module FsState {
     requires forall a: Int :: {mg1[a]} held(s, a) ==> mg1[a] == mg[a]
     ensures committed(s1, mg1)
     ensures forall bn: Int :: {cowned(s1, mg1, bn)}
-      cowned(s1, mg1, bn) == cowned(s, mg, bn)
-    ensures forall bn: Int :: {cowned(s1, mg1, bn)}
-      cowned(s1, mg1, bn) ==> owner(s1, mg1, bn) == owner(s, mg, bn)
+      cowned(s1, mg1, bn) == cowned(s, mg, bn) &&
+      (cowned(s, mg, bn) ==> owner(s1, mg1, bn) == owner(s, mg, bn))
   {
     assert forall bn: Int :: {cowned(s1, mg1, bn)}
       cowned(s1, mg1, bn) == cowned(s, mg, bn) &&

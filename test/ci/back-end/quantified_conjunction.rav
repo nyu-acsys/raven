@@ -1,0 +1,24 @@
+free func tag(x: Int) returns (r: Int)
+free func valid(x: Int) returns (r: Bool)
+
+// Only the first conjunct supplies the term that triggers the fact about valid.
+lemma preserve()
+  requires forall x: Int :: {tag(x)} tag(x) == 1 && valid(x)
+  ensures forall x: Int :: {tag(x)} tag(x) == 1 && valid(x)
+{}
+
+// A guard and an enclosing spatial conjunction still leave the same pure goal.
+field payload: Int
+proc guarded(p: Ref)
+  requires own(p.payload, 0)
+  requires forall x: Int :: {tag(x)} x >= 0 ==> tag(x) == 1 && valid(x)
+  ensures own(p.payload, 0) &&
+    (forall x: Int :: {tag(x)} x >= 0 ==> tag(x) == 1 && valid(x))
+{}
+
+// A spatial conjunct under the quantifier must still transfer ownership.
+free func marked(p: Ref) returns (r: Bool)
+proc mixed()
+  requires forall p: Ref :: {marked(p)} p != null ==> marked(p) && own(p.payload, 0)
+  ensures forall p: Ref :: {marked(p)} p != null ==> marked(p) && own(p.payload, 0)
+{}

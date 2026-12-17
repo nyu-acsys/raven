@@ -1,0 +1,8 @@
+free func tag(x: Int) returns (r: Int)
+free func valid(x: Int) returns (r: Bool)
+
+// The trigger term is available but the second conjunct does not follow.
+lemma missing_fact()
+  requires forall x: Int :: {tag(x)} tag(x) == 1
+  ensures forall x: Int :: {tag(x)} tag(x) == 1 && valid(x)
+{}

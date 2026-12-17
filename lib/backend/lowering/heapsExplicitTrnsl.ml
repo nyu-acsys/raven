@@ -2425,8 +2425,8 @@ module TrnslExhale = struct
       (expr : expr) : Stmt.t Rewriter.t =
     conjunct_counter := 0;
     let universal_quants = { univ_vars = []; triggers = []; context = []; ambient } in
-    ParseAssertionLang.parse_a ?cmnt ?spec_error ?spec_source ~loc ~universal_quants []
-      expr ~parse_a0:trnsl_exhale_a0
+    ParseAssertionLang.parse_a ~keep_triggered_conjunctions:true ?cmnt ?spec_error
+      ?spec_source ~loc ~universal_quants [] expr ~parse_a0:trnsl_exhale_a0
 
   and trnsl_exhale_a0 ?cmnt ?(spec_error = []) ?spec_source ~loc
       (universal_quants : universal_quants) (conds : conditions) (expr : expr) :

@@ -1,9 +1,7 @@
 17 dec, 2026:
-- [ ] Keep trigger terms when splitting a quantified conjunction in a postcondition:
-    `ensures forall x :: {t(x)} A(x) && B(x)` is checked as two quantifiers with the
-    trigger `t(x)`, and the check of `B` alone lacks the term `t(x)`, so a fact the body
-    proved with that trigger is not used (`owner_same` in
-    `test/daisynfs/indirect_fs.rav` states the conjuncts separately).
+- [x] Keep pure conjunctions together when checking explicitly triggered quantified
+    postconditions. Splitting can leave a goal without the term that triggers a
+    needed fact (see `owner_same` in `test/daisynfs/indirect_fs.rav`).
 - [ ] Bound the unfolding of recursive function definitions: the definitional axiom of
     a recursive `func` (e.g. `Pow.pow`, a former recursive `to_blkno`) triggers on every
     application and creates the application at the recursive argument, an unbounded
