@@ -2041,6 +2041,46 @@ let rec existentials (expr : expr) =
   | Binder (_, _, _, e, _) -> existentials e
   | App (_, es, _) -> List.concat_map es ~f:existentials
 
+(** [expr] with the existentials that share a name with a variable of the resources [held]
+    renamed apart, since their values may become the existentials' witnesses. *)
+let rename_existentials_apart ~(held : held list) (expr : expr) : expr Rewriter.t =
+  let open Rewriter.Syntax in
+  let avoid =
+    List.concat_map held ~f:(fun h -> List.map (h.atom :: h.guards) ~f:Expr.local_vars)
+    |> Set.union_list (module Ident)
+  in
+  let rename_decl (vd : var_decl) =
+    if not (Set.mem avoid vd.var_name) then Rewriter.return (vd, None)
+    else
+      let fresh = { vd with var_name = Ident.fresh vd.var_loc vd.var_name.ident_name } in
+      let+ _ =
+        Rewriter.introduce_symbol
+          (Module.VarDef { var_decl = fresh; var_init = None; var_is_free = NotFree })
+      in
+      (fresh, Some (QualIdent.from_ident vd.var_name, Expr.from_var_decl fresh))
+  in
+  let rec rename (expr : expr) =
+    match expr with
+    | Binder (Exists, vds, trgs, e, attr) ->
+        let* renamed = Rewriter.List.map vds ~f:rename_decl in
+        let substitution =
+          Map.of_alist_exn (module QualIdent) (List.filter_map renamed ~f:snd)
+        in
+        let+ e = rename e in
+        let trgs =
+          List.map trgs ~f:(List.map ~f:(fun t -> Expr.alpha_renaming t substitution))
+        in
+        Binder
+          (Exists, List.map renamed ~f:fst, trgs, Expr.alpha_renaming e substitution, attr)
+    | Binder (b, vds, trgs, e, attr) ->
+        let+ e = rename e in
+        Binder (b, vds, trgs, e, attr)
+    | App (c, es, attr) ->
+        let+ es = Rewriter.List.map es ~f:rename in
+        App (c, es, attr)
+  in
+  if Set.is_empty avoid then Rewriter.return expr else rename expr
+
 (** [stmt], a basic statement, with the witnesses of its existentials computed if it is an
     exhale or assertion, where [follows_assert] is the assertion right before it, if any,
     and [held] the resources held before it. *)
@@ -2099,6 +2139,7 @@ let rec rewrite_one ~follows_assert ~held (stmt : Stmt.t) : Stmt.t Rewriter.t =
                       (Loc.start_line fallback.var_loc);
                 }) )
       in
+      let* exhale_expr = rename_existentials_apart ~held exhale_expr in
       (* The existentials of an exhale that matches up with the assertion before it are
          those of the assertion, as the heap translation finds for those not abstracted. *)
       let* printers = Rewriter.current_printers in
@@ -2162,7 +2203,8 @@ let rec rewrite_one ~follows_assert ~held (stmt : Stmt.t) : Stmt.t Rewriter.t =
 
       Rewriter.return (Stmt.mk_block_stmt ~loc (wtns_specs_stmts @ [ exhale_stmt ]))
   | Basic (Spec (Assert, spec)) ->
-      let+ stmt, _, _ = rewrite_assert ~held stmt spec in
+      let* spec_form = rename_existentials_apart ~held spec.spec_form in
+      let+ stmt, _, _ = rewrite_assert ~held stmt { spec with spec_form } in
       stmt
   | Basic (Bind bind_desc) ->
       let+ stmt, _ = rewrite_bind ~held stmt bind_desc in

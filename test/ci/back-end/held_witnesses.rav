@@ -82,3 +82,42 @@ module Pairs {
     fold pair(a, b);
   }
 }
+
+// A variable named like the existential it witnesses.
+module Clash {
+  field f: Int
+
+  pred inner(r: Ref, v: Int, n: Int) {
+    own(r.f, n)
+  }
+
+  pred outer(t: Ref, n: Int) {
+    exists v: Int :: inner(t, v, n)
+  }
+
+  proc step(r: Ref, n: Int, implicit ghost v: Int)
+    requires inner(r, v, n)
+    ensures inner(r, v, n + 1)
+  {
+    unfold inner(r, v, n);
+    r.f := n + 1;
+    fold inner(r, v, n + 1);
+  }
+
+  proc folded(t: Ref)
+    requires outer(t, 0)
+    ensures outer(t, 1)
+  {
+    unfold outer(t, 0)[ghost val v := v];
+    step(t, 0, v);
+    fold outer(t, 1);
+  }
+
+  proc asserted(t: Ref)
+    requires outer(t, 0)
+  {
+    unfold outer(t, 0)[ghost val v := v];
+    step(t, 0, v);
+    assert exists v: Int :: inner(t, v, 1);
+  }
+}

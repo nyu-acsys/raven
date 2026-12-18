@@ -44,6 +44,7 @@ All notable changes to this project will be documented in this file.
 - `--extension auto` no longer fails on a loop with a `decreases` clause.
 - A failed check that carries no error message is reported instead of passing silently.
 - Every included file follows the files it includes, even when another include reaches them first.
+- A held instance's argument witnesses an existential of the same name, such as one an unfold bound to a variable.
 
 ## [1.8.0] - 2026-12-12
 
