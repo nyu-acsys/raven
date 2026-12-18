@@ -115,27 +115,26 @@ module ArrayUtils[E: Library.Type] {
     ensures arr(a, m) && arr(b, m) && length(a) == length(b)
   {
     b := alloc(length(a), E.default);
-    assert length(b) == length(a);
-    unfold arr(b);
-
     var i := 0;
 
     while (i < length(a))
       invariant 0 <= i <= length(a) && length(a) == length(b)
-      invariant arr(a, m)
-      invariant forall j: Int :: {m[j]} 0 <= j < i ==> own(b[j], m[j])
-      invariant forall j: Int :: i <= j < length(b) ==> own(b[j], E.default)
+      invariant arr(a, m) && arr(b, map_copy(default_map, m, 0, 0, i))
     {
       unfold arr(a);
       var x := a[i];
       fold arr(a, m);
+      unfold arr(b, map_copy(default_map, m, 0, 0, i));
+      assert own(b[i], map_copy(default_map, m, 0, 0, i)[i]);
       b[i] := x;
+      fold arr(b, map_copy(default_map, m, 0, 0, i)[i := x]);
+      assert map_copy(default_map, m, 0, 0, i)[i := x] ==
+        map_copy(default_map, m, 0, 0, i + 1);
       i := i + 1;
     }
     unfold arr(a);
     fold arr(a, m);
-    assert length(a) == length(b);
-    fold arr(b, m);
+    assert map_copy(default_map, m, 0, 0, i) == m;
   }
 
   func set_of_map(m: Map[Int, E], i: Int, j: Int) returns (res: Set[E])
@@ -250,10 +249,10 @@ module ArrayUtils[E: Library.Type] {
     {
       unfold arr(a, amap);
       var tmp: E := a[src + i];
+      assert tmp == amap[src + i];
       fold arr(a, amap);
       unfold arr(b, map_copy(bmap, amap, src, dst, i));
-      
-      
+      assert own(b[dst + i], map_copy(bmap, amap, src, dst, i)[dst + i]);
       b[dst + i] := tmp;
       ghost var m: Map[Int, E] := map_copy(bmap, amap, src, dst, i + 1);
       assert m == map_copy(bmap, amap, src, dst, i)[dst + i := tmp];

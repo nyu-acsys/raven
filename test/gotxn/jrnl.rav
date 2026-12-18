@@ -1270,12 +1270,9 @@ module Obj[K: KindSchema] {
 module Views : Library.Type {
   free rep type T
 
-  free func cell(v: T, a: Int) returns (r: Ref)
-  free func handle(r: Ref) returns (v: T)
-  free func addr(r: Ref) returns (a: Int)
+  module C = Library.Cells[T]
 
-  free auto axiom all_diff()
-    ensures forall v: T, a: Int :: {cell(v, a)} handle(cell(v, a)) == v && addr(cell(v, a)) == a
+  inline func cell(v: T, a: Int) returns (r: Ref) { C.loc(v, a) }
 
   ghost field ov: Int
 

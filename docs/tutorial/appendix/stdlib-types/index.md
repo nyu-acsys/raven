@@ -183,7 +183,10 @@ of heap cells, one per index, each holding an entry of type `E` in its field `va
 distinct arrays, have distinct cells. This is what lets an iterated separating conjunction like
 the one in `arr` own all of them at once ({{ref sec:addressing}}). A `Ref` can't be
 constructed in Raven, so this fact can't be proved. Like `alloc`, it is an axiom of the standard
-library, which you can rely on instead of stating it yourself.
+library, which you can rely on instead of stating it yourself. It comes from `Library.Cells[A]`,
+whose `loc(a, i)` gives distinct cells for distinct pairs of a value of `A` and an index.
+Instantiate it yourself, e.g. as `Cells[()]`, for a family of cells that carries fields of your
+own.
 
 You access entries by indexing, as with maps. `x := a[i]` reads the entry at index `i`,
 `a[i] := v` writes it, and `own(a[i], v)` owns it. These are short for `x := loc(a, i).value`,

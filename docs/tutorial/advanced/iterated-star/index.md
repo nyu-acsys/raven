@@ -37,11 +37,12 @@ The shelf is an array from the standard library, `Counts = Library.Array[Int]`
 and `length(s)` is the number of entries. The entry `s[i]` at index `i` is the `value` field of a
 cell, a `Ref` written `loc(s, i)`. Since `s[i]` is not an expression, the trigger `{loc(s, i)}`
 in `shelfInv` names the cell instead. `loc` isn't defined in terms of anything else, since there's no way to construct a `Ref`
-in Raven. Instead, the library states an axiom:
+in Raven. Instead, the library module `Library.Cells[A]`, on which arrays are built, states an
+axiom:
 
 ```raven
 free auto axiom all_diff()
-  ensures forall a: T, i: Int :: {loc(a, i)} first(loc(a, i)) == a && second(loc(a, i)) == i
+  ensures forall a: A, i: Int :: {loc(a, i)} first(loc(a, i)) == a && second(loc(a, i)) == i
 ```
 
 `first`/`second` are left inverses of `loc`: given `loc(s, i)`, you can always recover the
@@ -105,8 +106,8 @@ writing your own axiom, using `all_diff` as a template. Every axiom you add is o
 Raven trusts without proof, and the injectivity of an addressing scheme is exactly the kind of
 fact that's easy to state incorrectly in a way that's hard to notice (an inconsistent axiom
 silently lets *anything* be proved). If you need array-like addressing, use `Library.Array`
-instead. Its injective addressing is part of Raven's trusted base, stated once rather than anew
-in every proof that needs it.
+instead, or `Library.Cells` for cells with fields of your own. Their injective addressing is part
+of Raven's trusted base, stated once rather than anew in every proof that needs it.
 
 ## Exercise
 

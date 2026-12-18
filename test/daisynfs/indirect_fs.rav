@@ -14,10 +14,9 @@ include "pos.rav"
 
 // One durable ghost location per block number, with the block's ghost value.
 module FsGhost {
-  free func bnum(r: Ref) returns (bn: Int)
+  module C = Library.Cells[()]
 
-  free func loc(bn: Int) returns (r: Ref)
-    ensures bnum(r) == bn
+  inline func loc(bn: Int) returns (r: Ref) { C.loc((), bn) }
 
   durable ghost field bv: Seq[Int]
 }

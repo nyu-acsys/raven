@@ -210,7 +210,7 @@ type checker's point of view, that's exactly what such a `:|` would be doing.
 
 An **`auto lemma`** or **`auto axiom`** doesn't need to be invoked with an explicit ghost
 statement. Raven asserts it automatically wherever a term it mentions appears. `all_diff` in
-`Library.Array`, on which `shelf_of_counters.rav` relies, is one example. Because it's asserted
+`Library.Cells`, on which `Library.Array` and `shelf_of_counters.rav` rely, is one example. Because it's asserted
 unconditionally wherever it applies, its entire `requires`/`ensures` has to be **pure**. That
 means no `own`, no calls to a `pred` or `proc`, and nothing that inspects or manipulates a
 resource. Raven rejects an `auto lemma` whose contract isn't pure (`This specification of auto

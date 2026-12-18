@@ -1,11 +1,10 @@
 // The disk model: synchronous, with physically atomic block reads and writes.
 
 module Disk {
-  // One durable location per address; injective through its inverse.
-  free func addr(r: Ref) returns (a: Int)
+  module C = Library.Cells[()]
 
-  free func loc(a: Int) returns (r: Ref)
-    ensures addr(r) == a
+  // One durable location per address.
+  inline func loc(a: Int) returns (r: Ref) { C.loc((), a) }
 
   durable field blk: Int
 
