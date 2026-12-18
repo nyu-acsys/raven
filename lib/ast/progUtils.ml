@@ -234,8 +234,9 @@ let tp_mod_ident_prefix = "TypeMod$$"
 
 (** [id], named for a module wrapping [tp], shown as [tp], which it stands for as a type
     through its rep type [rep]. *)
-let with_type_display ~(rep : ident) (tp : AstDef.type_expr) (id : ident) : ident =
-  Ident.with_display ~text:(AstDef.Type.to_string_user tp) ~rep:(Ident.name rep) id
+let with_type_display ?(to_string = AstDef.Type.to_string_user) ~(rep : ident)
+    (tp : AstDef.type_expr) (id : ident) : ident =
+  Ident.with_display ~text:(to_string tp) ~rep:(Ident.name rep) id
 
 (** Introduces a module implementing Library.ValueConstraint for the field [field_name]
     with values of type [tp] and the constraint [constr]: its `holds(x)` is `constr(x)`.
@@ -1036,11 +1037,12 @@ let structural_qid_key qi =
          [ Ident.name id; Int.to_string id.Ident.ident_num ]))
 
 let canonical_type_key =
+  let type_ext_to_name tag = canonical_module_name "X" [ AstDef.Type.type_ext_key tag ] in
   let _, _, _, _, _, _, _, _, _, to_string =
     AstDef.Type.make_printers_with ~names:AstDef.SourceNames.default
       ~qual_ident_to_string:structural_qid_key
-      ~pr_type_ext:AstDef.Type.default_pr_type_ext
-      ~type_ext_to_name:AstDef.Type.default_type_ext_to_name
+      ~pr_type_ext:(AstDef.Type.pr_type_ext_with_name type_ext_to_name)
+      ~type_ext_to_name
   in
   to_string
 
@@ -1060,10 +1062,12 @@ let intros_rep_module ~(loc : location) ?scope
     ~(f : AstDef.Module.symbol -> AstDef.Module.symbol t)
     ~(interface_qual_ident : qual_ident) ~(rep_ident : ident) (tp : AstDef.type_expr) :
     qual_ident t =
+  let open Rewriter.Syntax in
+  let* printers = Rewriter.current_printers in
   let mod_decl =
     let mod_name =
       Ident.make loc (rep_module_name_string ~interface_qual_ident tp) 0
-      |> with_type_display ~rep:rep_ident tp
+      |> with_type_display ~to_string:printers.type_to_string_user ~rep:rep_ident tp
     in
     {
       AstDef.Module.mod_decl_name = mod_name;
@@ -1323,18 +1327,6 @@ let non_rep_abstract_members ~(interface_qual_ident : qual_ident) ~(rep_ident : 
 let inherited_rep_module ~interface_qual_ident ~rep_ident ~reference_scope tp =
   let open Rewriter.Syntax in
   let* table = Rewriter.get_table in
-  let rec contains_extension (AstDef.Type.App (head, args, _)) =
-    let nested =
-      match head with
-      | AstDef.Type.TypeExt _ -> true
-      | Data (_, variants) ->
-          Base.List.exists variants ~f:(fun variant ->
-              Base.List.exists variant.AstDef.Type.variant_args ~f:(fun argument ->
-                  contains_extension argument.AstDef.Type.var_type))
-      | _ -> false
-    in
-    nested || Base.List.exists args ~f:contains_extension
-  in
   let canonical qi = SymbolTbl.identity ~preserve_abstract_owners:true qi table in
   let rec parents qi =
     if Base.List.is_empty (QualIdent.path qi) then []
@@ -1373,11 +1365,7 @@ let inherited_rep_module ~interface_qual_ident ~rep_ident ~reference_scope tp =
               Rewriter.Type.rewrite_qual_idents ~f:requalify representation
             in
             let* representation = !Rewriter.expand_type_expr_ref representation in
-            if
-              contains_extension representation
-              || contains_extension tp
-              || not (AstDef.Type.equal representation tp)
-            then return None
+            if not (AstDef.Type.equal representation tp) then return None
             else
               let candidate = QualIdent.append scope mod_decl_name in
               return
@@ -1432,10 +1420,11 @@ let get_or_intros_rep_module ~(loc : location)
   match existing with
   | Some mod_qi -> return mod_qi
   | None -> (
+      let* printers = Rewriter.current_printers in
       let canonical_qi =
         QualIdent.append reference_scope
           (Ident.make loc (rep_module_name_string ~interface_qual_ident tp) 0
-          |> with_type_display ~rep:rep_ident tp)
+          |> with_type_display ~to_string:printers.type_to_string_user ~rep:rep_ident tp)
       in
       let* resolve_result = Rewriter.resolve_opt canonical_qi in
       let* existing =
@@ -1452,7 +1441,6 @@ let get_or_intros_rep_module ~(loc : location)
             match missing with
             | [] -> return ()
             | _ :: _ ->
-                let* printers = Rewriter.current_printers in
                 let missing_str =
                   Base.List.map missing ~f:(fun (kind, id) ->
                       Printf.sprintf "%s `%s`" kind (Ident.to_string id))

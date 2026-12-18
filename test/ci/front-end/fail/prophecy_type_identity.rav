@@ -1,0 +1,31 @@
+lemma one(p: Proph[Int, 1]) {}
+lemma many(p: Proph[Int]) {}
+
+lemma expect_one(p: Proph[Int]) {
+  one(p);
+}
+
+lemma expect_many(q: Proph[Int, 1]) {
+  many(q);
+}
+
+lemma nested_one(p: Map[Int, Proph[Int, 1]]) {}
+lemma nested(p: Map[Int, Proph[Int]]) {
+  nested_one(p);
+}
+
+proc allocate() {
+  ghost var p: Proph[Int];
+  ghost var v: Int;
+  p, v := new Proph[Int, 1];
+}
+
+module Box[T: Library.Type] {
+  type Wrapped = data { case wrap(value: T.T) }
+}
+module One = Box[Proph[Int, 1]]
+module Many = Box[Proph[Int]]
+lemma accept(x: One.Wrapped) {}
+lemma wrapped(x: Many.Wrapped) {
+  accept(x);
+}

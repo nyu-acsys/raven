@@ -1,0 +1,21 @@
+module Box[E: Library.Type] : Library.Type {
+  rep type T = data { case box(value: E) }
+}
+
+interface Spec {
+  type Element
+  module Many = Box[Proph[Element]]
+  module One = Box[Proph[Element, 1]]
+}
+
+module Impl : Spec {
+  type Element = data { case element }
+}
+
+lemma many(x: Impl.Many.T) {
+  val y: Box[Proph[Impl.Element]] := x;
+}
+
+lemma one(x: Impl.One.T) {
+  val y: Box[Proph[Impl.Element, 1]] := x;
+}

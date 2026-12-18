@@ -6,7 +6,8 @@ let printers =
   Ast.Rewriter.printers_of_ext_hooks (Ext.to_ext_hooks (module Extension : ExtApi.Ext))
 
 let prophecy one_shot =
-  Ast.Type.mk_app (TypeExt (Ext.ProphecyExtInstance.ProphId one_shot)) [ Ast.Type.bool ]
+  let open Ext.ProphecyExtInstance in
+  Ast.Type.mk_app (TypeExt (if one_shot then ProphIdOne else ProphId)) [ Ast.Type.bool ]
 
 let print typ = Stdlib.Format.asprintf "%a" printers.pr_type typ
 

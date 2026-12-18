@@ -58,10 +58,8 @@ module ProphecyExt (Cont : Ext) = struct
     let proph_mod_ident_prefix = "ProphecyMod$"
   end
 
-  (* Type for Prophecy variables, parametric in the predicted element type. The bool
-     records whether this is a one-shot ([true]) or multi-shot ([false]) prophecy --
-     `Proph[T, 1]` vs `Proph[T]` at the surface level. *)
-  type Type.type_ext += ProphId of bool
+  (* Proph[T] and Proph[T, 1], respectively. *)
+  type Type.type_ext += ProphId | ProphIdOne
 
   (* Checked forms carry their resolved ghost field as a third internal operand.
      Multi-shot resolution also carries a typed length application naming its list
@@ -76,20 +74,19 @@ module ProphecyExt (Cont : Ext) = struct
     | CheckedNewProph of bool * type_expr
     | CheckedResolveProph of bool * type_expr
 
-  (* This is what type_expr in Raven look like.
-      The arguments to Type.mk_app in order:
-      - ~loc: location information in source code used for error printing
-      - ~ghost: indicates whether the type is a _ghost_ type, ie only part of proof, not the executable program.
-      - (TypeExt (ProphId one_shot)): This is a type construct `Type.constr`, used to annotate types. Specifically, `TypeExt` denotes an "extension" type.
-      - [typ]: The single type argument -- the type of the values this prophecy predicts.
-  *)
   let proph_id_type ~loc ~one_shot typ =
-    Type.mk_app ~loc ~ghost:true (TypeExt (ProphId one_shot)) [ typ ]
+    let tag = if one_shot then ProphIdOne else ProphId in
+    Type.mk_app ~loc ~ghost:true (TypeExt tag) [ typ ]
+
+  let prophecy_args = function
+    | Type.App (TypeExt ProphId, [ t ], _) -> Some (false, t)
+    | Type.App (TypeExt ProphIdOne, [ t ], _) -> Some (true, t)
+    | _ -> None
 
   let pr_type_ext ~names ~pr ppf type_ext args =
     match (type_ext, args) with
-    | ProphId one_shot, [ typ ] ->
-        Stdlib.Format.fprintf ppf "Proph[%a%s]" pr typ (if one_shot then ", 1" else "")
+    | ProphId, [ typ ] -> Stdlib.Format.fprintf ppf "Proph[%a]" pr typ
+    | ProphIdOne, [ typ ] -> Stdlib.Format.fprintf ppf "Proph[%a, 1]" pr typ
     | _ -> Cont.pr_type_ext ~names ~pr ppf type_ext args
 
   let source_expr = function
@@ -109,7 +106,9 @@ module ProphecyExt (Cont : Ext) = struct
 
   (* Standard pattern: match on our constructors, defer the rest. *)
   let type_ext_to_name type_ext =
-    match type_ext with ProphId _ -> "Proph" | _ -> Cont.type_ext_to_name type_ext
+    match type_ext with
+    | ProphId | ProphIdOne -> "Proph"
+    | _ -> Cont.type_ext_to_name type_ext
 
   let expr_ext_to_string expr_ext =
     match source_expr expr_ext with
@@ -170,10 +169,13 @@ module ProphecyExt (Cont : Ext) = struct
         Error.internal_error Loc.dummy "wrong number of arguments for Proph.resolve(...)"
     | _ -> Cont.basic_stmt_ext_local_vars_modified stmt_ext exprs
 
-  (* Utility function to generate canonical module name. Using `Type.to_string` to convert the underlying type to a string. Using `ProgUtils.serialize` to make sure the name is compatible with SMT. Using `Ident.make` instead of `Ident.fresh` because we want all references to this ident to be to the same module. One instantiation per T serves both prophecy flavors (see `ProphPredefs.field_ident`), so there is no shot-kind parameter here.  *)
+  (* Both prophecy flavors share a module for each predicted element type. *)
   let prophecy_module_ident ~loc typ =
-    let prophecy_mod_string = ProphPredefs.proph_mod_ident_prefix ^ Type.to_string typ in
-    Ident.make loc (ProgUtils.serialize prophecy_mod_string) 0
+    let name =
+      ProgUtils.canonical_module_name ProphPredefs.proph_mod_ident_prefix
+        [ ProgUtils.canonical_type_key typ ]
+    in
+    Ident.make loc name 0
 
   (* A multi-shot prophecy's value is a sequence of predicted values, `Library.List[T]`
      -- an ordinary generic-module instantiation like any other, built directly via
@@ -225,7 +227,9 @@ module ProphecyExt (Cont : Ext) = struct
      is used. *)
 
   let type_ext_is_recognized type_ext =
-    match type_ext with ProphId _ -> true | _ -> Cont.type_ext_is_recognized type_ext
+    match type_ext with
+    | ProphId | ProphIdOne -> true
+    | _ -> Cont.type_ext_is_recognized type_ext
 
   let expr_ext_is_recognized expr_ext =
     match source_expr expr_ext with
@@ -276,11 +280,11 @@ module ProphecyExt (Cont : Ext) = struct
   let type_check_type_expr type_ext type_args type_attr type_check_type_expr_functs =
     let open Rewriter.Syntax in
     match (type_ext, type_args) with
-    | ProphId one_shot, [ t ] ->
+    | (ProphId | ProphIdOne), [ t ] ->
         (* Recursively type-check the element type argument, same as List[T]. Making sure to set Type.ghost. *)
         let+ t = type_check_type_expr_functs.check_type_expr t in
-        Type.App (TypeExt (ProphId one_shot), [ t ], type_attr) |> Type.set_ghost true
-    | ProphId _, _ ->
+        Type.App (TypeExt type_ext, [ t ], type_attr) |> Type.set_ghost true
+    | (ProphId | ProphIdOne), _ ->
         (* Raise type_error otherwise. *)
         Error.type_error type_attr.Type.type_loc
           "Proph[...] type expects exactly one type argument (the element type)"
@@ -396,12 +400,13 @@ module ProphecyExt (Cont : Ext) = struct
         in
 
         let one_shot, elem_typ =
-          match Expr.to_type proph_id_expr with
-          | Type.App (TypeExt (ProphId one_shot), [ t ], _) -> (one_shot, t)
-          | tp ->
+          match prophecy_args (Expr.to_type proph_id_expr) with
+          | Some args -> args
+          | None ->
               Error.type_error loc
                 ("Proph.proph(...) expects its first argument to be a Proph[...] value; \
-                  found: " ^ Type.to_string_user tp)
+                  found: "
+                ^ Type.to_string_user (Expr.to_type proph_id_expr))
         in
 
         let* expected_value_typ =
@@ -458,9 +463,9 @@ module ProphecyExt (Cont : Ext) = struct
     match (stmt_ext, expr_list) with
     | CheckedNewProph _, [ id; value; _field ] ->
         let one_shot, typ =
-          match Expr.to_type id with
-          | Type.App (TypeExt (ProphId one_shot), [ typ ], _) -> (one_shot, typ)
-          | _ ->
+          match prophecy_args (Expr.to_type id) with
+          | Some args -> args
+          | None ->
               Error.internal_error stmt_loc
                 "A checked prophecy allocation has no prophecy type"
         in
@@ -483,7 +488,7 @@ module ProphecyExt (Cont : Ext) = struct
 
         let typ =
           match Expr.to_type proph_id with
-          | Type.App (TypeExt (ProphId _), [ typ ], _) -> typ
+          | Type.App (TypeExt (ProphId | ProphIdOne), [ typ ], _) -> typ
           | _ ->
               Error.internal_error stmt_loc
                 "A checked prophecy allocation must have a prophecy type"
@@ -533,12 +538,13 @@ module ProphecyExt (Cont : Ext) = struct
         in
 
         let one_shot, elem_typ =
-          match Expr.to_type proph_id with
-          | Type.App (TypeExt (ProphId one_shot), [ t ], _) -> (one_shot, t)
-          | tp ->
+          match prophecy_args (Expr.to_type proph_id) with
+          | Some args -> args
+          | None ->
               Error.type_error stmt_loc
                 ("Proph.resolve(...) expects its first argument to be a Proph[...] \
-                  value; found: " ^ Type.to_string_user tp)
+                  value; found: "
+                ^ Type.to_string_user (Expr.to_type proph_id))
         in
 
         let* resolve_value =
@@ -587,8 +593,8 @@ module ProphecyExt (Cont : Ext) = struct
   let rewrite_type_ext (type_ext : Type.type_ext) (tp_list : type_expr list)
       (loc : location) : type_expr Rewriter.t =
     match (type_ext, tp_list) with
-    | ProphId _, [ _ ] -> Rewriter.return Type.ref
-    | ProphId _, _ ->
+    | (ProphId | ProphIdOne), [ _ ] -> Rewriter.return Type.ref
+    | (ProphId | ProphIdOne), _ ->
         Error.type_error loc
           "Proph[...] type expects exactly one type argument (the element type)"
     | _ -> Cont.rewrite_type_ext type_ext tp_list loc

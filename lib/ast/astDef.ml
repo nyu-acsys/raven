@@ -367,20 +367,19 @@ type 'a qual_ident_hashtbl = 'a QualIdentHashtbl.t
 
 module Type = struct
   module T = struct
+    (* Only nullary constructors are safe. Type arguments belong in App. *)
     type type_ext = ..
 
     let default_type_ext_to_name : type_ext -> string = fun _ -> "[TypeExt]"
+    let type_ext_id (c : type_ext) = Stdlib.Obj.Extension_constructor.(id (of_val c))
 
-    let compare_type_ext (c1 : type_ext) (c2 : type_ext) =
-      Stdlib.compare
-        (Stdlib.Obj.tag (Stdlib.Obj.repr c1))
-        (Stdlib.Obj.tag (Stdlib.Obj.repr c2))
-
-    let equal_type_ext (c1 : type_ext) (c2 : type_ext) : bool = compare_type_ext c1 c2 = 0
+    (* Generated names must be independent of runtime constructor numbering. *)
+    let type_ext_key (c : type_ext) = Stdlib.Obj.Extension_constructor.(name (of_val c))
+    let compare_type_ext c1 c2 = Int.compare (type_ext_id c1) (type_ext_id c2)
+    let equal_type_ext c1 c2 = compare_type_ext c1 c2 = 0
 
     let hash_fold_type_ext state te =
-      let tag = Stdlib.Obj.tag (Stdlib.Obj.repr te) in
-      Ppx_hash_lib.Std.Hash.fold_int state tag
+      Ppx_hash_lib.Std.Hash.fold_int state (type_ext_id te)
 
     let type_ext_of_sexp : Sexp.t -> type_ext =
      fun sexp -> Sexplib.Conv.of_sexp_error "type_ext_of_sexp: unexpected sexp" sexp
@@ -496,14 +495,15 @@ module Type = struct
     unit
 
   (** Prints the extension constructor with its type arguments in source form. *)
-  let default_pr_type_ext : pr_type_ext =
+  let pr_type_ext_with_name type_ext_to_name : pr_type_ext =
    fun ~names:_ ~pr ppf extension arguments ->
     match arguments with
-    | [] -> Stdlib.Format.pp_print_string ppf (default_type_ext_to_name extension)
+    | [] -> Stdlib.Format.pp_print_string ppf (type_ext_to_name extension)
     | _ ->
-        Stdlib.Format.fprintf ppf "%s[%a]"
-          (default_type_ext_to_name extension)
+        Stdlib.Format.fprintf ppf "%s[%a]" (type_ext_to_name extension)
           (Print.pr_list_comma pr) arguments
+
+  let default_pr_type_ext = pr_type_ext_with_name default_type_ext_to_name
 
   (** Builds the recursive printer family using the extension's source printer and its
       constructor names. *)
@@ -588,13 +588,16 @@ module Type = struct
       ~type_ext_to_name:default_type_ext_to_name
 
   (** [t] as written in the program, with generated modules shown in their source form. *)
-  let to_string_user t =
+  let make_to_string_user ~pr_type_ext ~type_ext_to_name =
     let _, _, _, _, _, _, _, _, _, to_string =
       make_printers_with ~names:SourceNames.default
-        ~qual_ident_to_string:QualIdent.to_string_user ~pr_type_ext:default_pr_type_ext
-        ~type_ext_to_name:default_type_ext_to_name
+        ~qual_ident_to_string:QualIdent.to_string_user ~pr_type_ext ~type_ext_to_name
     in
-    to_string t
+    to_string
+
+  let to_string_user =
+    make_to_string_user ~pr_type_ext:default_pr_type_ext
+      ~type_ext_to_name:default_type_ext_to_name
 
   (** Constructors *)
 

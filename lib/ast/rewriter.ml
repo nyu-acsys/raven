@@ -180,6 +180,7 @@ module IscShapeTbl = Hashtbl.M (String)
    state -- there is no global mutable reference standing in for "the active extension". *)
 type printers = {
   pr_type : Stdlib.Format.formatter -> type_expr -> unit;
+  type_to_string_user : type_expr -> string;
   pr_type_var_decl : Stdlib.Format.formatter -> var_decl -> unit;
   pr_type_var_decl_list : Stdlib.Format.formatter -> var_decl list -> unit;
   pr_expr : Stdlib.Format.formatter -> expr -> unit;
@@ -702,6 +703,9 @@ let printers_of_ext_hooks ?(names = SourceNames.default) (h : ext_hooks) : print
   in
   {
     pr_type;
+    type_to_string_user =
+      Type.make_to_string_user ~pr_type_ext:h.pr_type_ext
+        ~type_ext_to_name:h.type_ext_to_name;
     pr_type_var_decl;
     pr_type_var_decl_list;
     pr_expr;

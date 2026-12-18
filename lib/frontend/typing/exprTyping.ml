@@ -91,7 +91,8 @@ let set_checked_type ?(coerce = true) (expr : expr) (given_typ_lb : type_expr)
           \    expected_typ: %a"
           printers.pr_expr expr printers.pr_type given_typ_lb printers.pr_type
           given_typ_ub printers.pr_type expected_typ);
-    type_mismatch_error (Expr.to_loc expr) expected_typ given_typ_ub
+    type_mismatch_error_with printers.type_to_string_user (Expr.to_loc expr) expected_typ
+      given_typ_ub
   end
 
 (** Reports a trigger in [trgs] that does not mention one of [var_decls], which the

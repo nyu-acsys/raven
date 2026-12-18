@@ -102,9 +102,8 @@
     and an inline wrapper can erase a quantified variable from a multi-pattern.
 
 1 nov, 2026:
-- [ ] Audit extension-type identity: core type comparison and canonical type keys omit
-    extension payloads such as ProphId's one-shot flag; generated adapter reuse
-    currently skips extension types.
+- [x] Distinguish extension type constructors in type comparison, hashing and
+    canonical module keys, and reuse inherited adapters for extension types.
 
 26 oct, 2026:
 - [x] Resolve invariant aliases in required, granted, and explicit masks after

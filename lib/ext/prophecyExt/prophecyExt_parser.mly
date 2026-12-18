@@ -27,11 +27,11 @@ let lhs_list_loc ~fallback_loc es =
    categories. *)
 %public type_expr:
 | PROPH LBRACKET t=type_expr RBRACKET {
-  Type.mk_app ~loc:(Loc.make $symbolstartpos $endpos) (TypeExt (ProphId false)) [t]
+  Type.mk_app ~loc:(Loc.make $symbolstartpos $endpos) (TypeExt ProphId) [t]
 }
 | PROPH LBRACKET t=type_expr COMMA n=CONSTVAL RBRACKET {
   match n with
-  | Expr.Int n when Z.equal n Z.one -> Type.mk_app ~loc:(Loc.make $symbolstartpos $endpos) (TypeExt (ProphId true)) [t]
+  | Expr.Int n when Z.equal n Z.one -> Type.mk_app ~loc:(Loc.make $symbolstartpos $endpos) (TypeExt ProphIdOne) [t]
   | _ -> Error.syntax_error (Loc.make $symbolstartpos $endpos) "Proph[T, n] only supports n = 1 (one-shot); omit the second argument for a multi-shot prophecy"
 }
 

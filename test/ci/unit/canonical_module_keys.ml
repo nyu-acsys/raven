@@ -40,3 +40,17 @@ let () =
   different (application nested) nested dotted;
   different (ProgUtils.canonical_module_name "Prefix$$") [ "A$$B"; "C" ] [ "A"; "B$$C" ];
   different (ProgUtils.canonical_module_name "Prefix$$") [ "." ] [ "_2E" ]
+
+let () =
+  let prophecy tag = Type.mk_app (TypeExt tag) [ Type.int ] in
+  let many = prophecy Ext.ProphecyExtInstance.ProphId in
+  let one = prophecy Ext.ProphecyExtInstance.ProphIdOne in
+  assert (not (Type.equal many one));
+  assert (Set.length (Set.of_list (module Type) [ many; one ]) = 2);
+  different ProgUtils.canonical_type_key many one;
+  different
+    (fun typ -> Ident.name (Ext.ProphecyExtInstance.prophecy_module_ident ~loc typ))
+    many one;
+  different
+    (ProgUtils.rep_module_name_string ~interface_qual_ident:(qi [ id "Interface" ]))
+    (Type.map Type.int many) (Type.map Type.int one)

@@ -6,14 +6,14 @@ open Util
 
 (* General *)
 
-let type_mismatch_error loc exp_ty fnd_ty =
+let type_mismatch_error_with to_string loc exp_ty fnd_ty =
   Error.type_error loc
     (Printf.sprintf
-       !"Expected an expression of type\n\
-        \  %{Type#user}\n\
-         but found an expression of type\n\
-        \  %{Type#user}"
-       exp_ty fnd_ty)
+       "Expected an expression of type\n  %s\nbut found an expression of type\n  %s"
+       (to_string exp_ty) (to_string fnd_ty))
+
+let type_mismatch_error loc exp_ty fnd_ty =
+  type_mismatch_error_with Type.to_string_user loc exp_ty fnd_ty
 
 let number_to_string kind d =
   if d = 1 then Printf.sprintf "one %s" kind else Printf.sprintf "%d %ss" d kind
