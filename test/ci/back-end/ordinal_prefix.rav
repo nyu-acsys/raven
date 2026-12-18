@@ -1,0 +1,24 @@
+// Without the tail guard each prefix would decrease the rank again,
+// and the recursive lemma could establish false from a finite starting rank.
+func prefix(o: Library.Ordinal.T) returns (r: Library.Ordinal.T) {
+  Library.Ordinal.wrap(Library.OrdinalBase.cons(
+    Library.OrdinalBase.zero, 1, o.Library.Ordinal.unwrap))
+}
+
+lemma descent(o: Library.Ordinal.T)
+  requires Library.Ordinal.lt(prefix(o), o)
+  ensures false
+  decreases o
+{
+  unfold Library.OrdinalBase.lt(prefix(prefix(o)).Library.Ordinal.unwrap,
+    prefix(o).Library.Ordinal.unwrap);
+  descent(prefix(o));
+}
+
+lemma start()
+  ensures false
+{
+  var initial: Library.Ordinal.T := Library.Ordinal.wrap(
+    Library.OrdinalBase.cons(Library.OrdinalBase.zero, 2, Library.OrdinalBase.zero));
+  descent(initial);
+}

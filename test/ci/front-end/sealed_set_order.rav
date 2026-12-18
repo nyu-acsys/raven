@@ -1,0 +1,2 @@
+module Sets = Library.SetOrder[Int]
+func leak(s: FinSet[Int]) returns (r: Int) { Sets.msize(s) }

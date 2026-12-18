@@ -16,6 +16,8 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
+- Built-in well-founded orders now seal their ranking proofs. Use the public comparison lemmas for `MultisetOrder` instead of unfolding its embedding.
+- Custom `WellFoundedOrder` instances now declare a fixed ranking shape. Use `val shape: Library.Shape.T = Library.Shape.leaf` for a single ordinal rank.
 - Parameters of callables are values: a body cannot assign them, except implicit ones that `openAU` rebinds.
 - Injectivity proofs of iterated separating conjunctions use pure facts established before them, like separate preconditions.
 - Witnesses are computed for map existentials read only entry by entry under one quantifier, like quantified field ownership.
@@ -25,6 +27,8 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- Ordinal decreases reject infinite descent by repeatedly prefixing a smaller head.
+- `Library.MultisetOrder.embed` skips negative entries, avoiding infinite recursion on all-negative bags.
 - Int literals beyond 64 bits are accepted, and Real literals are exact rationals rather than rounded floats.
 - Implicit arguments are inferred past a branch that ends in `assume false`, which no longer hides held instances.
 - Symbolic execution's counterexamples show predicates as their instances, without names of the encoding.

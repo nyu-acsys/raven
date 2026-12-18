@@ -1,25 +1,14 @@
-// Ordinals below epsilon_0 in Cantor Normal Form: Zero, or
-// Cons(exp, coeff, rest) representing omega^exp * coeff + rest. This
-// flattened-list-of-(exponent, coefficient) encoding follows ACL2's ordinal
-// representation; see Panagiotis Manolios and Daron Vroon, "Ordinal
-// Arithmetic: Algorithms and Mechanization", Journal of Automated Reasoning
-// 34(4), 2005. No
-// well-formedness/normal-form side condition is checked (e.g. rest's leading
-// exponent isn't required to be smaller than exp), and lt is defined by
-// structural recursion over immediate subterms only, so its well-foundedness
-// on all of T follows from T's own inductive well-foundedness by structural
-// induction on term size -- the same free meta-fact that makes any
-// structurally-recursive function over a `data` type total -- *provided*
-// coeff is compared as a bounded-below-by-0 Int, not bare Int `<`: unlike
-// exp/rest, coeff isn't a smaller subterm to recurse into, so an unbounded
-// comparison there would admit an infinite descending chain (..., cons(e, 1,
-// r), cons(e, 0, r), cons(e, -1, r), ...) even though every individual term
-// is finite.
+// Trees inspired by the ordinal notation of Manolios and Vroon (2005).
+// Raw lexicographic comparison requires Cantor normal form. These trees
+// are unrestricted, so a smaller exponent or coefficient must also
+// justify the new tail. Otherwise prefixing a smaller head repeatedly
+// could give an infinite descent.
 //
-// Deliberately has no dependency on WellFoundedOrder below: this is the
-// trusted foundation every WellFoundedOrder instance's well-foundedness
-// ultimately reduces to (via embed, see WellFoundedOrder's doc comment), so
-// it must not itself depend on the interface it grounds.
+// The target is accessible by induction on the accessibility of its
+// exponent, its coefficient bounded below by zero, and its tail. For a
+// strict head decrease, a new tail below the target is accessible by
+// structural induction on the candidate predecessor. Zero and an
+// unchanged tail are already accessible.
 module OrdinalBase {
   rep type T = data {
     case zero
@@ -29,46 +18,47 @@ module OrdinalBase {
   func lt(a: T, b: T) returns (res: Bool) {
     b == zero ? false :
       (a == zero ? true :
-        (lt(a.exp, b.exp) ||
+        ((lt(a.exp, b.exp) && (a.rest == zero || lt(a.rest, b))) ||
           (a.exp == b.exp &&
-            ((a.coeff >= 0 && a.coeff < b.coeff) ||
+            ((a.coeff >= 0 && a.coeff < b.coeff &&
+              (a.rest == b.rest || a.rest == zero || lt(a.rest, b))) ||
               (a.coeff == b.coeff && lt(a.rest, b.rest))))))
   }
 }
 
-// A well-founded order: a type T together with a strict order lt on T that
-// has no infinite descending chain. Used as the domain of `decreases` clause
-// termination measures (see lib/ext/decreasesExt).
-//
-// Well-foundedness of lt is not just asserted per instance: every instance
-// must also supply embed, a function into OrdinalBase.T, together with a
-// proof that embed is order-preserving (lt_embed_mono). Since a pullback of a
-// well-founded relation along any function is automatically well-founded,
-// this reduces every instance's well-foundedness to OrdinalBase.lt's -- the
-// one thing actually trusted (by structural induction, see OrdinalBase's doc
-// comment) rather than merely assumed. lt_embed_mono is not `auto`: nothing
-// else here needs to invoke it, or otherwise reference embed/OrdinalBase at
-// all -- the fact exists purely to justify, once, that this order really is
-// well-founded, not because anything else depends on it directly.
+// Fix the product structure once per order. A pair stores its two ranks
+// in exp and rest. Each shape compares by a finite lexicographic product
+// of well-founded leaf orders, allowing an arbitrary reset on the right.
+module Shape {
+  rep type T = data {
+    case leaf
+    case pair(left: T, right: T)
+  }
+
+  func less(k: T, x: OrdinalBase.T, y: OrdinalBase.T) returns (r: Bool) {
+    k == leaf ? OrdinalBase.lt(x, y) :
+    (x != OrdinalBase.zero && y != OrdinalBase.zero &&
+      (less(k.left, x.OrdinalBase.exp, y.OrdinalBase.exp) ||
+       (x.OrdinalBase.exp == y.OrdinalBase.exp &&
+        less(k.right, x.OrdinalBase.rest, y.OrdinalBase.rest))))
+  }
+}
+
+// Every strict step must decrease the embedded rank at the same shape.
+// The termination checker uses lt directly after this obligation is proved.
 interface WellFoundedOrder : Type {
+  val shape: Shape.T
   func lt(x: T, y: T) returns (res: Bool)
   func embed(x: T) returns (res: OrdinalBase.T)
 
   axiom lt_embed_mono()
-    ensures forall x: T, y: T :: {lt(x, y)} lt(x, y) ==> OrdinalBase.lt(embed(x), embed(y))
+    ensures forall x: T, y: T :: {lt(x, y)} lt(x, y) ==> Shape.less(shape, embed(x), embed(y))
 }
 
-// WellFoundedOrder instance for OrdinalBase itself, via the trivial
-// embedding (embed = unwrap). Not `rep type T = OrdinalBase.T` directly: a
-// `rep type` defined as an alias to another module's type resolves
-// transparently to that module's own identity (this holds even for a
-// non-generic alias, not just a generic instantiation like MultisetOrder's
-// comment below describes), which would make a `decreases` measure of this
-// type resolve to OrdinalBase (which deliberately doesn't implement
-// WellFoundedOrder) rather than to Ordinal itself. A single-constructor
-// wrapper keeps its own module identity while still making embed a one-line
-// unwrap.
-module Ordinal : WellFoundedOrder {
+// Each specialized interface keeps the representation and comparison
+// visible to decreases checks while sealing the ranking proof.
+// The wrapper gives Ordinal its own identity for order resolution.
+interface OrdinalSpec : WellFoundedOrder {
   rep type T = data {
     case wrap(unwrap: OrdinalBase.T)
   }
@@ -76,38 +66,45 @@ module Ordinal : WellFoundedOrder {
   func lt(x: T, y: T) returns (res: Bool) {
     OrdinalBase.lt(x.unwrap, y.unwrap)
   }
+}
+
+module Ordinal :> OrdinalSpec {
+  val shape: Shape.T = Shape.leaf
 
   func embed(x: T) returns (res: OrdinalBase.T) {
     x.unwrap
   }
 }
 
-// The non-negative integers under their usual order. Folds the "bounded
-// below by 0" side condition into lt itself. embed ranks n as the ordinal
-// omega^0 * n = n.
-module IntOrder : WellFoundedOrder {
+// Bound the smaller integer below by zero.
+interface IntOrderSpec : WellFoundedOrder {
   rep type T = Int
 
   func lt(x: T, y: T) returns (res: Bool) {
     x >= 0 && x < y
   }
+}
+
+module IntOrder :> IntOrderSpec {
+  val shape: Shape.T = Shape.leaf
 
   func embed(x: T) returns (res: OrdinalBase.T) {
     OrdinalBase.cons(OrdinalBase.zero, x, OrdinalBase.zero)
   }
 }
 
-// Lexicographic combination of two well-founded orders. embed builds one
-// more CNF layer on top of A's embedding, at coefficient 1, with B's
-// embedding as the remainder -- so a strict decrease in the first component
-// dominates via the exponent position, and a tie falls through to comparing
-// the remainder, exactly mirroring lt's own definition.
-module LexOrder[A: WellFoundedOrder, B: WellFoundedOrder] : WellFoundedOrder {
+// A decrease in A allows the B component to reset. Equal A inputs
+// have equal embeddings, so the comparison then passes to B.
+interface LexOrderSpec[A: WellFoundedOrder, B: WellFoundedOrder] : WellFoundedOrder {
   rep type T = (A.T, B.T)
 
   func lt(x: T, y: T) returns (res: Bool) {
     A.lt(x#0, y#0) || (x#0 == y#0 && B.lt(x#1, y#1))
   }
+}
+
+module LexOrder[A: WellFoundedOrder, B: WellFoundedOrder] :> LexOrderSpec[A, B] {
+  val shape: Shape.T = Shape.pair(A.shape, B.shape)
 
   func embed(x: T) returns (res: OrdinalBase.T) {
     OrdinalBase.cons(A.embed(x#0), 1, B.embed(x#1))
@@ -123,23 +120,9 @@ module LexOrder[A: WellFoundedOrder, B: WellFoundedOrder] : WellFoundedOrder {
 // Finite multisets of non-negative Int, ordered by the Dershowitz-Manna
 // multiset extension of IntOrder -- a well-founded order whose order type
 // (omega^omega) exceeds any fixed-arity lexicographic tuple of Int, so it
-// cannot be expressed by ranking into Int alone. Elements are required to be
-// non-negative (like IntOrder itself) for embed to be order-preserving.
-//
-// embed repeatedly extracts the bag's current maximum element and its
-// multiplicity as one CNF term (omega^max * multiplicity), then recurses on
-// the bag with all copies of that max removed -- so each recursive step's
-// term has a strictly smaller exponent than the last, which is exactly
-// CNF's normal-form invariant, and is what makes embed order-preserving (a
-// naive one-term-per-list-element embedding that didn't extract the max
-// first would *not* be, since two bags of equal length can disagree on which
-// is "smaller" depending on which elements are compared first). lt is
-// defined directly as the pullback of OrdinalBase.lt along embed, so
-// lt_embed_mono is a tautology by construction rather than a fact requiring
-// its own proof -- the same trick Ordinal's trivial embedding above uses.
-module MultisetOrder : WellFoundedOrder {
-  // Deliberately not `List[Int]`: see Ordinal's doc comment above for
-  // why a `rep type` alias would lose this module's own identity here.
+// cannot be expressed by ranking into Int alone. The constructor also
+// accepts negative entries. They contribute nothing to the rank.
+interface MultisetOrderSpec : WellFoundedOrder {
   rep type T = data {
     case bag_nil
     case bag_cons(bag_hd: Int, bag_tl: T)
@@ -150,63 +133,82 @@ module MultisetOrder : WellFoundedOrder {
       (bag.bag_hd >= max(bag.bag_tl) ? bag.bag_hd : max(bag.bag_tl))
   }
 
-  func count(bag: T, v: Int) returns (res: Int) {
-    bag == bag_nil ? 0 :
-      (bag.bag_hd == v ? 1 + count(bag.bag_tl, v) : count(bag.bag_tl, v))
-  }
-
   func remove_all(bag: T, v: Int) returns (res: T) {
     bag == bag_nil ? bag_nil :
       (bag.bag_hd == v ? remove_all(bag.bag_tl, v) : bag_cons(bag.bag_hd, remove_all(bag.bag_tl, v)))
   }
 
+  func lt(x: T, y: T) returns (res: Bool) {
+    OrdinalBase.lt(embed(x), embed(y))
+  }
+
+  lemma lt_empty(y: T)
+    requires y != bag_nil && y.bag_hd >= 0
+    ensures lt(bag_nil, y) && !lt(y, bag_nil)
+
+  // Peel the largest group on the left. The remaining bag must also
+  // be smaller than the right-hand side, as required by the tail guard.
+  lemma lt_lower_max(x: T, y: T)
+    requires x != bag_nil && x.bag_hd >= 0
+    requires y != bag_nil && y.bag_hd >= 0
+    requires max(x) < max(y)
+    requires lt(remove_all(x, max(x)), y)
+    ensures lt(x, y)
+
+  lemma skip_negative(v: Int, x: T)
+    requires v < 0
+    ensures embed(bag_cons(v, x)) == embed(x)
+}
+
+// Each recursive call to embed shortens the bag. Skip a negative head.
+// Otherwise max, which uses 0 for the empty bag, is attained because
+// the head is non-negative. Removing every occurrence of that maximum
+// leaves strictly smaller non-negative entries for the remaining terms.
+module MultisetOrder :> MultisetOrderSpec {
+  val shape: Shape.T = Shape.leaf
+
+  func count(bag: T, v: Int) returns (res: Int) {
+    bag == bag_nil ? 0 :
+      (bag.bag_hd == v ? 1 + count(bag.bag_tl, v) : count(bag.bag_tl, v))
+  }
+
   func embed(bag: T) returns (res: OrdinalBase.T) {
     bag == bag_nil ? OrdinalBase.zero :
+    bag.bag_hd < 0 ? embed(bag.bag_tl) :
       OrdinalBase.cons(
         OrdinalBase.cons(OrdinalBase.zero, max(bag), OrdinalBase.zero),
         count(bag, max(bag)),
         embed(remove_all(bag, max(bag))))
   }
 
+  lemma lt_empty(y: T) {}
+
+  lemma lt_lower_max(x: T, y: T) {
+    unfold OrdinalBase.lt(embed(x), embed(y));
+  }
+
+  lemma skip_negative(v: Int, x: T) {}
+}
+
+// FinSet measures resolve to this order automatically.
+interface SetOrderSpec[E: Type] : WellFoundedOrder {
+  rep type T = FinSet[E]
+
   func lt(x: T, y: T) returns (res: Bool) {
-    OrdinalBase.lt(embed(x), embed(y))
+    x subseteq y && x != y
   }
 }
 
-// Strict subset inclusion on FinSet[E], for any element type E -- lets a
-// `decreases` clause use a `FinSet[_]`-typed measure component directly,
-// with no explicit instantiation of this module required.
-//
-// `choose` picks an arbitrary member of a nonempty Set/FinSet -- it's what
-// makes `embed` computable at all without assuming any order on E (contrast
-// MultisetOrder above, which can pick a canonical "max" because its elements
-// are Int). `embed` ranks a set by its cardinality, computed via `msize`
-// (peel one element via `choose`, recurse, count the steps) folded into a
-// single IntOrder-shaped CNF term.
-//
-// Unlike IntOrder/Ordinal/MultisetOrder above, this module proves
-// lt_embed_mono explicitly rather than leaving it to follow automatically
-// from lt/embed's own definitions. The crux is msize_remove: peeling *any*
-// already-present element -- not just `choose(s)`'s own arbitrary choice --
-// has to decrease msize by exactly 1. Proved by induction on `s`, with a
-// nested recursive call on the other set reached by removing the given
-// element first, relating two different single-step removals back to their
-// common further reduct. msize_mono (subset monotonicity of msize) follows
-// the same way, and lt_embed_mono itself then reduces to comparing two
-// ordinary Int values.
-module SetOrder[E: Type] : WellFoundedOrder {
-  rep type T = FinSet[E]
+module SetOrder[E: Type] :> SetOrderSpec[E] {
+  val shape: Shape.T = Shape.leaf
 
+  // Rank by cardinality, peeling one arbitrary element at a time.
   func msize_step(s: T) returns (res: T) {
     s -- {choose(s)}
   }
 
   func msize(s: T) returns (res: Int) {
     s == {} ? 0 : 1 + msize(msize_step(s))
-  }
-
-  func lt(x: T, y: T) returns (res: Bool) {
-    x subseteq y && x != y
   }
 
   func embed(s: T) returns (res: OrdinalBase.T) {
@@ -278,7 +280,7 @@ module SetOrder[E: Type] : WellFoundedOrder {
 
   lemma lt_embed_mono()
   {
-    assert forall x: T, y: T :: {lt(x, y)} lt(x, y) ==> OrdinalBase.lt(embed(x), embed(y)) with {
+    assert forall x: T, y: T :: {lt(x, y)} lt(x, y) ==> Shape.less(shape, embed(x), embed(y)) with {
       if (lt(x, y)) {
         msize_nonneg(x);
         msize_mono(x, y);

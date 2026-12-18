@@ -79,6 +79,7 @@
   (alias ci/back-end/native_finset)
   (alias ci/back-end/nested_functors)
   (alias ci/back-end/ordered_type_operators)
+  (alias ci/back-end/ordinal_prefix)
   (alias ci/back-end/predicate_decreases)
   (alias ci/back-end/predicate_decreases_mutation)
   (alias ci/back-end/sealed_functor_alias_atomic)

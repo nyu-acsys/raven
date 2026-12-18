@@ -31,59 +31,92 @@ accounts for both kinds of descent.
 
 ## Defining a custom order {#sec:well-founded-order}
 
-{{ref sec:termination-measure}} used a lexicographic `decreases m, n`, built from `Int`'s
-built-in order. Behind the scenes, value measures are resolved by the
-*type* of the expression you give it. That type needs an instance of
-`Library.WellFoundedOrder`, an ordinary interface from the standard library:
+How did Raven know what “smaller” meant for `m` and `n`? It looked at their types.
+Both are integers, so Raven used `Library.IntOrder`. A new value `x` counts as smaller
+than the old value `y` if `0 <= x && x < y`. The lower bound matters. Without it, a
+function could keep subtracting one forever.
+
+An order is *well-founded* if you can't keep taking smaller and smaller steps forever.
+That's exactly what we need for a termination measure. For a finite set, for example,
+taking a proper subset always leaves you with fewer elements. So you can write
+`decreases s` for a `FinSet[E]` and let Raven use `Library.SetOrder[E]`. You only have
+to show that the new set is a proper subset of the old one. The library takes care
+of the argument about the number of elements.
+
+What if you want to use a type of your own? Suppose a procedure has just two states,
+“still working” and “done”. It can call itself once to finish the job:
+
+```raven
+proc countDown(done: BoolOrder.T)
+  decreases done
+{
+  if (!done.BoolOrder.unwrap) {
+    countDown(BoolOrder.wrap(true))
+  }
+}
+```
+
+Here `BoolOrder.wrap(false)` means “still working” and `BoolOrder.wrap(true)` means
+“done”. We want Raven to accept the step from `false` to `true`. So in our order
+`true` has to count as *smaller* than `false`.
+
+We could write a function `lt(x, y)` that tells Raven when `x` is smaller than `y`.
+But what stops us from defining it to return `true` for every pair of values?
+That would let us claim that a recursive call with exactly the same arguments
+makes progress.
+
+Raven asks us to justify our choice of `lt` by implementing an ordinary library
+interface:
 
 ```raven
 interface WellFoundedOrder : Type {
+  val shape: Shape.T
   func lt(x: T, y: T) returns (res: Bool)
   func embed(x: T) returns (res: OrdinalBase.T)
 
   axiom lt_embed_mono()
-    ensures forall x: T, y: T :: {lt(x, y)} lt(x, y) ==> OrdinalBase.lt(embed(x), embed(y))
+    ensures forall x: T, y: T :: {lt(x, y)} lt(x, y) ==> Shape.less(shape, embed(x), embed(y))
 }
 ```
 
-This is the `axiom` pattern from {{ref sec:lemmas-and-axioms}} once again. Implementing
-`WellFoundedOrder` means supplying `lt`, and then either discharging `lt_embed_mono` yourself
-with a real `lemma` body, or letting Raven attempt it automatically (which fails if the fact
-doesn't hold). The function `embed` is what makes well-foundedness checkable rather than merely
-assumed. Every instance has to map its own `T` into `Library.OrdinalBase.T`, the ordinals in
-Cantor normal form. This is the one well-founded structure that the whole mechanism ultimately
-trusts. You then need to prove that `embed` is a homomorphism for `lt` with the ordinal order. A
-pullback of a well-founded relation is always well-founded, so this reduces the
-well-foundedness of *every* instance to a single trusted fact. You don't have to prove the
-non-existence of an infinite descending chain directly each time, which, for most interesting
-orders, is much harder to show from scratch.
+The function `embed` assigns each value a *rank*. For our two states, think of the
+rank as the number of recursive calls left. Give “still working” rank one and “done”
+rank zero.
 
-Raven ships five instances of `WellFoundedOrder`:
+Why does the interface use `OrdinalBase.T` for ranks? Sometimes we need more room
+than the natural numbers give us. Think back to Ackermann's function. Once the
+first counter drops, the second can be as large as you like. We'd like a rank
+for the pair `(1, 0)` that is larger than the ranks of *all* the pairs `(0, n)`
+with `n >= 0`. If we give each `(0, n)` rank `n`, no natural number will do.
 
-- `Library.IntOrder`, which is what every plain-`Int` `decreases` clause you've written so far
-  resolves to.
-- `Library.LexOrder[A, B]`, the lexicographic combinator from {{ref sec:termination-measure}},
-  generic over any two well-founded orders `A` and `B`.
-- `Library.Ordinal`, the raw ordinals themselves.
-- `Library.MultisetOrder`, for a termination argument of the form "some multiset only ever
-  shrinks," which no fixed-arity lexicographic tuple can express.
-- `Library.SetOrder[E]`, strict subset inclusion on `FinSet[E]` (see
-  {{ref sec:values-and-types}}). It is resolved automatically in the same way, so `decreases s`
-  just works for any `FinSet`-typed `s` without naming an instance explicitly.
+*Ordinals* extend the natural numbers with just this possibility. The first
+infinite ordinal, written ω, is larger than every natural number. Yet there's
+still no infinite descent. If you step down from ω, you have to pick some finite
+number. However large you pick, you can only count down from there finitely
+many times.
 
-See `lib/ext/decreasesExt/well_founded_order.rav` if you want the details on any of these.
-There's also a sixth built-in option that you may already have used without noticing. If you
-write `decreases` on a value of a self-recursive `data` type (a `List[E]`'s tail, a tree's
-child), Raven automatically generates a structural "subterm" order: `x` counts as smaller
-than `y` exactly when `x` is one of the pieces `y` was built from. This is what makes
-straightforward structural recursion over your own recursive algebraic data types work without
-any of the machinery in this section. If your own measure doesn't fit any of these, you implement
-`WellFoundedOrder` yourself, just like any other interface.
-[`well_founded_order.rav`](./well_founded_order.rav) is a minimal complete example: a two-state
-"not done yet"/"done" order, collapsing towards `true`:
+This is the trusted base for Raven's user-defined orders. The library represents
+ordinal ranks as trees of type `Library.OrdinalBase.T`. Raven trusts the comparison
+`Library.OrdinalBase.lt` to be well-founded. It includes extra checks because the
+datatype lets you build trees that aren't in the usual form for writing ordinals.
+For a single rank, as in our two-state example, choose `Library.Shape.leaf`.
+The library can also combine ranks into pairs and compare them in the same
+order as Ackermann's two counters.
+
+This is the `axiom` pattern from {{ref sec:lemmas-and-axioms}} once again. When we
+implement the interface, we have to prove `lt_embed_mono`. Whenever `lt(x, y)` holds,
+the rank of `x` must be smaller than the rank of `y`. That rules out our always-true
+definition. It would require a rank to be smaller than itself! More generally,
+an infinite sequence of recursive calls would give us an infinite sequence of
+decreasing ranks. That's why it suffices to prove this one implication.
+
+Here's the implementation from [`well_founded_order.rav`](./well_founded_order.rav).
+The long `OrdinalBase.cons` expression is how the library writes rank one.
 
 ```raven
 module BoolOrder : Library.WellFoundedOrder {
+  val shape: Library.Shape.T = Library.Shape.leaf
+
   rep type T = data {
     case wrap(unwrap: Bool)
   }
@@ -99,11 +132,15 @@ module BoolOrder : Library.WellFoundedOrder {
   }
 
   lemma lt_embed_mono()
-    ensures forall x: T, y: T :: {lt(x, y)} lt(x, y) ==> Library.OrdinalBase.lt(embed(x), embed(y))
+    ensures forall x: T, y: T :: {lt(x, y)} lt(x, y) ==> Library.Shape.less(shape, embed(x), embed(y))
   {
   }
 }
 ```
+
+There is only one case in which `lt(x, y)` holds. In that case `x` wraps `true` and
+`y` wraps `false`, so Raven just has to check that zero is smaller than one. It can
+do that automatically, which is why the lemma body is empty.
 
 One detail is easy to miss and can cost real debugging time. `rep type T` is defined as a
 one-case wrapper around `Bool`, not as `rep type T = Bool` directly. A `rep type` alias to a type
@@ -112,6 +149,26 @@ elaborated. So a bare alias here would make a `decreases` clause of this type qu
 plain `Bool` (which has no `WellFoundedOrder` instance at all) rather than to `BoolOrder`.
 `Library.Ordinal`, in the standard library itself, wraps `Library.OrdinalBase.T` for the same
 reason.
+
+### Other orders you can use
+
+Before writing your own order, check whether one of the built-in options fits:
+
+- For a recursive datatype, you can often use the value itself. For example, a
+  nonempty list's tail counts as smaller than the list. Raven supplies this
+  *structural* order for a self-recursive datatype without an explicit order.
+- To combine two orders, use `Library.LexOrder[A, B]`. It compares the first
+  components using `A`. If they are equal, it compares the second components
+  using `B`. This is the same idea as in the Ackermann example. The library
+  combines the two shapes for you with `Library.Shape.pair(A.shape, B.shape)`.
+- `Library.MultisetOrder` lets you replace one number by several smaller ones.
+  For example, replacing a single 5 by two copies of 2 makes the multiset
+  smaller even though it now contains more elements. Negative entries are
+  ignored and zero counts as an element.
+- `Library.Ordinal` lets you use the library's ranks directly as measures.
+
+See `lib/ext/decreasesExt/well_founded_order.rav` for the definitions and the
+lemmas you can use with each order.
 
 ## Termination of ghost code {#sec:ghost-termination}
 

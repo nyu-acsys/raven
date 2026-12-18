@@ -67,10 +67,8 @@ module DecreasesExt (Cont : Ext) = struct
       re-export, so no ExtApi or core changes are needed -- only a private walk mirroring
       [ProgUtils.is_ra_type]/[does_ident_implement_ra] and [ModuleTyping]'s
       [mod_decl_is_ra] computation (used here only as a design template, not shared code).
-      Not cached: every [WellFoundedOrder] instance shipped in the standard library
-      implements it directly (interface depth 1), so a fresh walk per query is cheap
-      enough that a shared cache isn't worth the trouble of threading through disjoint
-      [ExtApi] hook invocations. *)
+      The shipped orders inherit [WellFoundedOrder] through one specialized interface
+      each, so the walk is short enough to leave uncached. *)
   let lib_wf_order_qual_ident =
     QualIdent.from_list [ Predefs.lib_ident; Ident.make Loc.dummy "WellFoundedOrder" 0 ]
 
@@ -223,17 +221,8 @@ module DecreasesExt (Cont : Ext) = struct
     Ident.fresh_shared (QualIdent.to_loc data_qi)
       ("$decreases_auto_order$" ^ QualIdent.to_string data_qi)
 
-  (* Synthesizes a module containing just a `lt` function for the `data` type
-     [data_qi]/[variant_decls], trusting
-     -- not proving -- that it's well-founded: unlike a real [WellFoundedOrder]
-     instance, this has no [embed]/[lt_embed_mono] at all, since nothing
-     [decreasesExt.ml] generates ever needs them for anything but the
-     interface-conformance bookkeeping this deliberately opts out of (see
-     [WellFoundedOrder]'s own doc comment). The trust this leans on -- that
-     structural descent on an inductively-defined `data` type terminates -- is
-     not a new assumption specific to this scheme: it's the same meta-theoretic
-     fact [OrdinalBase.lt]'s own well-foundedness already rests on (see its doc
-     comment), just applied directly instead of via an embedding proof. *)
+  (* Structural descent on immediate recursive fields is trusted separately.
+     The generated module needs only [lt], with no shape or embedding. *)
   let auto_order_module_qual_ident ~(loc : location) (data_qi : qual_ident)
       (variant_decls : Type.variant_decl list) (measure_type : type_expr) :
       qual_ident Rewriter.t =

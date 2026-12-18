@@ -10,6 +10,8 @@
 // bare `Bool` -- which has no `WellFoundedOrder` instance of its own --
 // rather than to this module.
 module BoolOrder : Library.WellFoundedOrder {
+  val shape: Library.Shape.T = Library.Shape.leaf
+
   rep type T = data {
     case wrap(unwrap: Bool)
   }
@@ -18,11 +20,7 @@ module BoolOrder : Library.WellFoundedOrder {
     x.unwrap && !y.unwrap
   }
 
-  // Every instance has to justify well-foundedness by mapping into
-  // `Library.OrdinalBase.T` -- ordinals in Cantor normal form, the one
-  // structure this whole mechanism ultimately trusts -- rather than by
-  // fiat. `true` (the terminal state) maps to `zero`, the smallest
-  // ordinal; `false` maps to anything strictly larger.
+  // Map the terminal state to the smallest rank.
   func embed(x: T) returns (res: Library.OrdinalBase.T) {
     x.unwrap ?
       Library.OrdinalBase.zero :
@@ -34,7 +32,7 @@ module BoolOrder : Library.WellFoundedOrder {
   // immediate from both functions' definitions -- Raven's automation
   // handles it with an empty body.
   lemma lt_embed_mono()
-    ensures forall x: T, y: T :: {lt(x, y)} lt(x, y) ==> Library.OrdinalBase.lt(embed(x), embed(y))
+    ensures forall x: T, y: T :: {lt(x, y)} lt(x, y) ==> Library.Shape.less(shape, embed(x), embed(y))
   {
   }
 }
