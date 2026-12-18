@@ -692,6 +692,36 @@ module FsClient : InodeClient {
   }
 }
 
+// Dafny's BlknoCache: the last lookup of an index at the level above the data, with the
+// block there, within a transaction. Dafny keeps the position; the inode is ghost here.
+module BlknoCache {
+  field idx: IndirectPos.Idx
+  field bn: Int
+  field bs: Ref
+  field ok: Bool
+
+  // The cache's fields and the contents d of its block.
+  type Val = data {
+    case mk_val(at: IndirectPos.Idx, num: Int, buf: Ref, on: Bool, d: Seq[Int])
+  }
+
+  pred cache(c: Ref, v: Val) {
+    own(c.idx, v.at) && own(c.bn, v.num) && own(c.bs, v.buf) && own(c.ok, v.on) &&
+    Bytes.valid(v.buf, v.d)
+  }
+
+  // Dafny's constructor.
+  proc new_cache() returns (c: Ref, ghost v: Val)
+    ensures cache(c, v) && !v.on
+  {
+    val x0: IndirectPos.Idx := IndirectPos.mk_idx(0, IndirectPos.mk_ind_off(0, 0));
+    val bs0: Ref := Bytes.new_bytes(0);
+    c := new(idx: x0, bn: 0, bs: bs0, ok: false);
+    v := mk_val(x0, 0, bs0, false, Bytes.repeat(0, 0));
+    fold cache(c, v);
+  }
+}
+
 module IndFs {
   module Fs = InodeFs[FsClient]
   module J = Fs.J
@@ -1230,6 +1260,9 @@ module IndFs {
     requires J.T.lents(s1, mc1, mg1)
     ensures J.T.lents(s1, mc1, mg1) && valid_tx(ino, s1, mc1, mm1, mg1, st)
     ensures changed_at(s, s, mm, mg, st, s1, mm1, mg1, st, inode_id(ino), x, d)
+    ensures forall y: Idx :: {cur_blkno(ino, s1, mm1, mg1, st, y)}
+      idx_valid(y) ==>
+        cur_blkno(ino, s1, mm1, mg1, st, y) == cur_blkno(ino, s, mm, mg, st, y)
   {
     ghost val cur: Int := inode_id(ino);
     ghost val o: Int := FsState.da(bn);
@@ -1326,12 +1359,12 @@ module IndFs {
     assert FsState.inodes(s, mm, st1, cur);
     assert FsState.trees(s, st1, b);
     assert FsState.trees_inj(s, st1, b);
+    assert idx_valid(from_inode(k));
     assert forall z: Idx :: {to_blkno(st1.ci[cur], b, z)}
       idx_valid(z) ==>
         to_blkno(st1.ci[cur], b, z) != to_blkno(st.ci[cur], b, from_inode(k)) ||
         to_blkno(st.ci[cur], b, from_inode(k)) == 0
       with {
-      assert idx_valid(from_inode(k));
       if (idx_valid(z) && z != from_inode(k)) {
         assert to_blkno(st1.ci[cur], b, z) == to_blkno(st.ci[cur], b, z);
         assert to_blkno(st.ci[cur], b, z) == to_blkno(st.ci[cur], b, from_inode(k)) &&
@@ -2000,6 +2033,88 @@ module IndFs {
     (forall k: Int :: {mg1[k]} k in s ==> mg1[k] == mg[k])
   }
 
+  // Dafny's ValidCache: a cached lookup is of the current inode at the level above the
+  // data, the only one cached, and holds that index's block number and its block.
+  func cache_ok(ino: Int, s: Set[Int], mm: Map[Int, Int], mg: Map[Int, FsClient.G],
+                st: FsState.St, v: BlknoCache.Val) returns (r: Bool) {
+    v.on ==> idx_valid(v.at) && v.at.off.ilevel + 1 == ilevels[v.at.k] &&
+      v.num == cur_blkno(ino, s, mm, mg, st, v.at) && v.d == zero_lookup(mm, v.num) &&
+      is_block(v.d) && (v.num != 0 ==> FsState.dheld(s, v.num))
+  }
+
+  // A cached lookup stays valid when the trees stay, as long as the block q, whose value
+  // alone may change, is not the cached block or keeps its value.
+  lemma cache_step(ino: Int, s: Set[Int], mm: Map[Int, Int], mg: Map[Int, FsClient.G],
+                   st: FsState.St, s1: Set[Int], mm1: Map[Int, Int],
+                   mg1: Map[Int, FsClient.G], st1: FsState.St, q: Int, v: BlknoCache.Val)
+    requires cache_ok(ino, s, mm, mg, st, v)
+    requires forall k: Int :: {k in s1} k in s ==> k in s1
+    requires mm1 == mm[FsState.da(q) := mm1[FsState.da(q)]]
+    requires forall y: Idx :: {cur_blkno(ino, s1, mm1, mg1, st1, y)}
+      idx_valid(y) && !is_data(y) ==>
+        cur_blkno(ino, s1, mm1, mg1, st1, y) == cur_blkno(ino, s, mm, mg, st, y)
+    requires FsState.dheld(s, q) && mm1 != mm ==>
+      forall y: Idx :: {cur_blkno(ino, s, mm, mg, st, y)}
+        idx_valid(y) && !is_data(y) ==> cur_blkno(ino, s, mm, mg, st, y) != q
+    ensures cache_ok(ino, s1, mm1, mg1, st1, v)
+  {
+    FsClient.objs();
+  }
+
+  // Dafny's updateCache: caches the lookup bn of x if x is at the level above the data,
+  // reading its block.
+  proc update_cache(fs: Ref, tx: Ref, x: Idx, c: Ref, bn: Int, ghost ino: Int,
+      implicit ghost v: BlknoCache.Val, implicit ghost st: FsState.St,
+      implicit ghost j: Ref, implicit ghost l: Ref, implicit ghost sh: Map[Int, Ref],
+      implicit ghost w: Ref, implicit ghost a: Ref,
+      implicit ghost max: Int, implicit ghost s: Set[Int],
+      implicit ghost mc: Map[Int, Int], implicit ghost mm: Map[Int, Int],
+      implicit ghost mg: Map[Int, FsClient.G])
+    returns (ghost v1: BlknoCache.Val, ghost s1: Set[Int], ghost mc1: Map[Int, Int],
+             ghost mm1: Map[Int, Int], ghost mg1: Map[Int, FsClient.G])
+    requires Fs.is_fs(fs, j, l, sh, w, a, max) && txn_rep(tx, l, sh, s, mc, mm, mg)
+    requires valid_tx(ino, s, mc, mm, mg, st)
+    requires BlknoCache.cache(c, v) && cache_ok(ino, s, mm, mg, st, v)
+    requires idx_valid(x) && bn == cur_blkno(ino, s, mm, mg, st, x)
+    ensures txn_rep(tx, l, sh, s1, mc1, mm1, mg1) && valid_tx(ino, s1, mc1, mm1, mg1, st)
+    ensures BlknoCache.cache(c, v1) && cache_ok(ino, s1, mm1, mg1, st, v1)
+    ensures x.off.ilevel + 1 != ilevels[x.k] ==>
+      v1 == v && s1 == s && mc1 == mc && mm1 == mm && mg1 == mg
+    ensures bn == 0 ==> s1 == s && mc1 == mc && mm1 == mm && mg1 == mg
+    ensures forall y: Idx :: {cur_blkno(ino, s1, mm1, mg1, st, y)}
+      idx_valid(y) ==>
+        cur_blkno(ino, s1, mm1, mg1, st, y) == cur_blkno(ino, s, mm, mg, st, y)
+    ensures unchanged(s, s, mm, mg, st, s1, mm1, mg1, st)
+    ensures grows(s, mc, mg, s1, mc1, mg1)
+    lends forall k: Int :: k in s1 && !(k in s) ==>
+      J.T.Locks.shard_inv(sh[k % J.T.Locks.nshards], k % J.T.Locks.nshards)[k]
+    crashes forall k: Int :: k in s ==> J.T.B.crash(k)
+    crashes with { J.txn_crash(tx, l, sh, s1, mc1, mm1, mg1); }
+  {
+    v1 := v;
+    s1 := s;
+    mc1 := mc;
+    mm1 := mm;
+    mg1 := mg;
+    if (x.off.ilevel + 1 == ilevels[x.k]) {
+      tree_blk(ino, s, mc, mm, mg, st, x);
+      var bs: Ref;
+      crash with {}
+      bs, s1, mc1, mm1, mg1 :=
+        Fs.get_data_block(fs, tx, bn, j, l, sh, w, a, max, s, mc, mm, mg);
+      if (bn != 0) {
+        lock_data(ino, s, mc, mm, mg, st, bn, s1, mc1, mm1, mg1);
+      }
+      unfold BlknoCache.cache(c, v);
+      c.BlknoCache.ok := true;
+      c.BlknoCache.idx := x;
+      c.BlknoCache.bn := bn;
+      c.BlknoCache.bs := bs;
+      v1 := BlknoCache.mk_val(x, bn, bs, true, zero_lookup(mm1, bn));
+      fold BlknoCache.cache(c, v1);
+    }
+  }
+
   // resolveBlkno: the block at the index x of the current inode, without allocating.
   proc resolve_blkno(fs: Ref, tx: Ref, x: Idx, i: Ref, ghost ino: Int,
       implicit ghost st: FsState.St,
@@ -2209,21 +2324,23 @@ module IndFs {
   }
   // resolveMetadata, without the cache: the block at the index x of the current inode,
   // allocating zero blocks on the way where there are none; ok if there are.
-  proc resolve_metadata(fs: Ref, tx: Ref, x: Idx, i: Ref, ghost ino: Int,
-      implicit ghost st: FsState.St,
+  proc resolve_metadata(fs: Ref, tx: Ref, x: Idx, i: Ref, c: Ref, ghost ino: Int,
+      implicit ghost v: BlknoCache.Val, implicit ghost st: FsState.St,
       implicit ghost j: Ref, implicit ghost l: Ref, implicit ghost sh: Map[Int, Ref],
       implicit ghost w: Ref, implicit ghost a: Ref,
       implicit ghost max: Int, implicit ghost s: Set[Int],
       implicit ghost mc: Map[Int, Int], implicit ghost mm: Map[Int, Int],
       implicit ghost mg: Map[Int, FsClient.G])
-    returns (ok: Bool, bn: Int, ghost st1: FsState.St, ghost s1: Set[Int],
-             ghost mc1: Map[Int, Int], ghost mm1: Map[Int, Int],
+    returns (ok: Bool, bn: Int, ghost v1: BlknoCache.Val, ghost st1: FsState.St,
+             ghost s1: Set[Int], ghost mc1: Map[Int, Int], ghost mm1: Map[Int, Int],
              ghost mg1: Map[Int, FsClient.G])
     requires Fs.is_fs(fs, j, l, sh, w, a, max) && txn_rep(tx, l, sh, s, mc, mm, mg)
     requires mem_inode(i, st.ci[inode_id(ino)]) && valid_tx(ino, s, mc, mm, mg, st)
+    requires BlknoCache.cache(c, v) && cache_ok(ino, s, mm, mg, st, v)
     requires idx_valid(x)
     ensures txn_rep(tx, l, sh, s1, mc1, mm1, mg1)
     ensures mem_inode(i, st1.ci[inode_id(ino)]) && valid_tx(ino, s1, mc1, mm1, mg1, st1)
+    ensures BlknoCache.cache(c, v1) && cache_ok(ino, s1, mm1, mg1, st1, v1)
     ensures ok == (bn != 0) && bn == cur_blkno(ino, s1, mm1, mg1, st1, x)
     ensures unchanged(s, s, mm, mg, st, s1, mm1, mg1, st1)
     ensures grows(s, mc, mg, s1, mc1, mg1)
@@ -2233,13 +2350,23 @@ module IndFs {
     decreases x.off.ilevel
   {
     ghost val cur: Int := inode_id(ino);
+    v1 := v;
     st1 := st;
     s1 := s;
     mc1 := mc;
     mm1 := mm;
     mg1 := mg;
     tree_blk(ino, s, mc, mm, mg, st, x);
-    if (x.off.ilevel == 0) {
+    // checkCache
+    unfold BlknoCache.cache(c, v);
+    val cok: Bool := c.BlknoCache.ok;
+    val cx: Idx := c.BlknoCache.idx;
+    val cbn: Int := c.BlknoCache.bn;
+    fold BlknoCache.cache(c, v);
+    if (cok && cx == x) {
+      bn := cbn;
+      ok := bn != 0;
+    } else if (x.off.ilevel == 0) {
       crash with { J.txn_crash(tx, l, sh, s, mc, mm, mg); }
       bn := MemInodes.get_blk(i, x.k);
       if (bn != 0) {
@@ -2247,18 +2374,25 @@ module IndFs {
       } else {
         ok, bn, st1, s1, mc1, mm1, mg1 :=
           allocate_root(fs, tx, x.k, i, ino, st, j, l, sh, w, a, max, s, mc, mm, mg);
+        unfold BlknoCache.cache(c, v);
+        crash with { J.txn_crash(tx, l, sh, s1, mc1, mm1, mg1); }
+        c.BlknoCache.ok := false;
+        v1 := BlknoCache.mk_val(v.at, v.num, v.buf, false, v.d);
+        fold BlknoCache.cache(c, v1);
       }
     } else {
       IndirectPos.parent_valid(mk_pos(ino, x));
       var pok: Bool;
       var ib: Int;
+      ghost var v2: BlknoCache.Val;
       ghost var st2: FsState.St;
       ghost var s2: Set[Int];
       ghost var mc2: Map[Int, Int];
       ghost var mm2: Map[Int, Int];
       ghost var mg2: Map[Int, FsClient.G];
-      pok, ib, st2, s2, mc2, mm2, mg2 := resolve_metadata(fs, tx, idx_parent(x), i, ino,
-        st, j, l, sh, w, a, max, s, mc, mm, mg);
+      pok, ib, v2, st2, s2, mc2, mm2, mg2 := resolve_metadata(fs, tx, idx_parent(x), i, c,
+        ino, v, st, j, l, sh, w, a, max, s, mc, mm, mg);
+      v1 := v2;
       st1 := st2;
       s1 := s2;
       mc1 := mc2;
@@ -2269,27 +2403,61 @@ module IndFs {
         ok := false;
       } else {
         tree_blk(ino, s2, mc2, mm2, mg2, st2, idx_parent(x));
-        var pb: Ref;
-        ghost var s3: Set[Int];
-        ghost var mc3: Map[Int, Int];
-        ghost var mm3: Map[Int, Int];
-        ghost var mg3: Map[Int, FsClient.G];
-        pb, s3, mc3, mm3, mg3 :=
-          Fs.get_data_block(fs, tx, ib, j, l, sh, w, a, max, s2, mc2, mm2, mg2);
-        lock_data(ino, s2, mc2, mm2, mg2, st2, ib, s3, mc3, mm3, mg3);
-        unchanged_trans(s, s, mm, mg, st, s2, mm2, mg2, st2, s3, mm3, mg3, st2);
+        ghost var s3: Set[Int] := s2;
+        ghost var mc3: Map[Int, Int] := mc2;
+        ghost var mm3: Map[Int, Int] := mm2;
+        ghost var mg3: Map[Int, FsClient.G] := mg2;
+        // The parent block from the cache, or read.
+        unfold BlknoCache.cache(c, v2);
+        val hok: Bool := c.BlknoCache.ok;
+        val hbn: Int := c.BlknoCache.bn;
+        var pb: Ref := c.BlknoCache.bs;
+        fold BlknoCache.cache(c, v2);
+        if (!(hok && hbn == ib)) {
+          pb, s3, mc3, mm3, mg3 :=
+            Fs.get_data_block(fs, tx, ib, j, l, sh, w, a, max, s2, mc2, mm2, mg2);
+          lock_data(ino, s2, mc2, mm2, mg2, st2, ib, s3, mc3, mm3, mg3);
+          cache_step(ino, s2, mm2, mg2, st2, s3, mm3, mg3, st2, ib, v2);
+          unchanged_trans(s, s, mm, mg, st, s2, mm2, mg2, st2, s3, mm3, mg3, st2);
+        } else {
+          unfold BlknoCache.cache(c, v2);
+          // The cached block is the parent block, so by injectivity the cached index is
+          // the parent.
+          assert v2.at == idx_parent(x) with { reveal FsState.valid; }
+        }
         crash with { J.txn_crash(tx, l, sh, s3, mc3, mm3, mg3); }
         bn := IndBlocks.decode_one(pb, off_child(x.off).j);
-        s1 := s3;
-        mc1 := mc3;
-        mm1 := mm3;
-        mg1 := mg3;
+        if (hok && hbn == ib) {
+          fold BlknoCache.cache(c, v2);
+        }
+        ghost var v4: BlknoCache.Val;
+        ghost var s4: Set[Int];
+        ghost var mc4: Map[Int, Int];
+        ghost var mm4: Map[Int, Int];
+        ghost var mg4: Map[Int, FsClient.G];
+        v4, s4, mc4, mm4, mg4 := update_cache(fs, tx, x, c, bn, ino, v2, st2, j, l, sh, w,
+                                              a, max, s3, mc3, mm3, mg3);
+        unchanged_trans(s, s, mm, mg, st, s3, mm3, mg3, st2, s4, mm4, mg4, st2);
+        v1 := v4;
+        s1 := s4;
+        mc1 := mc4;
+        mm1 := mm4;
+        mg1 := mg4;
         if (bn != 0) {
           ok := true;
         } else {
+          unfold BlknoCache.cache(c, v4);
           ok, bn, st1, s1, mc1, mm1, mg1 := allocate_indirect(fs, tx, x, ib, pb, ino,
-            zero_lookup(mm3, ib), st2, j, l, sh, w, a, max, s3, mc3, mm3, mg3);
-          unchanged_trans(s, s, mm, mg, st, s3, mm3, mg3, st2, s1, mm1, mg1, st1);
+            zero_lookup(mm4, ib), st2, j, l, sh, w, a, max, s4, mc4, mm4, mg4);
+          unchanged_trans(s, s, mm, mg, st, s4, mm4, mg4, st2, s1, mm1, mg1, st1);
+          crash with { J.txn_crash(tx, l, sh, s1, mc1, mm1, mg1); }
+          c.BlknoCache.ok := false;
+          crash with { J.txn_crash(tx, l, sh, s1, mc1, mm1, mg1); }
+          val bs0: Ref := Bytes.new_bytes(0);
+          crash with { J.txn_crash(tx, l, sh, s1, mc1, mm1, mg1); }
+          c.BlknoCache.bs := bs0;
+          v1 := BlknoCache.mk_val(v4.at, v4.num, bs0, false, Bytes.repeat(0, 0));
+          fold BlknoCache.cache(c, v1);
         }
       }
     }
@@ -2297,22 +2465,25 @@ module IndFs {
   }
   // write, without the cache: d at the data index x of the current inode; ok if there
   // were blocks for it.
-  proc write(fs: Ref, tx: Ref, x: Idx, i: Ref, blk: Ref, ghost ino: Int,
-      implicit ghost d: Seq[Int], implicit ghost st: FsState.St,
+  proc write(fs: Ref, tx: Ref, x: Idx, i: Ref, c: Ref, blk: Ref, ghost ino: Int,
+      implicit ghost d: Seq[Int], implicit ghost v: BlknoCache.Val,
+      implicit ghost st: FsState.St,
       implicit ghost j: Ref, implicit ghost l: Ref, implicit ghost sh: Map[Int, Ref],
       implicit ghost w: Ref, implicit ghost a: Ref,
       implicit ghost max: Int, implicit ghost s: Set[Int],
       implicit ghost mc: Map[Int, Int], implicit ghost mm: Map[Int, Int],
       implicit ghost mg: Map[Int, FsClient.G])
-    returns (ok: Bool, ghost st1: FsState.St, ghost s1: Set[Int],
-             ghost mc1: Map[Int, Int], ghost mm1: Map[Int, Int],
+    returns (ok: Bool, ghost v1: BlknoCache.Val, ghost st1: FsState.St,
+             ghost s1: Set[Int], ghost mc1: Map[Int, Int], ghost mm1: Map[Int, Int],
              ghost mg1: Map[Int, FsClient.G])
     requires Fs.is_fs(fs, j, l, sh, w, a, max) && txn_rep(tx, l, sh, s, mc, mm, mg)
     requires mem_inode(i, st.ci[inode_id(ino)]) && valid_tx(ino, s, mc, mm, mg, st)
+    requires BlknoCache.cache(c, v) && cache_ok(ino, s, mm, mg, st, v)
     requires idx_valid(x) && is_data(x)
     requires Bytes.valid(blk, d) && is_block(d) && Bytes.is_bytes(d)
     ensures txn_rep(tx, l, sh, s1, mc1, mm1, mg1)
     ensures mem_inode(i, st1.ci[inode_id(ino)]) && valid_tx(ino, s1, mc1, mm1, mg1, st1)
+    ensures BlknoCache.cache(c, v1) && cache_ok(ino, s1, mm1, mg1, st1, v1)
     ensures ok ==> changed_at(s, s, mm, mg, st, s1, mm1, mg1, st1, inode_id(ino), x, d)
     ensures !ok ==> unchanged(s, s, mm, mg, st, s1, mm1, mg1, st1)
     ensures ok ? own(blk.Bytes.bytes, []) : Bytes.valid(blk, d)
@@ -2326,8 +2497,8 @@ module IndFs {
     ghost var mc2: Map[Int, Int];
     ghost var mm2: Map[Int, Int];
     ghost var mg2: Map[Int, FsClient.G];
-    ok, bn, st1, s2, mc2, mm2, mg2 :=
-      resolve_metadata(fs, tx, x, i, ino, st, j, l, sh, w, a, max, s, mc, mm, mg);
+    ok, bn, v1, st1, s2, mc2, mm2, mg2 :=
+      resolve_metadata(fs, tx, x, i, c, ino, v, st, j, l, sh, w, a, max, s, mc, mm, mg);
     s1 := s2;
     mc1 := mc2;
     mm1 := mm2;
@@ -2339,6 +2510,13 @@ module IndFs {
       s1 := s2 ++ {FsState.da(bn)};
       mm1 := mm2[FsState.da(bn) := J.ObjBytes.of_bytes(d)];
       write_leaf(ino, s2, mc2, mm2, mg2, st1, x, bn, s1, mc1, mm1, mg1, d);
+      // The cached block is not the data block bn.
+      assert forall y: Idx :: {cur_blkno(ino, s2, mm2, mg2, st1, y)}
+        idx_valid(y) && !is_data(y) ==> cur_blkno(ino, s2, mm2, mg2, st1, y) != bn
+        with {
+        reveal FsState.valid;
+      }
+      cache_step(ino, s2, mm2, mg2, st1, s1, mm1, mg1, st1, bn, v1);
       changed_trans(s, s, mm, mg, st, s2, mm2, mg2, st1, s1, mm1, mg1, st1,
                     inode_id(ino), x, d);
     }
@@ -2593,6 +2771,7 @@ module IndFs {
                     FsTree.zero_block());
       mc1, mg1 := Fs.write_data_block(fs, tx, ibn, ib, pd1, j, l, sh, w, a, max, s3, mc3,
                                       mm3, mg3);
+      assert mg1 == mg3;
       s1 := s3;
       mm1 := virt(mm3, ibn, pd1);
     }
