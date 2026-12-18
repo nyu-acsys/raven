@@ -332,7 +332,7 @@ module InodeFs[C: InodeClient] {
       ghost var mm2: Map[Int, Int] := mm;
       ghost var mg2: Map[Int, C.G] := mg;
       if (ok) {
-        s2, mc2, mm2, mg2 := lock_inode(fs, tx, ino, j, l, sh, w, a, max, s, mc, mm, mg);
+        s2, mc2, mm2, mg2 := lock_inode(fs, tx, ino);
       }
       s1, mc1, mm1, mg1 :=
         lock_inodes(fs, tx, inos[1..], j, l, sh, w, a, max, s2, mc2, mm2, mg2);
@@ -408,7 +408,7 @@ module InodeFs[C: InodeClient] {
     if (bn != 0) {
       var used: Bool;
       ghost var v: Int;
-      used, v, mc1, mg1 := J.read_bit(tx, data_bit_addr(bn), l, sh, s, mc, mm, mg, w);
+      used, v, mc1, mg1 := J.read_bit(tx, data_bit_addr(bn));
       s1 := s ++ {id(data_bit_addr(bn))};
       mm1 := mm[id(data_bit_addr(bn)) := v];
       if (used) {
@@ -447,13 +447,13 @@ module InodeFs[C: InodeClient] {
     crashes forall k: Int :: k in s ==> J.T.B.crash(k)
   {
     ghost var mm2: Map[Int, Int];
-    ok, bn, s1, mc1, mm2, mg1 := alloc_blkno(fs, tx, j, l, sh, w, a, max, s, mc, mm, mg);
+    ok, bn, s1, mc1, mm2, mg1 := alloc_blkno(fs, tx);
     mm1 := mm2;
     if (ok) {
       ghost val mc2: Map[Int, Int] := mc1;
       ghost val mg2: Map[Int, C.G] := mg1;
       ghost var x: Int;
-      x, mc1, mg1 := J.write_bit(tx, data_bit_addr(bn), true, l, sh, s1, mc2, mm2, mg2);
+      x, mc1, mg1 := J.write_bit(tx, data_bit_addr(bn), true);
       mm1 := mm2[id(data_bit_addr(bn)) := x];
     }
     crash with { J.txn_crash(tx, l, sh, s1, mc1, mm1, mg1); }
@@ -477,7 +477,7 @@ module InodeFs[C: InodeClient] {
     crashes forall k: Int :: k in s ==> J.T.B.crash(k)
   {
     ghost var v: Int;
-    v, mc1, mg1 := J.write_bit(tx, data_bit_addr(bn), false, l, sh, s, mc, mm, mg);
+    v, mc1, mg1 := J.write_bit(tx, data_bit_addr(bn), false);
     ghost val s1: Set[Int] := s ++ {id(data_bit_addr(bn))};
     ghost val mm1: Map[Int, Int] := mm[id(data_bit_addr(bn)) := 0];
     crash with { J.txn_crash(tx, l, sh, s1, mc1, mm1, mg1); }
@@ -510,7 +510,7 @@ module InodeFs[C: InodeClient] {
     ghost var s1: Set[Int];
     ghost var mc1: Map[Int, Int];
     ghost var g1: Map[Int, C.G];
-    i, s1, mc1, m, g1 := get_inode(fs, tx, ino, j, l, sh, w, a, max, {}, m0, m0, g0);
+    i, s1, mc1, m, g1 := get_inode(fs, tx, ino);
     crash with { J.txn_crash(tx, l, sh, s1, mc1, m, g1); }
     val md: Inodes.Meta := MemInodes.meta(i);
     sz := md.sz;

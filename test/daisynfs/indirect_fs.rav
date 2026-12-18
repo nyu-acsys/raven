@@ -1829,7 +1829,7 @@ module IndFs {
       assert FsState.held(s, inode_id(ino)) ==>
         FsState.inode_v_ok(inode_id(ino), mm[inode_id(ino)]);
     !}
-    i, s1, mc1, mm1, mg1 := Fs.get_inode(fs, tx, ino, j, l, sh, w, a, max, s, mc, mm, mg);
+    i, s1, mc1, mm1, mg1 := Fs.get_inode(fs, tx, ino);
     {!
       ghost val o: Int := inode_id(ino);
       if (o in s) {
@@ -1866,7 +1866,7 @@ module IndFs {
     ghost var mg1: Map[Int, FsClient.G];
     ghost val o: Int := inode_id(ino);
     mc1, mg1 :=
-      Fs.finish_inode(fs, tx, ino, i, st.ci[o], j, l, sh, w, a, max, s, mc, mm, mg);
+      Fs.finish_inode(fs, tx, ino, i);
     mm1 := mm[o := J.ObjBytes.of_bytes(Inodes.enc(st.ci[o]))];
     {!
       unfocus(ino, s, mc, mm, mg, st, mm1);
@@ -1928,7 +1928,7 @@ module IndFs {
         FsClient.lent_inode(mc, mg, ino);
       }
     !}
-    i, s1, mc1, mm1, mg1 := Fs.get_inode(fs, tx, ino, j, l, sh, w, a, max, s, mc, mm, mg);
+    i, s1, mc1, mm1, mg1 := Fs.get_inode(fs, tx, ino);
     inode_tree(s1, mc1, mg1, ino);
     crash with { J.txn_crash(tx, l, sh, s1, mc1, mm1, mg1); }
   }
@@ -1970,7 +1970,7 @@ module IndFs {
       IndirectPos.parent_valid(mk_pos(ino, x));
       var ib: Ref;
       ib, s2, mc2, mm2, mg2 :=
-        read_(fs, tx, idx_parent(x), i, ino, iv, j, l, sh, w, a, max, s, mc, mm, mg);
+        read_(fs, tx, idx_parent(x), i, ino);
       crash with { J.txn_crash(tx, l, sh, s2, mc2, mm2, mg2); }
       bn := IndBlocks.decode_one(ib, off_child(x.off).j);
       {!
@@ -2019,7 +2019,7 @@ module IndFs {
     crashes forall k: Int :: k in s ==> J.T.B.crash(k)
   {
     b, s1, mc1, mm1, mg1 :=
-      read_(fs, tx, x, i, ino, iv, j, l, sh, w, a, max, s, mc, mm, mg);
+      read_(fs, tx, x, i, ino);
     crash with { J.txn_crash(tx, l, sh, s1, mc1, mm1, mg1); }
   }
   // The transaction keeps what it held, at the commit.
@@ -2100,7 +2100,7 @@ module IndFs {
       var bs: Ref;
       crash with {}
       bs, s1, mc1, mm1, mg1 :=
-        Fs.get_data_block(fs, tx, bn, j, l, sh, w, a, max, s, mc, mm, mg);
+        Fs.get_data_block(fs, tx, bn);
       if (bn != 0) {
         lock_data(ino, s, mc, mm, mg, st, bn, s1, mc1, mm1, mg1);
       }
@@ -2156,8 +2156,7 @@ module IndFs {
       ghost var mc2: Map[Int, Int];
       ghost var mm2: Map[Int, Int];
       ghost var mg2: Map[Int, FsClient.G];
-      ib, s2, mc2, mm2, mg2 := resolve_blkno(fs, tx, idx_parent(x), i, ino, st, j, l, sh,
-                                             w, a, max, s, mc, mm, mg);
+      ib, s2, mc2, mm2, mg2 := resolve_blkno(fs, tx, idx_parent(x), i, ino);
       s1 := s2;
       mc1 := mc2;
       mm1 := mm2;
@@ -2208,7 +2207,7 @@ module IndFs {
     ghost var mm2: Map[Int, Int];
     ghost var mg2: Map[Int, FsClient.G];
     ok, b0, s2, mc2, mm2, mg2 :=
-      Fs.allocate_to(fs, tx, j, l, sh, w, a, max, s, mc, mm, mg);
+      Fs.allocate_to(fs, tx);
     st1 := st;
     s1 := s2;
     mc1 := mc2;
@@ -2279,7 +2278,7 @@ module IndFs {
     ghost var mm2: Map[Int, Int];
     ghost var mg2: Map[Int, FsClient.G];
     ok, b0, s2, mc2, mm2, mg2 :=
-      Fs.allocate_to(fs, tx, j, l, sh, w, a, max, s, mc, mm, mg);
+      Fs.allocate_to(fs, tx);
     st1 := st;
     s1 := s2;
     mc1 := mc2;
@@ -2372,7 +2371,7 @@ module IndFs {
         ok := true;
       } else {
         ok, bn, st1, s1, mc1, mm1, mg1 :=
-          allocate_root(fs, tx, x.k, i, ino, st, j, l, sh, w, a, max, s, mc, mm, mg);
+          allocate_root(fs, tx, x.k, i, ino);
         unfold BlknoCache.cache(c, v);
         crash with { J.txn_crash(tx, l, sh, s1, mc1, mm1, mg1); }
         c.BlknoCache.ok := false;
@@ -2390,7 +2389,7 @@ module IndFs {
       ghost var mm2: Map[Int, Int];
       ghost var mg2: Map[Int, FsClient.G];
       pok, ib, v2, st2, s2, mc2, mm2, mg2 := resolve_metadata(fs, tx, idx_parent(x), i, c,
-        ino, v, st, j, l, sh, w, a, max, s, mc, mm, mg);
+        ino);
       v1 := v2;
       st1 := st2;
       s1 := s2;
@@ -2497,7 +2496,7 @@ module IndFs {
     ghost var mm2: Map[Int, Int];
     ghost var mg2: Map[Int, FsClient.G];
     ok, bn, v1, st1, s2, mc2, mm2, mg2 :=
-      resolve_metadata(fs, tx, x, i, c, ino, v, st, j, l, sh, w, a, max, s, mc, mm, mg);
+      resolve_metadata(fs, tx, x, i, c, ino);
     s1 := s2;
     mc1 := mc2;
     mm1 := mm2;
@@ -2557,7 +2556,7 @@ module IndFs {
     if (bn == 0) {
     } else {
       ghost val t: Int := FsState.ba(bn);
-      mc1, mg1 := Fs.free_block(fs, tx, bn, j, l, sh, w, a, max, s, mc, mm, mg);
+      mc1, mg1 := Fs.free_block(fs, tx, bn);
       s1 := s ++ {t};
       mm1 := mm[t := 0];
       ghost val mm2: Map[Int, Int] := t in s ? mm : mm[t := mc1[t]];
@@ -2628,7 +2627,7 @@ module IndFs {
     if (child == 0) {
     } else {
       ghost val t: Int := FsState.ba(child);
-      mc1, mg1 := Fs.free_block(fs, tx, child, j, l, sh, w, a, max, s, mc, mm, mg);
+      mc1, mg1 := Fs.free_block(fs, tx, child);
       s1 := s ++ {t};
       mm1 := mm[t := 0];
       ghost val mm2: Map[Int, Int] := t in s ? mm : mm[t := mc1[t]];
@@ -2694,8 +2693,7 @@ module IndFs {
     ghost var mc2: Map[Int, Int];
     ghost var mm2: Map[Int, Int];
     ghost var mg2: Map[Int, FsClient.G];
-    ibn, s2, mc2, mm2, mg2 := resolve_blkno(fs, tx, idx_parent(x), i, ino, st, j, l, sh,
-                                            w, a, max, s, mc, mm, mg);
+    ibn, s2, mc2, mm2, mg2 := resolve_blkno(fs, tx, idx_parent(x), i, ino);
     s1 := s2;
     mc1 := mc2;
     mm1 := mm2;
@@ -2745,7 +2743,7 @@ module IndFs {
     ghost var mm2: Map[Int, Int];
     ghost var mg2: Map[Int, FsClient.G];
     ibn, ib, s2, mc2, mm2, mg2 :=
-      read_parent(fs, tx, x, i, ino, st, j, l, sh, w, a, max, s, mc, mm, mg);
+      read_parent(fs, tx, x, i, ino);
     st1 := st;
     s1 := s2;
     mc1 := mc2;
@@ -2803,10 +2801,9 @@ module IndFs {
     from_flat_valid(off);
     if (off < 8) {
       st1, s1, mc1, mm1, mg1 :=
-        zero_out_direct(fs, tx, off, ino, i, st, j, l, sh, w, a, max, s, mc, mm, mg);
+        zero_out_direct(fs, tx, off, ino, i);
     } else {
-      st1, s1, mc1, mm1, mg1 := zero_out_indirect(fs, tx, idx_from_flat(off), i, ino, st,
-                                                  j, l, sh, w, a, max, s, mc, mm, mg);
+      st1, s1, mc1, mm1, mg1 := zero_out_indirect(fs, tx, idx_from_flat(off), i, ino);
     }
   }
 
@@ -2846,7 +2843,7 @@ module IndFs {
     val bn: Int := MemInodes.get_blk(i, k);
     if (bn != 0) {
       ghost val t: Int := FsState.ba(bn);
-      mc1, mg1 := Fs.free_block(fs, tx, bn, j, l, sh, w, a, max, s, mc, mm, mg);
+      mc1, mg1 := Fs.free_block(fs, tx, bn);
       s1 := s ++ {t};
       mm1 := mm[t := 0];
       ghost val mm2: Map[Int, Int] := t in s ? mm : mm[t := mc1[t]];
@@ -2928,7 +2925,7 @@ module IndFs {
       ghost val t: Int := FsState.ba(child);
       ghost var mc2: Map[Int, Int];
       ghost var mg2: Map[Int, FsClient.G];
-      mc2, mg2 := Fs.free_block(fs, tx, child, j, l, sh, w, a, max, s, mc, mm, mg);
+      mc2, mg2 := Fs.free_block(fs, tx, child);
       s1 := s ++ {t};
       ghost val mmf: Map[Int, Int] := mm[t := 0];
       ghost val mm2: Map[Int, Int] := t in s ? mm : mm[t := mc2[t]];
@@ -2990,13 +2987,12 @@ module IndFs {
   {
     if (x.off.ilevel == 0) {
       st1, s1, mc1, mm1, mg1 :=
-        zero_out_indirect_from_inode(fs, tx, x, i, ino, st, j, l, sh, w, a, max, s, mc,
-                                     mm, mg);
+        zero_out_indirect_from_inode(fs, tx, x, i, ino);
     } else {
       var ibn: Int;
       var ib: Ref;
       ibn, ib, s1, mc1, mm1, mg1 :=
-        read_parent(fs, tx, x, i, ino, st, j, l, sh, w, a, max, s, mc, mm, mg);
+        read_parent(fs, tx, x, i, ino);
       st1 := st;
       if (ibn != 0) {
         ghost val s2: Set[Int] := s1;
@@ -3040,7 +3036,7 @@ module IndFs {
     ghost var mm2: Map[Int, Int];
     ghost var mg2: Map[Int, FsClient.G];
     bn, s2, mc2, mm2, mg2 :=
-      resolve_blkno(fs, tx, x, i, ino, st, j, l, sh, w, a, max, s, mc, mm, mg);
+      resolve_blkno(fs, tx, x, i, ino);
     st1 := st;
     s1 := s2;
     mc1 := mc2;
@@ -3187,8 +3183,7 @@ module IndFs {
         jj := jj + 1;
       }
       // The parent's block numbers are all 0.
-      mc1, mg1 := Fs.write_data_block(fs, tx, ibn, ib, pd, j, l, sh, w, a, max, s2, mc2,
-                                      mm2, mg2);
+      mc1, mg1 := Fs.write_data_block(fs, tx, ibn, ib);
       assert s2 ++ {FsState.da(ibn)} == s2;
       ghost val mm3: Map[Int, Int] := virt(mm2, ibn, pd);
       assert mg1 == mg2;
@@ -3240,8 +3235,7 @@ module IndFs {
     if (x0.off.j % 512 == 0 && x0.off.ilevel > 0) {
       IndirectPos.parent_valid(mk_pos(ino, x0));
       var pbn: Int;
-      pbn, s1, mc1, mm1, mg1 := resolve_blkno(fs, tx, idx_parent(x0), i, ino, st, j, l,
-                                              sh, w, a, max, s, mc, mm, mg);
+      pbn, s1, mc1, mm1, mg1 := resolve_blkno(fs, tx, idx_parent(x0), i, ino);
       if (pbn == 0) {
         flat_range(off);
         end := off + 512;
