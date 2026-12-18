@@ -59,7 +59,8 @@ module FsTree {
   // Lookup depends only on the selected root of the inode.
   auto lemma same_root(i: Inode, i1: Inode, b: Map[Int, Seq[Int]], x: Idx)
     requires i.blks[x.k] == i1.blks[x.k]
-    ensures {to_blkno(i, b, x), to_blkno(i1, b, x)} to_blkno(i, b, x) == to_blkno(i1, b, x)
+    ensures {to_blkno(i, b, x), to_blkno(i1, b, x)}
+      to_blkno(i, b, x) == to_blkno(i1, b, x)
     decreases x.off.ilevel
   {
     if (x.off.ilevel > 0) { same_root(i, i1, b, idx_parent(x)); }
@@ -1148,7 +1149,16 @@ module IndFs {
       {to_blkno(st1.ci[o], b, x), to_blkno(st1.ci[o], b, y)}
       FsState.held(s, o) && idx_valid(x) && idx_valid(y) &&
       to_blkno(st1.ci[o], b, x) == to_blkno(st1.ci[o], b, y) &&
-      to_blkno(st1.ci[o], b, x) != 0 ==> x == y;
+      to_blkno(st1.ci[o], b, x) != 0 ==> x == y
+      with {
+      if (FsState.held(s, o) && idx_valid(x) && idx_valid(y)) {
+        assert to_blkno(st.ci[o], b, x) != 0 ==> st.uo[to_blkno(st.ci[o], b, x)] == o;
+        assert to_blkno(st.ci[o], b, y) != 0 ==> st.uo[to_blkno(st.ci[o], b, y)] == o;
+        if (o == cur && x.k == k && y.k == k && x.off.ilevel == 0 && y.off.ilevel == 0) {
+          assert x.off.j == 0 && y.off.j == 0;
+        }
+      }
+    }
     root_data(s, mm, mg, st, cur, k, bn);
   }
 
@@ -1414,6 +1424,7 @@ module IndFs {
         FsState.objs_apart(FsState.da(q));
       }
     }
+    assert b1 == b;
     assert forall o: Int, z: Idx :: {to_blkno(st.ci[o], b, z)}
       FsState.held(s, o) && idx_valid(z) ==> to_blkno(st.ci[o], b, z) != bn
       with {
@@ -1421,6 +1432,12 @@ module IndFs {
         assert cur_blkno(ino, s, mm, mg, st, z) == to_blkno(st.ci[cur], b, z);
       }
     }
+    ghost val st1: FsState.St := st_free(st, bn);
+    assert FsState.inodes(s, mm1, st1, cur);
+    assert FsState.trees(s, st1, b);
+    assert FsState.used(s, mc, mm1, mg, st1);
+    assert FsState.frees(s, mc, mm1, mg, st1);
+    assert FsState.writes(s, mc, mm1, mg, st1);
   }
 
   // The transaction's values with d as the block bn's: the block of a parent index
