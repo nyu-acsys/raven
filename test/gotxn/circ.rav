@@ -173,9 +173,8 @@ module Circ {
         (forall q: Int :: e <= q && q < e + k ==> d[slot(q)] == xa[q - e] && yv[q] == xv[q - e])
     {
       val p: Int := e + k;
-      ghost var r1: Map[Int, Int];
 
-      unfold circ_inv(c)[r1 := rv];
+      unfold circ_inv(c)[ghost val r1 := rv];
       unfold val_slots(r1);
       Disk.write(lstart + slot(p), xv[k]);
       fold val_slots(r1[slot(p) := xv[k]]);

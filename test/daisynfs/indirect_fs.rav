@@ -656,8 +656,7 @@ module FsClient : InodeClient {
   lemma commit_step(s: Set[Int], mc: Map[Int, Int], mm: Map[Int, Int], mg: Map[Int, G])
     returns (ghost mg1: Map[Int, G])
   {
-    ghost var st: St;
-    unfold step(s, mc, mm, mg)[st := st];
+    unfold step(s, mc, mm, mg)[ghost val st := st];
     if (ro(s, mc, mm)) {
       mg1 := mg;
     } else {
@@ -1742,7 +1741,7 @@ module IndFs {
     ensures FsClient.step(s, mc, mm, mg)
   {
     reveal FsState.valid;
-    fold FsClient.step(s, mc, mm, mg)[st := st];
+    fold FsClient.step(s, mc, mm, mg);
   }
 
   // A held inode becomes current.

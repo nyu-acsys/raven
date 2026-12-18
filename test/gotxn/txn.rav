@@ -144,12 +144,11 @@ module Txn[K: KindSchema, C: TxnClient] {
     requires lents(s, m, mg)
     ensures forall a: Int :: a in s ==> crash(a)
   {
-    ghost var fm: Map[Int, Int];
-    unfold durables(s, m)[fm := fm];
+    unfold durables(s, m)[ghost val fm := fm];
     assert forall a: Int :: a in s ==> crash(a)
       requires JrnlRes.halves(a, m[a], fm[a]) && C.ex(a, m[a]) && C.lent(a, m[a], mg[a])
       with {
-      fold crash(a)[v := m[a], g := mg[a]];
+      fold crash(a);
     }
   }
 
@@ -158,12 +157,11 @@ module Txn[K: KindSchema, C: TxnClient] {
     requires lents(s, m, mg)
     ensures forall a: Int :: a in s ==> res(a)
   {
-    ghost var fm: Map[Int, Int];
-    unfold durables(s, m)[fm := fm];
+    unfold durables(s, m)[ghost val fm := fm];
     assert forall a: Int :: a in s ==> res(a)
       requires JrnlRes.halves(a, m[a], fm[a]) && C.ex(a, m[a]) && C.lent(a, m[a], mg[a])
       with {
-      fold res(a)[v := m[a], g := mg[a]];
+      fold res(a);
     }
   }
 
@@ -238,7 +236,7 @@ module Txn[K: KindSchema, C: TxnClient] {
     op, vs := Jrnl.begin(lo);
     t := new(buftxn: op, locks: shs, acquired: { a: Int :: false });
     fold locks_rep(t, sh, {});
-    fold jrnl_rep(t, l, {}, { a: Int :: 0 }, { a: Int :: 0 })[op := op, vs := vs];
+    fold jrnl_rep(t, l, {}, { a: Int :: 0 }, { a: Int :: 0 });
   }
 
   // Flush: flushes the object log.
@@ -259,12 +257,10 @@ module Txn[K: KindSchema, C: TxnClient] {
     requires jrnl_rep(t, l, s, mc, mm)
     ensures jrnl_rep(t, l, s, mc, mm)
   {
-    ghost var op: Ref;
-    ghost var vs: Views.T;
-    unfold jrnl_rep(t, l, s, mc, mm)[op := op, vs := vs];
+    unfold jrnl_rep(t, l, s, mc, mm)[ghost val op := op, ghost val vs := vs];
     val o: Ref := t.buftxn;
     n := Jrnl.ndirty(o, l, vs, s, mc);
-    fold jrnl_rep(t, l, s, mc, mm)[op := op, vs := vs];
+    fold jrnl_rep(t, l, s, mc, mm);
   }
 
   // Acquire: locks a unless the transaction holds it, and lifts it with its value v.
@@ -300,20 +296,17 @@ module Txn[K: KindSchema, C: TxnClient] {
       }
       t.acquired := h[a := true];
       fold locks_rep(t, sh, s ++ {a});
-      ghost var g: C.G;
-      unfold res(a)[v := v, g := g];
-      ghost var op: Ref;
-      ghost var vs: Views.T;
-      unfold jrnl_rep(t, l, s, mc, mm)[op := op, vs := vs];
+      unfold res(a)[v := v, ghost val g := g];
+      unfold jrnl_rep(t, l, s, mc, mm)[ghost val op := op, ghost val vs := vs];
       val o: Ref := t.buftxn;
       crash with {
-        fold crash(a)[v := v, g := g];
+        fold crash(a);
         durables_crash(s, mc, mg);
       }
-      lift(o, a, l, vs, s, mc, v);
+      lift(o, a);
       mc1 := mc[a := v];
       mg1 := mg[a := g];
-      fold jrnl_rep(t, l, s ++ {a}, mc1, mm[a := v])[op := op, vs := vs];
+      fold jrnl_rep(t, l, s ++ {a}, mc1, mm[a := v]);
     }
     crash with { jrnl_crash(t, l, s ++ {a}, mc1, mm[a := v], mg1); }
   }
@@ -329,13 +322,11 @@ module Txn[K: KindSchema, C: TxnClient] {
     crashes forall k: Int :: k in s ==> crash(k)
     crashes with { jrnl_crash(t, l, s, mc, mm, mg); }
   {
-    ghost var op: Ref;
-    ghost var vs: Views.T;
-    unfold jrnl_rep(t, l, s, mc, mm)[op := op, vs := vs];
+    unfold jrnl_rep(t, l, s, mc, mm)[ghost val op := op, ghost val vs := vs];
     val o: Ref := t.buftxn;
     crash with { durables_crash(s, mc, mg); }
     r := Jrnl.read_buf(o, blkno, off, sz, l, vs, s, mc, mm[flat(blkno, off)], w);
-    fold jrnl_rep(t, l, s, mc, mm)[op := op, vs := vs];
+    fold jrnl_rep(t, l, s, mc, mm);
   }
 
   // ReadBuf of the object at blkno, off: its value in the transaction.
@@ -384,13 +375,11 @@ module Txn[K: KindSchema, C: TxnClient] {
     ghost var v: Int;
     v, mc1, mg1 := acquire(t, a, l, sh, s, mc, mm, mg);
     ghost val s1: Set[Int] := s ++ {a};
-    ghost var op: Ref;
-    ghost var vs: Views.T;
-    unfold jrnl_rep(t, l, s1, mc1, mm[a := v])[op := op, vs := vs];
+    unfold jrnl_rep(t, l, s1, mc1, mm[a := v])[ghost val op := op, ghost val vs := vs];
     val o: Ref := t.buftxn;
     crash with { durables_crash(s1, mc1, mg1); }
     Jrnl.overwrite(o, blkno, off, sz, x, l, vs, s1, mc1, v);
-    fold jrnl_rep(t, l, s1, mc1, mm[a := x])[op := op, vs := vs];
+    fold jrnl_rep(t, l, s1, mc1, mm[a := x]);
     crash with { jrnl_crash(t, l, s1, mc1, mm[a := x], mg1); }
   }
 
@@ -497,9 +486,7 @@ module Txn[K: KindSchema, C: TxnClient] {
     requires txn(t, l, sh, s, mc, mm, mg)
     ensures locks_rep(t, sh, s) && (forall a: Int :: a in s ==> res(a))
   {
-    ghost var op: Ref;
-    ghost var vs: Views.T;
-    unfold jrnl_rep(t, l, s, mc, mm)[op := op, vs := vs];
+    unfold jrnl_rep(t, l, s, mc, mm)[ghost val op := op, ghost val vs := vs];
     unfold op_rep(op, l, vs, s, mc);
     durables_res(s, mc, mg);
   }
@@ -518,21 +505,17 @@ module Txn[K: KindSchema, C: TxnClient] {
     crashes forall k: Int :: k in s ==> crash(k)
     opens Obj.is_obj(l, w), C.step(s, mc, mm, mg)
   {
-    ghost var op: Ref;
-    ghost var vs: Views.T;
-    unfold jrnl_rep(t, l, s, mc, mm)[op := op, vs := vs];
+    unfold jrnl_rep(t, l, s, mc, mm)[ghost val op := op, ghost val vs := vs];
     val o: Ref := t.buftxn;
     crash with {
-      ghost var cc: Bool;
-      ghost var fc: Map[Int, Int];
-      unfold durables_either(s, mc, mm)[cc := c, fc := fm];
+      unfold durables_either(s, mc, mm)[ghost val cc := c];
       if (cc) {
-        fold durables(s, mm)[fm := fc];
+        fold durables(s, mm);
         ghost var mg1: Map[Int, C.G];
         mg1 := C.commit_step(s, mc, mm, mg);
         durables_crash(s, mm, mg1);
       } else {
-        fold durables(s, mc)[fm := fc];
+        fold durables(s, mc);
         durables_crash(s, mc, mg);
       }
     }
@@ -560,7 +543,7 @@ module Txn[K: KindSchema, C: TxnClient] {
       Locks.shard_inv(sh[k % Locks.nshards], k % Locks.nshards)[k]
     opens Obj.is_obj(l, w), is_lockmap(sh), C.step(s, mc, mm, mg)
   {
-    ok := commit_no_release(t, wait, l, sh, s, mc, mm, mg, w);
+    ok := commit_no_release(t, wait);
     release_all(t, sh, s);
   }
 }

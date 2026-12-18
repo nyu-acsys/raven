@@ -344,16 +344,10 @@ module JrnlRes[K: KindSchema] : WalClient {
     ensures res(w, appended(s, pos, apply(last(s), k, xa, xv, xi)))
     ensures 0 <= d && own(w.ctoks, Keys.set({d})) && append_post(w, x, s.sn, pos, d)
   {
-    ghost var jvm: Map[Int, Int];
-    ghost var jfm: Map[Int, Int];
-    ghost var pa: Map[Int, Int];
-    ghost var dp: Map[Int, Dep];
-    ghost var pq: Set[Int];
-    ghost var n: Int;
-    ghost var il: Int;
     ghost var pf: Map[Int, Int];
-    unfold res(w, s)[jvm := jvm, jfm := jfm, pa := pa, dp := dp, pq := pq, n := n, il := il,
-                     pf := pf];
+    unfold res(w, s)[ghost val jvm := jvm, ghost val jfm := jfm, ghost val pa := pa,
+                     ghost val dp := dp, ghost val pq := pq, ghost val n := n,
+                     ghost val il := il, pf := pf];
     unfold append_pre(w, x, k, xa, xv);
     assert x.apd == last(s) && x.apf == pf;
     assert forall o: Int :: {in_txn(o, x.ak, x.axa, x.axi)}
@@ -378,8 +372,7 @@ module JrnlRes[K: KindSchema] : WalClient {
     w.cpin := pin_of(x, s.sn);
     assert { e: Int :: 0 <= e && !(e in pq) } -- {n} == { e: Int :: 0 <= e && !(e in pq1) };
     fold res(w, appended(s, pos, apply(last(s), k, xa, xv, xi)))[
-      jvm := jvm, jfm := jfm, pa := { o: Int :: in_txn(o, x.ak, x.axa, x.axi) ? n : pa[o] },
-      dp := dp[n := r], pq := pq1, n := n + 1, il := il, pf := pin_of(x, s.sn).pf];
+      pq := pq1, pf := pin_of(x, s.sn).pf];
     fold append_post(w, x, s.sn, pos, n);
     d := n;
   }
@@ -470,16 +463,10 @@ module JrnlRes[K: KindSchema] : WalClient {
     requires s.sdl <= nd && tid <= nd && nd < s.sn
     ensures res(w, with_lbs(s, s.sil, nd)) && flush_post(w, x, tid)
   {
-    ghost var jvm: Map[Int, Int];
-    ghost var jfm: Map[Int, Int];
-    ghost var pa: Map[Int, Int];
-    ghost var dp: Map[Int, Dep];
-    ghost var pq: Set[Int];
-    ghost var n: Int;
-    ghost var il: Int;
     ghost var pf: Map[Int, Int];
-    unfold res(w, s)[jvm := jvm, jfm := jfm, pa := pa, dp := dp, pq := pq, n := n, il := il,
-                     pf := pf];
+    unfold res(w, s)[ghost val jvm := jvm, ghost val jfm := jfm, ghost val pa := pa,
+                     ghost val dp := dp, ghost val pq := pq, ghost val n := n,
+                     ghost val il := il, pf := pf];
     unfold flush_pre(w, x, tid, d);
     ghost val fd: Int := x.fd;
     assert fd in pq;
@@ -497,8 +484,7 @@ module JrnlRes[K: KindSchema] : WalClient {
     ghost val pa1: Map[Int, Int] := { o: Int :: pa[o] == fd ? -1 : pa[o] };
     assert forall o: Int :: {loc(o)} obj(o) ==> halves(o, jvm1[o], jfm1[o]);
     assert forall o: Int :: {loc(o)} obj(o) && pa1[o] != -1 ==> halves(o, jvm1[o], jfm1[o]);
-    fold res(w, with_lbs(s, s.sil, nd))[jvm := jvm1, jfm := jfm1, pa := pa1, dp := dp,
-                                        pq := pq1, n := n, il := il, pf := pf];
+    fold res(w, with_lbs(s, s.sil, nd))[pq := pq1, pf := pf];
   }
 
   // An object whose halves a holder has is not deposited, and its values agree.
@@ -557,16 +543,10 @@ module JrnlRes[K: KindSchema] : WalClient {
     requires s.sdl <= nd && nd < s.sn && s.sil <= ni && ni <= nd && no_updates_since(s, a, ni)
     ensures res(w, with_lbs(s, ni, nd)) && read_post(w, x, a, 0, false)
   {
-    ghost var jvm: Map[Int, Int];
-    ghost var jfm: Map[Int, Int];
-    ghost var pa: Map[Int, Int];
-    ghost var dp: Map[Int, Dep];
-    ghost var pq: Set[Int];
-    ghost var n: Int;
-    ghost var il: Int;
     ghost var pf: Map[Int, Int];
-    unfold res(w, s)[jvm := jvm, jfm := jfm, pa := pa, dp := dp, pq := pq, n := n, il := il,
-                     pf := pf];
+    unfold res(w, s)[ghost val jvm := jvm, ghost val jfm := jfm, ghost val pa := pa,
+                     ghost val dp := dp, ghost val pq := pq, ghost val n := n,
+                     ghost val il := il, pf := pf];
     unfold read_pre(w, x, a);
     fpu(loc(jhdr).jil, ILA.auth_frag(il, il), ILA.comp(ILA.auth_frag(ni, ni), ILA.frag(ni)));
     if (x is rx) {
@@ -576,9 +556,8 @@ module JrnlRes[K: KindSchema] : WalClient {
       heap_miss(s, jvm, jfm, pa, dp, pq, n, o, a, ni, nd, f1);
       pin_lbs(s, pf, ni, nd);
       loc(o).jf := f1;
-      fold read_post(w, x, a, 0, false)[f := f1, n := ni];
-      fold res(w, with_lbs(s, ni, nd))[jvm := jvm, jfm := jfm[o := f1], pa := pa, dp := dp,
-                                       pq := pq, n := n, il := ni, pf := pf];
+      fold read_post(w, x, a, 0, false)[n := ni];
+      fold res(w, with_lbs(s, ni, nd));
     } else {
       assert x.bpd == last(s) && x.bpf == pf;
       ghost val f1: Int := pf[a] <= ni ? pf[a] : ni;
@@ -587,8 +566,7 @@ module JrnlRes[K: KindSchema] : WalClient {
       fold heap_ok(with_lbs(s, ni, nd), jvm, jfm, pa, dp, pq, n);
       w.cpin := pin(last(s), pf[a := f1]);
       fold read_post(w, x, a, 0, false)[g := f1, m := ni];
-      fold res(w, with_lbs(s, ni, nd))[jvm := jvm, jfm := jfm, pa := pa, dp := dp,
-                                       pq := pq, n := n, il := ni, pf := pf[a := f1]];
+      fold res(w, with_lbs(s, ni, nd));
     }
   }
 
@@ -596,16 +574,10 @@ module JrnlRes[K: KindSchema] : WalClient {
     requires res(w, s) && read_pre(w, x, a) && valid(a)
     ensures res(w, s) && read_post(w, x, a, last(s)[a], true)
   {
-    ghost var jvm: Map[Int, Int];
-    ghost var jfm: Map[Int, Int];
-    ghost var pa: Map[Int, Int];
-    ghost var dp: Map[Int, Dep];
-    ghost var pq: Set[Int];
-    ghost var n: Int;
-    ghost var il: Int;
     ghost var pf: Map[Int, Int];
-    unfold res(w, s)[jvm := jvm, jfm := jfm, pa := pa, dp := dp, pq := pq, n := n, il := il,
-                     pf := pf];
+    unfold res(w, s)[ghost val jvm := jvm, ghost val jfm := jfm, ghost val pa := pa,
+                     ghost val dp := dp, ghost val pq := pq, ghost val n := n,
+                     ghost val il := il, pf := pf];
     unfold read_pre(w, x, a);
     if (x is rx) {
       ghost val o: Int := x.ro;
@@ -614,8 +586,7 @@ module JrnlRes[K: KindSchema] : WalClient {
       assert get(s.sdk[s.sn - 1][a], o) == x.rv;
       fold heap_ok(s, jvm, jfm, pa, dp, pq, n);
     }
-    fold res(w, s)[jvm := jvm, jfm := jfm, pa := pa, dp := dp, pq := pq, n := n, il := il,
-                   pf := pf];
+    fold res(w, s);
     fold read_post(w, x, a, last(s)[a], true);
   }
 
@@ -623,16 +594,10 @@ module JrnlRes[K: KindSchema] : WalClient {
     requires res(w, s) && installed_pre(w, x, a) && valid(a) && s.sil <= i && i < s.sn
     ensures res(w, s) && installed_post(w, x, a, s.sdk[i][a])
   {
-    ghost var jvm: Map[Int, Int];
-    ghost var jfm: Map[Int, Int];
-    ghost var pa: Map[Int, Int];
-    ghost var dp: Map[Int, Dep];
-    ghost var pq: Set[Int];
-    ghost var n: Int;
-    ghost var il: Int;
     ghost var pf: Map[Int, Int];
-    unfold res(w, s)[jvm := jvm, jfm := jfm, pa := pa, dp := dp, pq := pq, n := n, il := il,
-                     pf := pf];
+    unfold res(w, s)[ghost val jvm := jvm, ghost val jfm := jfm, ghost val pa := pa,
+                     ghost val dp := dp, ghost val pq := pq, ghost val n := n,
+                     ghost val il := il, pf := pf];
     unfold installed_pre(w, x, a);
     if (x is rx) {
       ghost val o: Int := x.ro;
@@ -647,8 +612,7 @@ module JrnlRes[K: KindSchema] : WalClient {
       assert s.sdk[i][a] == last(s)[a];
       fold pin_ok(s, pf);
     }
-    fold res(w, s)[jvm := jvm, jfm := jfm, pa := pa, dp := dp, pq := pq, n := n, il := il,
-                   pf := pf];
+    fold res(w, s);
     fold installed_post(w, x, a, s.sdk[i][a]);
   }
   // The deposits' facts, and the heap's after a crash keeps the transactions up to c.
@@ -758,7 +722,7 @@ module JrnlRes[K: KindSchema] : WalClient {
         assert forall o: Int :: {in_dep(o, dp[d - 1])}
           in_dep(o, dp[d - 1]) ==>
           obj(o) && pa[o] == d - 1 && jvm[o] == dp[d - 1].m0[o] && jfm[o] == dp[d - 1].f0[o];
-        fold res_key(d - 1)[r := dp[d - 1], b := dp[d - 1].t <= c];
+        fold res_key(d - 1)[b := dp[d - 1].t <= c];
       }
     }
   }
@@ -769,16 +733,10 @@ module JrnlRes[K: KindSchema] : WalClient {
     ensures exists hs: Set[Int] :: own(w.ctoks, Keys.set(hs)) &&
       (forall k: Int :: 0 <= k && !(k in hs) ==> res_key(k))
   {
-    ghost var jvm: Map[Int, Int];
-    ghost var jfm: Map[Int, Int];
-    ghost var pa: Map[Int, Int];
-    ghost var dp: Map[Int, Dep];
-    ghost var pq: Set[Int];
-    ghost var n: Int;
-    ghost var il: Int;
     ghost var pf: Map[Int, Int];
-    unfold res(w, s)[jvm := jvm, jfm := jfm, pa := pa, dp := dp, pq := pq, n := n, il := il,
-                     pf := pf];
+    unfold res(w, s)[ghost val jvm := jvm, ghost val jfm := jfm, ghost val pa := pa,
+                     ghost val dp := dp, ghost val pq := pq, ghost val n := n,
+                     ghost val il := il, pf := pf];
     ghost val pa0: Map[Int, Int] := { o: Int :: -1 };
     ghost val pq0: Set[Int] := {};
     heap_crash(s, jvm, jfm, pa, dp, pq, n, c, pa0, pq0);
@@ -786,9 +744,7 @@ module JrnlRes[K: KindSchema] : WalClient {
     fold_keys(c, jvm, jfm, pa, dp, pq, n);
     ghost val hs: Set[Int] := { d: Int :: 0 <= d && !(d in pq) };
     assert forall k: Int :: {k in hs} 0 <= k && !(k in hs) ==> 0 <= k && k < n && k in pq;
-    fold res_crash(crashed(s, c))[
-      jvm := crash_vals(c, n, jvm, pa, dp), jfm := crash_froms(c, n, jfm, pa, dp),
-      dp := dp, n := n, il := il];
+    fold res_crash(crashed(s, c));
   }
 
   lemma restore(w: Ref, s: LS)
@@ -796,12 +752,8 @@ module JrnlRes[K: KindSchema] : WalClient {
     requires exists p: Pin :: own(w.cpin, p)
     ensures res(w, s) && (exists p: Pin :: own(w.cpin, p, 0.5))
   {
-    ghost var jvm: Map[Int, Int];
-    ghost var jfm: Map[Int, Int];
-    ghost var dp: Map[Int, Dep];
-    ghost var n: Int;
-    ghost var il: Int;
-    unfold res_crash(s)[jvm := jvm, jfm := jfm, dp := dp, n := n, il := il];
+    unfold res_crash(s)[ghost val jvm := jvm, ghost val jfm := jfm, ghost val dp := dp,
+                        ghost val n := n, ghost val il := il];
     unfold heap_ok(s, jvm, jfm, { o: Int :: -1 }, dp, {}, n);
     assert 0 < s.sn;
     fold heap_ok(s, jvm, jfm, { o: Int :: -1 }, dp, {}, n);
@@ -810,8 +762,7 @@ module JrnlRes[K: KindSchema] : WalClient {
     w.cpin := pin(last(s), pf);
     ghost val pq: Set[Int] := {};
     assert { d: Int :: 0 <= d && !(d in pq) } == { k: Int :: 0 <= k };
-    fold res(w, s)[jvm := jvm, jfm := jfm, pa := { o: Int :: -1 }, dp := dp, pq := pq, n := n,
-                   il := il, pf := pf];
+    fold res(w, s);
   }
 
   lemma append_pre_crash(w: Ref, x: A, k: Int, xa: Map[Int, Int], xv: Map[Int, Int])
@@ -819,7 +770,7 @@ module JrnlRes[K: KindSchema] : WalClient {
     ensures append_crash(w, x)
   {
     unfold append_pre(w, x, k, xa, xv);
-    fold append_crash(w, x)[b := false, fm := x.af0];
+    fold append_crash(w, x)[b := false];
   }
 
   lemma append_key_crash(w: Ref, x: A, tid: Int, pos: Int, d: Int)
@@ -827,11 +778,9 @@ module JrnlRes[K: KindSchema] : WalClient {
     ensures append_crash(w, x)
   {
     unfold append_post(w, x, tid, pos, d);
-    ghost var r: Dep;
-    ghost var b: Bool;
-    unfold res_key(d)[r := r, b := b];
+    unfold res_key(d)[ghost val r := r, ghost val b := b];
     assert r == dep_of(x, tid);
-    fold append_crash(w, x)[b := b, fm := { o: Int :: b ? tid : x.af0[o] }];
+    fold append_crash(w, x)[b := b];
   }
 
   lemma flush_key_crash(w: Ref, x: A, tid: Int, d: Int)
@@ -839,9 +788,7 @@ module JrnlRes[K: KindSchema] : WalClient {
     ensures flush_crash(w, x, tid)
   {
     unfold flush_pre(w, x, tid, d);
-    ghost var r: Dep;
-    ghost var b: Bool;
-    unfold res_key(d)[r := r, b := b];
+    unfold res_key(d)[ghost val r := r, ghost val b := b];
     fold flush_crash(w, x, tid)[b := b];
   }
 
@@ -953,7 +900,7 @@ module Obj[K: KindSchema] {
     val ok: Bool := cas(l.mu, false, true);
     fold obj_lock(l, w);
     if (!ok) {
-      lock(l, w);
+      lock(l);
     }
   }
 
@@ -962,7 +909,7 @@ module Obj[K: KindSchema] {
   {
     unfold obj_lock(l, w);
     l.mu := false;
-    fold obj_lock(l, w)[b := false];
+    fold obj_lock(l, w);
   }
 
   // Walog.Read of object o's block: ReadMem, and ReadInstalled on a miss.
@@ -1160,10 +1107,8 @@ module Obj[K: KindSchema] {
     ghost val x: A := JrnlRes.ax(ak, axa, axv, axi, am0, af0, q.pd, pf1, k, xa, xv, xi);
     fold JrnlRes.append_pre(w, x, k, xa, xv);
     crash with {
-      ghost var bc: Bool;
-      ghost var fc: Map[Int, Int];
-      unfold JrnlRes.append_crash(w, x)[bc := b, fc := fm];
-      fold commit_crash(ak, axa, axi, am0, apply(am0, ak, axa, axv, axi))[b := bc, fm := fc];
+      unfold JrnlRes.append_crash(w, x)[ghost val bc := b];
+      fold commit_crash(ak, axa, axi, am0, apply(am0, ak, axa, axv, axi))[b := bc];
     }
     n, ok, tid, d := JWal.mem_append(w, k, xa, xv, x);
     l.pos := n;
@@ -1208,10 +1153,8 @@ module Obj[K: KindSchema] {
           ghost val fx: A := JrnlRes.fx(d, r);
           fold JrnlRes.flush_pre(w, fx, tid, d);
           crash with {
-            ghost var bc: Bool;
-            unfold JrnlRes.flush_crash(w, fx, tid)[bc := b];
-            fold commit_crash(k, xa, xi, m0, apply(m0, k, xa, xv, xi))[
-              b := bc, fm := { a: Int :: bc ? tid : f0[a] }];
+            unfold JrnlRes.flush_crash(w, fx, tid)[ghost val bc := b];
+            fold commit_crash(k, xa, xi, m0, apply(m0, k, xa, xv, xi))[b := bc];
           }
           JWal.flush(lw, n, tid, fx, d);
           unfold JrnlRes.flush_post(w, fx, tid);
@@ -1219,8 +1162,7 @@ module Obj[K: KindSchema] {
       }
     }
     crash with {
-      fold commit_crash(k, xa, xi, m0, apply(m0, k, xa, xv, xi))[
-        b := commit, fm := commit ? { a: Int :: tid } : f0];
+      fold commit_crash(k, xa, xi, m0, apply(m0, k, xa, xv, xi))[b := commit];
     }
   }
 
@@ -1366,8 +1308,7 @@ module Jrnl[K: KindSchema] {
     requires durables(ds, m) && ds == {} ++ {a}
     ensures dpt(a, m[a])
   {
-    ghost var fm: Map[Int, Int];
-    unfold durables(ds, m)[fm := fm];
+    unfold durables(ds, m)[ghost val fm := fm];
     assert halves(a, m[a], fm[a]);
   }
 
@@ -1375,8 +1316,7 @@ module Jrnl[K: KindSchema] {
     requires durables(ds, m) && ds == ({} ++ {a}) ++ {b} && a != b
     ensures dpt(a, m[a]) && dpt(b, m[b])
   {
-    ghost var fm: Map[Int, Int];
-    unfold durables(ds, m)[fm := fm];
+    unfold durables(ds, m)[ghost val fm := fm];
     assert halves(a, m[a], fm[a]) && halves(b, m[b], fm[b]);
   }
 
@@ -1388,7 +1328,7 @@ module Jrnl[K: KindSchema] {
     op := new(olog: l, views: vs, bufs: { a: Int :: 0 }, pres: {}, dirty: {}, dk: 0,
               dxa: { i: Int :: 0 }, ddi: { a: Int :: -1 });
     fold op_rep(op, l, vs, {}, { a: Int :: 0 });
-    fold durables({}, { a: Int :: 0 })[fm := { a: Int :: 0 }];
+    fold durables({}, { a: Int :: 0 });
   }
 
   // NDirty: the number of dirty buffers, on which callers cannot rely.
@@ -1407,21 +1347,19 @@ module Jrnl[K: KindSchema] {
     requires durables(ds, m) && dpt(a, v) && !(a in ds) && ds1 == ds ++ {a}
     ensures durables(ds1, m[a := v])
   {
-    ghost var fm: Map[Int, Int];
-    unfold durables(ds, m)[fm := fm];
+    unfold durables(ds, m)[ghost val fm := fm];
     ghost var f: Int;
     f :| halves(a, v, f);
-    fold durables(ds1, m[a := v])[fm := fm[a := f]];
+    fold durables(ds1, m[a := v]);
   }
 
   lemma split_one(ds: Set[Int], ds1: Set[Int], m: Map[Int, Int], a: Int, v: Int)
     requires durables(ds1, m[a := v]) && !(a in ds) && ds1 == ds ++ {a}
     ensures durables(ds, m) && dpt(a, v)
   {
-    ghost var fm: Map[Int, Int];
-    unfold durables(ds1, m[a := v])[fm := fm];
+    unfold durables(ds1, m[a := v])[ghost val fm := fm];
     assert halves(a, v, fm[a]);
-    fold durables(ds, m)[fm := fm];
+    fold durables(ds, m);
   }
   // Lifting: a ghost step from a durable points-to to a view.
   proc lift(op: Ref, a: Int, implicit ghost l: Ref, implicit ghost vs: Views.T,
@@ -1460,8 +1398,7 @@ module Jrnl[K: KindSchema] {
       r := b[a];
     } else {
       val lo: Ref := op.olog;
-      ghost var fm: Map[Int, Int];
-      unfold durables(ds, m0)[fm := fm];
+      unfold durables(ds, m0)[ghost val fm := fm];
       crash with {
         ghost var f1: Int;
         f1 :| halves(a, m0[a], f1);
@@ -1536,16 +1473,15 @@ module Jrnl[K: KindSchema] {
     requires Obj.commit_crash(k, xa, xi, m0, apply(m0, k, xa, xv, xi))
     ensures durables_either(ds, m0, m1)
   {
-    ghost var bc: Bool;
-    ghost var fc: Map[Int, Int];
-    unfold Obj.commit_crash(k, xa, xi, m0, apply(m0, k, xa, xv, xi))[bc := b, fc := fm];
+    unfold Obj.commit_crash(k, xa, xi, m0, apply(m0, k, xa, xv, xi))[ghost val bc := b,
+                                                                     ghost val fc := fm];
     ghost val fm1: Map[Int, Int] := { a: Int :: a in dd ? fc[a] : fm[a] };
     if (bc) {
       assert durables_at(ds, m1, fm1);
     } else {
       assert durables_at(ds, m0, fm1);
     }
-    fold durables_either(ds, m0, m1)[c := bc, fm := fm1];
+    fold durables_either(ds, m0, m1)[c := bc];
   }
 
   // CommitWait, for wait = true: DirtyBufs, and the obj log's CommitWait, which installs
@@ -1573,8 +1509,7 @@ module Jrnl[K: KindSchema] {
     val xi: Map[Int, Int] := op.ddi;
     val xv: Map[Int, Int] := { i: Int :: b[xa[i]] };
     val lo: Ref := op.olog;
-    ghost var fm: Map[Int, Int];
-    unfold durables(ds, m0)[fm := fm];
+    unfold durables(ds, m0)[ghost val fm := fm];
     assert forall a: Int :: {in_txn(a, k, xa, xi)} in_txn(a, k, xa, xi) == (a in dd);
     assert forall a: Int :: {m1[a]} a in ds ==>
       m1[a] == (a in dd ? apply(m0, k, xa, xv, xi)[a] : m0[a]);
@@ -1587,7 +1522,7 @@ module Jrnl[K: KindSchema] {
     ghost val fm2: Map[Int, Int] := { a: Int :: a in dd ? f1[a] : fm[a] };
     {!
       if (ok) {
-        fold durables(ds, m1)[fm := fm2];
+        fold durables(ds, m1);
       } else {
         fold durables(ds, m0)[fm := fm2];
       }
@@ -1601,7 +1536,7 @@ module Jrnl[K: KindSchema] {
           unfold durables(ds, m0)[fm3 := fm];
         }
       !}
-      fold durables_either(ds, m0, m1)[c := ok, fm := fm3];
+      fold durables_either(ds, m0, m1)[c := ok];
     }
   }
 
@@ -1660,18 +1595,18 @@ module Transfer[K: KindSchema] {
     ghost val m0: Map[Int, Int] := m[a := va][b := vb];
     crash with {
       one_dpt(da, m[a := va], a);
-      fold moved(a, b, va, vb, x)[ua := va, ub := vb];
+      fold moved(a, b, va, vb, x);
     }
     lift(op, b);
     crash with {
       two_dpts(ds, m0, a, b);
-      fold moved(a, b, va, vb, x)[ua := va, ub := vb];
+      fold moved(a, b, va, vb, x);
     }
     val ra: Int := read_buf(op, ab, ao, kind(ab), l, vs, ds, m0, va, w);
     if (ra < x) {
       crash with {
         two_dpts(ds, m0, a, b);
-        fold moved(a, b, va, vb, x)[ua := va, ub := vb];
+        fold moved(a, b, va, vb, x);
       }
       abort(op, l, vs, ds, m0);
       two_dpts(ds, m0, a, b);
@@ -1679,27 +1614,25 @@ module Transfer[K: KindSchema] {
     } else {
       crash with {
         two_dpts(ds, m0, a, b);
-        fold moved(a, b, va, vb, x)[ua := va, ub := vb];
+        fold moved(a, b, va, vb, x);
       }
       val rb: Int := read_buf(op, bb, bo, kind(bb), l, vs, ds, m0, vb, w);
       crash with {
         two_dpts(ds, m0, a, b);
-        fold moved(a, b, va, vb, x)[ua := va, ub := vb];
+        fold moved(a, b, va, vb, x);
       }
       overwrite(op, ab, ao, kind(ab), ra - x, l, vs, ds, m0, va);
       crash with {
         two_dpts(ds, m0, a, b);
-        fold moved(a, b, va, vb, x)[ua := va, ub := vb];
+        fold moved(a, b, va, vb, x);
       }
       overwrite(op, bb, bo, kind(bb), rb + x, l, vs, ds, m0, vb);
       ghost val m1: Map[Int, Int] := m0[a := va - x][b := vb + x];
       crash with {
-        ghost var cc: Bool;
-        ghost var fc: Map[Int, Int];
-        unfold durables_either(ds, m0, m1)[cc := c, fc := fm];
-        fold durables(ds, cc ? m1 : m0)[fm := fc];
+        unfold durables_either(ds, m0, m1)[ghost val cc := c];
+        fold durables(ds, cc ? m1 : m0);
         two_dpts(ds, cc ? m1 : m0, a, b);
-        fold moved(a, b, va, vb, x)[ua := cc ? va - x : va, ub := cc ? vb + x : vb];
+        fold moved(a, b, va, vb, x);
       }
       ok := commit_wait(op, true, l, vs, ds, m0, m1, w);
       {!
@@ -1711,7 +1644,7 @@ module Transfer[K: KindSchema] {
       !}
     }
     crash with {
-      fold moved(a, b, va, vb, x)[ua := ok ? va - x : va, ub := ok ? vb + x : vb];
+      fold moved(a, b, va, vb, x);
     }
   }
 }

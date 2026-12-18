@@ -140,8 +140,7 @@ module JrnlSpec[K: KindSchema, C: TxnClient] {
     requires txn_rep(tx, l, sh, s, mc, mm, mg)
     ensures forall k: Int :: k in s ==> crash(k)
   {
-    ghost var t: Ref;
-    unfold txn_core(tx, l, sh, s, mc, mm)[t := t];
+    unfold txn_core(tx, l, sh, s, mc, mm)[ghost val t := t];
     T.jrnl_crash(t, l, s, mc, mm, mg);
   }
 
@@ -218,8 +217,7 @@ module JrnlSpec[K: KindSchema, C: TxnClient] {
       T.Locks.shard_inv(sh[k % T.Locks.nshards], k % T.Locks.nshards)[k]
     crashes forall k: Int :: k in s ==> crash(k)
   {
-    ghost var t0: Ref;
-    unfold txn_core(tx, l, sh, s, mc, mm)[t0 := t];
+    unfold txn_core(tx, l, sh, s, mc, mm);
     val t: Ref := tx.txn;
     var r: Int;
     r, mc1, mg1 := T.read_buf(t, a.blkno, a.off, sz, l, sh, s, mc, mm, mg, w);
@@ -245,8 +243,7 @@ module JrnlSpec[K: KindSchema, C: TxnClient] {
       T.Locks.shard_inv(sh[k % T.Locks.nshards], k % T.Locks.nshards)[k]
     crashes forall k: Int :: k in s ==> crash(k)
   {
-    ghost var t0: Ref;
-    unfold txn_core(tx, l, sh, s, mc, mm)[t0 := t];
+    unfold txn_core(tx, l, sh, s, mc, mm);
     val t: Ref := tx.txn;
     b, v, mc1, mg1 := T.read_buf_bit(t, a.blkno, a.off, l, sh, s, mc, mm, mg, w);
     fold txn_core(tx, l, sh, s ++ {id(a)}, mc1, mm[id(a) := v]);
@@ -274,8 +271,7 @@ module JrnlSpec[K: KindSchema, C: TxnClient] {
     crash with { txn_crash(tx, l, sh, s, mc, mm, mg); }
     val n: Int := Bytes.len(bs);
     val bd: Seq[Int] := bs.Bytes.bytes;
-    ghost var t0: Ref;
-    unfold txn_core(tx, l, sh, s, mc, mm)[t0 := t];
+    unfold txn_core(tx, l, sh, s, mc, mm);
     val t: Ref := tx.txn;
     mc1, mg1 := T.overwrite(t, a.blkno, a.off, n * 8, of_bytes(bd), l, sh, s, mc, mm, mg);
     fold txn_core(tx, l, sh, s ++ {id(a)}, mc1, mm[id(a) := of_bytes(d)]);
@@ -299,8 +295,7 @@ module JrnlSpec[K: KindSchema, C: TxnClient] {
       T.Locks.shard_inv(sh[k % T.Locks.nshards], k % T.Locks.nshards)[k]
     crashes forall k: Int :: k in s ==> crash(k)
   {
-    ghost var t0: Ref;
-    unfold txn_core(tx, l, sh, s, mc, mm)[t0 := t];
+    unfold txn_core(tx, l, sh, s, mc, mm);
     val t: Ref := tx.txn;
     v, mc1, mg1 := T.overwrite_bit(t, a.blkno, a.off, b, l, sh, s, mc, mm, mg);
     fold txn_core(tx, l, sh, s ++ {id(a)}, mc1, mm[id(a) := v]);
@@ -321,8 +316,7 @@ module JrnlSpec[K: KindSchema, C: TxnClient] {
       T.Locks.shard_inv(sh[k % T.Locks.nshards], k % T.Locks.nshards)[k]
     opens Obj.is_obj(l, w), is_lockmap(sh), C.step(s, mc, mm, mg)
   {
-    ghost var t0: Ref;
-    unfold txn_core(tx, l, sh, s, mc, mm)[t0 := t];
+    unfold txn_core(tx, l, sh, s, mc, mm);
     val t: Ref := tx.txn;
     ok := T.commit(t, wait, l, sh, s, mc, mm, mg, w);
   }
@@ -335,8 +329,7 @@ module JrnlSpec[K: KindSchema, C: TxnClient] {
     repays forall k: Int :: k in s ==>
       T.Locks.shard_inv(sh[k % T.Locks.nshards], k % T.Locks.nshards)[k]
   {
-    ghost var t0: Ref;
-    unfold txn_core(tx, l, sh, s, mc, mm)[t0 := t];
+    unfold txn_core(tx, l, sh, s, mc, mm);
     val t: Ref := tx.txn;
     T.abort(t, l, sh, s, mc, mm, mg);
     T.release_all(t, sh, s);
@@ -349,8 +342,7 @@ module JrnlSpec[K: KindSchema, C: TxnClient] {
     requires txn_rep(tx, l, sh, s, mc, mm, mg)
     ensures txn_rep(tx, l, sh, s, mc, mm, mg)
   {
-    ghost var t0: Ref;
-    unfold txn_core(tx, l, sh, s, mc, mm)[t0 := t];
+    unfold txn_core(tx, l, sh, s, mc, mm);
     val t: Ref := tx.txn;
     n := T.ndirty(t, l, s, mc, mm);
     fold txn_core(tx, l, sh, s, mc, mm);

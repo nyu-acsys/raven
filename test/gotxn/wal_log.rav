@@ -759,8 +759,7 @@ module WalLog[C: WalClient] {
     val mv: Map[Int, Int] := w.mv;
     val ap: Map[Int, Int] := w.apos;
     {!
-      ghost var em0: Mem;
-      unfold wal_inv(w)[em0 := em];
+      unfold wal_inv(w);
       fold wal_inv(w);
     !}
     var me1: Int;
@@ -775,23 +774,13 @@ module WalLog[C: WalClient] {
     w.apos := ap1;
     pos := me1;
     // The linearization point.
-    ghost var s0: LS;
-    ghost var em: Mem;
-    ghost var cr: Int;
-    ghost var ce: Int;
-    ghost var h: Map[Int, Int];
-    ghost var lp: Map[Int, Int];
-    ghost var cs: Int;
     ghost var cas: Map[Int, Int];
-    ghost var cvs: Map[Int, Int];
-    ghost var gs: Int;
-    ghost var grp: Map[Int, Int];
-    ghost var hi: Map[Int, Int];
-    ghost var lt: Lg;
     ghost var it: Ins;
-    unfold wal_inv(w)[s0 := s, em := em, cr := cr, ce := ce, h := h, lp := lp, cs := cs,
-                      cas := cas, cvs := cvs, gs := gs, grp := grp, hi := hi, lt := lt,
-                      it := it];
+    unfold wal_inv(w)[ghost val s0 := s, ghost val em := em, ghost val cr := cr,
+                      ghost val ce := ce, ghost val h := h, ghost val lp := lp,
+                      ghost val cs := cs, cas := cas, ghost val cvs := cvs,
+                      ghost val gs := gs, ghost val grp := grp, ghost val hi := hi,
+                      ghost val lt := lt, it := it];
     ghost val n: Int := s0.sn;
     ghost val m1: Map[Int, Int] := apply(last(s0), k, xa, xv, xi);
     ghost val s1: LS := appended(s0, pos, m1);
@@ -809,11 +798,7 @@ module WalLog[C: WalClient] {
     append_mem(s0, em, h, lp, cs, ce, cas, cvs, cr, gs, grp, hi, lt, it, k, xa, xv, xi, me1, ma1,
                mv1, ap1, cr1, tm1, td1);
     d := append_lp(w, x, s0, pos, k, xa, xv, xi);
-    fold wal_inv(w)[s := s1,
-                    em := mem(ms, me1, mu, em.ede, ma1, mv1, ap1, em.ets, tm1, td1, em.elpm,
-                              em.elpd),
-                    cr := cr1, h := h, lp := lp, cs := cs, ce := ce, cas := cas,
-                    cvs := cvs, gs := gs, grp := grp, hi := hi, lt := lt, it := it];
+    fold wal_inv(w)[s := s1, it := it];
     tid := n;
     ok := true;
     fold wal_rep(w);
@@ -875,9 +860,7 @@ module WalLog[C: WalClient] {
     {!
       if (0 <= d) {
         // The linearization point.
-        ghost var s0: LS;
-        ghost var em: Mem;
-        unfold wal_inv(w)[s0 := s, em := em];
+        unfold wal_inv(w)[ghost val s0 := s, ghost val em := em];
         txn_known(w, s0, tid, pos);
         ghost val nd: Int := em.etd;
         flush_lp(w, x, s0, tid, nd, d);
@@ -928,20 +911,7 @@ module WalLog[C: WalClient] {
     unfold wal_rep(w);
     val ap: Map[Int, Int] := w.apos;
     val pos: Int := ap[a];
-    ghost var s0: LS;
-    ghost var em: Mem;
-    ghost var h: Map[Int, Int];
-    ghost var lp: Map[Int, Int];
-    ghost var cs: Int;
-    ghost var ce: Int;
-    ghost var cas: Map[Int, Int];
     ghost var cvs: Map[Int, Int];
-    ghost var cr: Int;
-    ghost var gs: Int;
-    ghost var grp: Map[Int, Int];
-    ghost var hi: Map[Int, Int];
-    ghost var lt: Lg;
-    ghost var it: Ins;
     if (pos != -1) {
       val mv: Map[Int, Int] := w.mv;
       v := mv[pos];
@@ -951,8 +921,11 @@ module WalLog[C: WalClient] {
       ok := false;
     }
     // The linearization point.
-    unfold wal_inv(w)[s0 := s, em := em, h := h, lp := lp, cs := cs, ce := ce, cas := cas,
-                      cvs := cvs, cr := cr, gs := gs, grp := grp, hi := hi, lt := lt, it := it];
+    unfold wal_inv(w)[ghost val s0 := s, ghost val em := em, ghost val h := h,
+                      ghost val lp := lp, ghost val cs := cs, ghost val ce := ce,
+                      ghost val cas := cas, cvs := cvs, ghost val cr := cr,
+                      ghost val gs := gs, ghost val grp := grp, ghost val hi := hi,
+                      ghost val lt := lt, ghost val it := it];
     ghost val nd: Int := em.etd;
     ghost val ni: Int := em.ets;
     ghost val s1: LS := ok ? s0 : with_lbs(s0, ni, nd);
@@ -966,8 +939,7 @@ module WalLog[C: WalClient] {
         miss_lp(w, x, s0, a, ni, nd);
       }
     !}
-    fold wal_inv(w)[s := s1, em := em, h := h, lp := lp, cs := cs, ce := ce, cas := cas,
-                    cvs := cvs, cr := cr, gs := gs, grp := grp, hi := hi, lt := lt, it := it];
+    fold wal_inv(w)[s := s1, it := it];
     fold wal_rep(w);
     crash with { C.read_post_crash(w, x, a, v, ok); }
     release(w);
@@ -983,10 +955,7 @@ module WalLog[C: WalClient] {
     crashes C.installed_crash(w, x, a)
     crashes with { C.installed_pre_crash(w, x, a); }
   {
-    ghost var s0: LS;
-    ghost var h: Map[Int, Int];
-    ghost var hi: Map[Int, Int];
-    unfold wal_inv(w)[s0 := s, h := h, hi := hi];
+    unfold wal_inv(w)[ghost val s0 := s, ghost val h := h, ghost val hi := hi];
     unfold homes(h);
     v := Disk.read(a);
     fold homes(h);
@@ -1098,32 +1067,20 @@ module WalLog[C: WalClient] {
       w.mutable := me0;
       w.need_flush := false;
       {!
-        ghost var s0: LS;
-        ghost var em: Mem;
-        ghost var h: Map[Int, Int];
-        ghost var lp: Map[Int, Int];
-        ghost var cs: Int;
-        ghost var ce: Int;
-        ghost var cas: Map[Int, Int];
         ghost var cvs: Map[Int, Int];
-        ghost var cr: Int;
-        ghost var gs: Int;
-        ghost var grp: Map[Int, Int];
-        ghost var hi: Map[Int, Int];
-        ghost var lt: Lg;
         ghost var it: Ins;
-        unfold wal_inv(w)[s0 := s, em := em, h := h, lp := lp, cs := cs, ce := ce, cas := cas,
-                          cvs := cvs, cr := cr, gs := gs, grp := grp, hi := hi, lt := lt,
-                          it := it];
+        unfold wal_inv(w)[ghost val s0 := s, ghost val em := em, ghost val h := h,
+                          ghost val lp := lp, ghost val cs := cs, ghost val ce := ce,
+                          ghost val cas := cas, cvs := cvs, ghost val cr := cr,
+                          ghost val gs := gs, ghost val grp := grp, ghost val hi := hi,
+                          ghost val lt := lt, it := it];
         clear_ok(s0, em, h, lp, cs, ce, cas, cvs, cr, gs, grp, hi, lt, it);
         ghost val grp1: Map[Int, Int] := regroup(grp, em.emu, em.eme, s0.sn - 1);
         ghost val em1: Mem := mem(em.ems, em.eme, em.eme, em.ede, em.ema, em.emv, em.eap,
                                   em.ets, s0.sn - 1, em.etd, em.eap, em.elpd);
         loc(whdr).lgrp := grp1;
         w.gmem := em1;
-        fold wal_inv(w)[s := s0, em := em1, h := h, lp := lp, cs := cs, ce := ce, cas := cas,
-                        cvs := cvs, cr := cr, gs := gs, grp := grp1, hi := hi, lt := lt,
-                        it := it];
+        fold wal_inv(w);
       !}
     }
     fold wal_fits(w);
@@ -1163,21 +1120,12 @@ module WalLog[C: WalClient] {
     requires is_wal(w) && logger_out(w, c, de, mu, ms, ma, mv, false)
     ensures logger_out(w, c, de, mu, ms, ma, mv, true)
   {
-    ghost var s0: LS;
-    ghost var em: Mem;
-    ghost var h: Map[Int, Int];
-    ghost var lp: Map[Int, Int];
-    ghost var cs: Int;
-    ghost var ce: Int;
-    ghost var cas: Map[Int, Int];
     ghost var cvs: Map[Int, Int];
-    ghost var cr: Int;
-    ghost var gs: Int;
-    ghost var grp: Map[Int, Int];
-    ghost var hi: Map[Int, Int];
-    ghost var it: Ins;
-    unfold wal_inv(w)[s0 := s, em := em, h := h, lp := lp, cs := cs, ce := ce, cas := cas,
-                      cvs := cvs, cr := cr, gs := gs, grp := grp, hi := hi, it := it];
+    unfold wal_inv(w)[ghost val s0 := s, ghost val em := em, ghost val h := h,
+                      ghost val lp := lp, ghost val cs := cs, ghost val ce := ce,
+                      ghost val cas := cas, cvs := cvs, ghost val cr := cr,
+                      ghost val gs := gs, ghost val grp := grp, ghost val hi := hi,
+                      ghost val it := it];
     Circ.append(c, de, ms, mu - de, shift(ma, de), shift(mv, de));
     commit_ok(s0, em, h, lp, cs, ce, cas, cvs, cr, gs, grp, hi, de, mu, ma, mv, it);
     ghost val cas2: Map[Int, Int] := ext(cas, de, mu - de, shift(ma, de));
@@ -1185,9 +1133,7 @@ module WalLog[C: WalClient] {
     loc(whdr).lcr := em.etm;
     loc(whdr).llp := em.elpm;
     w.lgst := lg(true, true, de, mu, ma, mv);
-    fold wal_inv(w)[s := s0, em := em, h := h, lp := em.elpm, cs := cs, ce := mu, cas := cas2,
-                    cvs := cvs2, cr := em.etm, gs := gs, grp := grp, hi := hi,
-                    lt := lg(true, true, de, mu, ma, mv), it := it];
+    fold wal_inv(w)[cas := cas2, cvs := cvs2, it := it];
     Circ.end_bound(c, mu);
   }
 
@@ -1200,30 +1146,19 @@ module WalLog[C: WalClient] {
     unfold wal_rep(w);
     w.disk_end := mu;
     {!
-      ghost var s0: LS;
-      ghost var em: Mem;
-      ghost var h: Map[Int, Int];
-      ghost var lp: Map[Int, Int];
-      ghost var cs: Int;
-      ghost var ce: Int;
-      ghost var cas: Map[Int, Int];
       ghost var cvs: Map[Int, Int];
-      ghost var cr: Int;
-      ghost var gs: Int;
-      ghost var grp: Map[Int, Int];
-      ghost var hi: Map[Int, Int];
-      ghost var it: Ins;
-      unfold wal_inv(w)[s0 := s, em := em, h := h, lp := lp, cs := cs, ce := ce, cas := cas,
-                        cvs := cvs, cr := cr, gs := gs, grp := grp, hi := hi, it := it];
+      unfold wal_inv(w)[ghost val s0 := s, ghost val em := em, ghost val h := h,
+                        ghost val lp := lp, ghost val cs := cs, ghost val ce := ce,
+                        ghost val cas := cas, cvs := cvs, ghost val cr := cr,
+                        ghost val gs := gs, ghost val grp := grp, ghost val hi := hi,
+                        ghost val it := it];
       relock_ok(s0, em, h, lp, cs, ce, cas, cvs, cr, gs, grp, hi, de, mu, ma, mv, it);
       ghost val em1: Mem := mem(em.ems, em.eme, em.emu, em.emu, em.ema, em.emv, em.eap, em.ets,
                                 em.etm, em.etm, em.elpm, em.elpm);
       w.gmem := em1;
       w.lde := mu;
       w.lgst := lg(false, false, de, mu, ma, mv);
-      fold wal_inv(w)[s := s0, em := em1, h := h, lp := lp, cs := cs, ce := ce, cas := cas,
-                      cvs := cvs, cr := cr, gs := gs, grp := grp, hi := hi,
-                      lt := lg(false, false, de, mu, ma, mv), it := it];
+      fold wal_inv(w);
     !}
     fold wal_rep(w);
     fold logger_tok(w, c);
@@ -1384,30 +1319,19 @@ module WalLog[C: WalClient] {
       return;
     }
     {!
-      ghost var s0: LS;
-      ghost var em: Mem;
-      ghost var h: Map[Int, Int];
-      ghost var lp: Map[Int, Int];
-      ghost var cs: Int;
-      ghost var ce: Int;
-      ghost var cas: Map[Int, Int];
       ghost var cvs: Map[Int, Int];
-      ghost var cr: Int;
-      ghost var gs: Int;
-      ghost var grp: Map[Int, Int];
-      ghost var hi: Map[Int, Int];
-      ghost var lt: Lg;
       ghost var it: Ins;
-      unfold wal_inv(w)[s0 := s, em := em, h := h, lp := lp, cs := cs, ce := ce, cas := cas,
-                        cvs := cvs, cr := cr, gs := gs, grp := grp, hi := hi, lt := lt,
-                        it := it];
+      unfold wal_inv(w)[ghost val s0 := s, ghost val em := em, ghost val h := h,
+                        ghost val lp := lp, ghost val cs := cs, ghost val ce := ce,
+                        ghost val cas := cas, cvs := cvs, ghost val cr := cr,
+                        ghost val gs := gs, ghost val grp := grp, ghost val hi := hi,
+                        ghost val lt := lt, it := it];
       install_start_ok(s0, em, h, lp, cs, ce, cas, cvs, cr, gs, grp, hi, lt, it);
       itx := em.etd;
       ilp := em.elpd;
       ghost val it1: Ins := ins(true, false, ms, ms, ie, itx, ilp, ma, mv);
       w.igst := it1;
-      fold wal_inv(w)[s := s0, em := em, h := h, lp := lp, cs := cs, ce := ce, cas := cas,
-                      cvs := cvs, cr := cr, gs := gs, grp := grp, hi := hi, lt := lt, it := it1];
+      fold wal_inv(w);
     !}
     fold wal_rep(w);
     release(w);
@@ -1420,21 +1344,12 @@ module WalLog[C: WalClient] {
     requires is_wal(w) && installer_out(w, c, ms, ie, itx, ilp, ia, iv, p, false) && p < ie
     ensures installer_out(w, c, ms, ie, itx, ilp, ia, iv, p + 1, false)
   {
-    ghost var s0: LS;
-    ghost var em: Mem;
-    ghost var h: Map[Int, Int];
-    ghost var lp: Map[Int, Int];
-    ghost var cs: Int;
-    ghost var ce: Int;
-    ghost var cas: Map[Int, Int];
     ghost var cvs: Map[Int, Int];
-    ghost var cr: Int;
-    ghost var gs: Int;
-    ghost var grp: Map[Int, Int];
-    ghost var hi: Map[Int, Int];
-    ghost var lt: Lg;
-    unfold wal_inv(w)[s0 := s, em := em, h := h, lp := lp, cs := cs, ce := ce, cas := cas,
-                      cvs := cvs, cr := cr, gs := gs, grp := grp, hi := hi, lt := lt];
+    unfold wal_inv(w)[ghost val s0 := s, ghost val em := em, ghost val h := h,
+                      ghost val lp := lp, ghost val cs := cs, ghost val ce := ce,
+                      ghost val cas := cas, cvs := cvs, ghost val cr := cr,
+                      ghost val gs := gs, ghost val grp := grp, ghost val hi := hi,
+                      ghost val lt := lt];
     install_one_ok(s0, em, h, lp, cs, ce, cas, cvs, cr, gs, grp, hi, lt, ms, p, ie, itx, ilp, ia,
                    iv);
     unfold homes(h);
@@ -1444,9 +1359,7 @@ module WalLog[C: WalClient] {
     loc(whdr).lhi := hi1;
     ghost val it1: Ins := ins(true, false, ms, p + 1, ie, itx, ilp, ia, iv);
     w.igst := it1;
-    fold wal_inv(w)[s := s0, em := em, h := h[ia[p] := iv[p]], lp := lp, cs := cs, ce := ce,
-                    cas := cas, cvs := cvs, cr := cr, gs := gs, grp := grp, hi := hi1, lt := lt,
-                    it := it1];
+    fold wal_inv(w)[h := h[ia[p] := iv[p]], it := it1];
   }
 
   // GoJournal's installBlocks: writes the updates [ms, ie) to their home blocks, in order.
@@ -1470,21 +1383,12 @@ module WalLog[C: WalClient] {
     requires is_wal(w) && installer_out(w, c, ms, ie, itx, ilp, ia, iv, ie, false)
     ensures installer_out(w, c, ms, ie, itx, ilp, ia, iv, ie, true)
   {
-    ghost var s0: LS;
-    ghost var em: Mem;
-    ghost var h: Map[Int, Int];
-    ghost var lp: Map[Int, Int];
-    ghost var cs: Int;
-    ghost var ce: Int;
-    ghost var cas: Map[Int, Int];
     ghost var cvs: Map[Int, Int];
-    ghost var cr: Int;
-    ghost var gs: Int;
-    ghost var grp: Map[Int, Int];
-    ghost var hi: Map[Int, Int];
-    ghost var lt: Lg;
-    unfold wal_inv(w)[s0 := s, em := em, h := h, lp := lp, cs := cs, ce := ce, cas := cas,
-                      cvs := cvs, cr := cr, gs := gs, grp := grp, hi := hi, lt := lt];
+    unfold wal_inv(w)[ghost val s0 := s, ghost val em := em, ghost val h := h,
+                      ghost val lp := lp, ghost val cs := cs, ghost val ce := ce,
+                      ghost val cas := cas, cvs := cvs, ghost val cr := cr,
+                      ghost val gs := gs, ghost val grp := grp, ghost val hi := hi,
+                      ghost val lt := lt];
     advance_ok(s0, em, h, lp, cs, ce, cas, cvs, cr, gs, grp, hi, lt, ms, ie, itx, ilp, ia, iv);
     Circ.advance(c, ms, ie, ie);
     loc(whdr).lgs := itx;
@@ -1492,9 +1396,7 @@ module WalLog[C: WalClient] {
     w.istart := ie;
     ghost val it1: Ins := ins(true, true, ms, ie, ie, itx, ilp, ia, iv);
     w.igst := it1;
-    fold wal_inv(w)[s := s0, em := em, h := h, lp := lp, cs := ie, ce := ce, cas := cas,
-                    cvs := cvs, cr := cr, gs := itx, grp := grp, hi := cmap(itx),
-                    lt := lt, it := it1];
+    fold wal_inv(w);
   }
 
   // Back under the lock, GoJournal's cutMemLog: drops the installed positions.
@@ -1523,9 +1425,7 @@ module WalLog[C: WalClient] {
     {!
       unfold wal_inv(w)[s0 := s, em := em, h := h, lp := lp, cs := cs, ce := ce, cas := cas,
                         cvs := cvs, cr := cr, gs := gs, grp := grp, hi := hi, lt := lt];
-      fold wal_inv(w)[s := s0, em := em, h := h, lp := lp, cs := cs, ce := ce, cas := cas,
-                      cvs := cvs, cr := cr, gs := gs, grp := grp, hi := hi, lt := lt,
-                      it := ins(true, true, ms, ie, ie, itx, ilp, ia, iv)];
+      fold wal_inv(w);
     !}
     val ap1: Map[Int, Int] := delete_from(ms, ie, ma, ap);
     w.apos := ap1;
@@ -1538,8 +1438,7 @@ module WalLog[C: WalClient] {
     w.gmem := em1;
     ghost val it1: Ins := ins(false, false, ie, ie, ie, itx, ilp, ia, iv);
     w.igst := it1;
-    fold wal_inv(w)[s := s0, em := em1, h := h, lp := lp, cs := cs, ce := ce, cas := cas,
-                    cvs := cvs, cr := cr, gs := gs, grp := grp, hi := hi, lt := lt, it := it1];
+    fold wal_inv(w);
     fold wal_rep(w);
     fold installer_tok(w, c);
   }

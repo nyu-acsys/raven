@@ -64,7 +64,7 @@ module Alloc[R: AllocResource] {
     val ok: Bool := cas(a.mu, false, true);
     fold alloc_lock(a, nb);
     if (!ok) {
-      lock(a, nb);
+      lock(a);
     }
   }
 
@@ -73,7 +73,7 @@ module Alloc[R: AllocResource] {
   {
     unfold alloc_lock(a, nb);
     a.mu := false;
-    fold alloc_lock(a, nb)[b := false];
+    fold alloc_lock(a, nb);
   }
 
   // MkAlloc of a bitmap of nb bytes, with the resources of its free numbers.
@@ -84,7 +84,7 @@ module Alloc[R: AllocResource] {
   {
     a := new(mu: false, next: 0, bitmap: bitmap, nbytes: nb);
     fold linv(a, nb);
-    fold alloc_lock(a, nb)[b := false];
+    fold alloc_lock(a, nb);
   }
 
   proc mark_used(a: Ref, bn: Int, implicit ghost nb: Int)
