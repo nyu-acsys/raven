@@ -1483,6 +1483,29 @@ let loan_arg_vars ~loc callee call (r : loan_ref) =
       Option.some_if (Set.mem vars formal.var_name) (Expr.local_vars arg))
   |> Set.union_list (module Ident)
 
+(** [call] of [callee] with its omitted implicit arguments bound where a loan of [callee]
+    depends on one, and the ghost bind that gives their values. *)
+let complete_loan_args ~loc (callee : Callable.call_decl) (call : Stmt.call_desc) :
+    (Stmt.t list * Stmt.call_desc) Rewriter.t =
+  let open Rewriter.Syntax in
+  let loan_vars (r : loan_ref) =
+    (r.instance :: Option.to_list r.key) @ Option.to_list (Option.map r.over ~f:snd)
+    |> List.map ~f:Expr.local_vars
+    |> Set.union_list (module Ident)
+  in
+  let vars =
+    Set.union_list (module Ident) (List.map (lends callee @ repays callee) ~f:loan_vars)
+  in
+  let omitted = Callable.omitted_formals callee call in
+  if
+    not
+      (List.exists omitted ~f:(fun (formal : Type.var_decl) ->
+           Set.mem vars formal.var_name))
+  then Rewriter.return ([], call)
+  else
+    let+ bind, call = Elaboration.bind_omitted_args ~loc callee call omitted in
+    ([ bind ], call)
+
 (** A physical step: the check before it, and whether the condition's families are dirty
     after it. *)
 let step ctx state ~loc ~touched : (Stmt.t list * state) Rewriter.t =
@@ -2105,9 +2128,12 @@ let rec rewrite_stmt ctx state (stmt : Stmt.t) : (Stmt.t * state) Rewriter.t =
       let* callee = find_callable call.call_name in
       match callee with
       | Some { call_decl = { call_decl_kind = Proc; _ } as callee; _ } ->
+          let* bind, call = complete_loan_args ~loc callee call in
+          let stmt = { stmt with stmt_desc = Basic (Call call) } in
           let+ before, after, state = rewrite_call ctx state ~loc call callee in
-          if List.is_empty before && List.is_empty after then (stmt, state)
-          else (Stmt.mk_block_stmt ~loc (before @ [ stmt ] @ after), state)
+          if List.is_empty bind && List.is_empty before && List.is_empty after then
+            (stmt, state)
+          else (Stmt.mk_block_stmt ~loc (bind @ before @ [ stmt ] @ after), state)
       | _ ->
           let+ dirty = ghost_step_touches ctx stmt in
           (stmt, { state with dirty = state.dirty || dirties state dirty }))

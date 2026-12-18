@@ -24,6 +24,7 @@ All notable changes to this project will be documented in this file.
 - Witnesses from held predicate instances prefer an instance whose other arguments match exactly.
 - Ghost binds and omitted implicit arguments take the witness computed for them, such as a held fragment's value.
 - Witnesses no longer come from held resources that were already given up, such as to a call's precondition.
+- Witnesses also fall back to the arguments of predicate instances held under a quantifier.
 
 ### Fixed
 

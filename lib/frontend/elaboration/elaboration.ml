@@ -922,6 +922,59 @@ let check_contract_ext_group_compatibility (tbl : SymbolTbl.t) (sm : scc_map) :
             let* ext_hooks = Rewriter.current_ext_hooks in
             ext_hooks.check_contract_ext_group_compatible call_decls)
 
+(** A ghost bind of fresh variables to the arguments of the implicit formals [omitted]
+    that [call] of [decl] omits, as its precondition determines them, and [call] with the
+    variables as those arguments. *)
+let bind_omitted_args ~loc (decl : Callable.call_decl) (call_desc : Stmt.call_desc)
+    (omitted : Type.var_decl list) : (Stmt.t * Stmt.call_desc) Rewriter.t =
+  let open Rewriter.Syntax in
+  let+ witnesses =
+    Rewriter.List.map omitted ~f:(fun var ->
+        let var =
+          {
+            var with
+            Type.var_name = Ident.fresh loc var.var_name.ident_name;
+            var_loc = loc;
+            var_implicit = false;
+            var_const = false;
+          }
+        in
+        let+ () =
+          Rewriter.introduce_symbol
+            (Module.VarDef { var_decl = var; var_init = None; var_is_free = NotFree })
+        in
+        var)
+  in
+  let completed =
+    Callable.fill_implicit_args decl call_desc ~fill:(fun formal ->
+        List.zip_exn omitted witnesses
+        |> List.find_map ~f:(fun ((omitted : Type.var_decl), witness) ->
+            Option.some_if
+              (Ident.equal omitted.var_name formal.Type.var_name)
+              (Expr.from_var_decl witness)))
+  in
+  let subst =
+    Callable.call_arguments decl completed
+    |> List.map ~f:(fun (var, arg) -> (QualIdent.from_ident var.Type.var_name, arg))
+    |> Map.of_alist_exn (module QualIdent)
+  in
+  let spec_error =
+    List.find_map decl.call_decl_precond ~f:(fun spec ->
+        if List.is_empty spec.Stmt.spec_error then None else Some spec.spec_error)
+    |> Option.value ~default:[]
+  in
+  let precondition =
+    List.map decl.call_decl_precond ~f:(fun spec ->
+        Expr.alpha_renaming spec.Stmt.spec_form subst)
+    |> Expr.mk_and ~loc |> Stmt.mk_spec ~spec_error
+  in
+  let bind =
+    Stmt.mk_bind ~loc
+      (List.map witnesses ~f:(fun var -> QualIdent.from_ident var.Type.var_name))
+      precondition
+  in
+  (bind, completed)
+
 (* Bind omitted arguments before extensions check recursive calls. The completed call
    then uses the same witnesses when lowering exhales its precondition. *)
 let rec rewrite_contract_ext_call_args (sm : scc_map) (stmt : Stmt.t) : Stmt.t Rewriter.t
@@ -938,56 +991,11 @@ let rec rewrite_contract_ext_call_args (sm : scc_map) (stmt : Stmt.t) : Stmt.t R
         if List.is_empty decl.call_decl_contract_ext || List.is_empty omitted then
           Rewriter.return stmt
         else
-          let loc = Stmt.to_loc stmt in
-          let* witnesses =
-            Rewriter.List.map omitted ~f:(fun var ->
-                let var =
-                  {
-                    var with
-                    Type.var_name = Ident.fresh loc var.var_name.ident_name;
-                    var_loc = loc;
-                    var_implicit = false;
-                  }
-                in
-                let+ () =
-                  Rewriter.introduce_symbol
-                    (Module.VarDef
-                       { var_decl = var; var_init = None; var_is_free = NotFree })
-                in
-                var)
+          let+ bind, completed =
+            bind_omitted_args ~loc:(Stmt.to_loc stmt) decl call_desc omitted
           in
-          let completed =
-            Callable.fill_implicit_args decl call_desc ~fill:(fun formal ->
-                List.zip_exn omitted witnesses
-                |> List.find_map ~f:(fun ((omitted : Type.var_decl), witness) ->
-                    Option.some_if
-                      (Ident.equal omitted.var_name formal.Type.var_name)
-                      (Expr.from_var_decl witness)))
-          in
-          let subst =
-            Callable.call_arguments decl completed
-            |> List.map ~f:(fun (var, arg) ->
-                (QualIdent.from_ident var.Type.var_name, arg))
-            |> Map.of_alist_exn (module QualIdent)
-          in
-          let spec_error =
-            List.find_map decl.call_decl_precond ~f:(fun spec ->
-                if List.is_empty spec.Stmt.spec_error then None else Some spec.spec_error)
-            |> Option.value ~default:[]
-          in
-          let precondition =
-            List.map decl.call_decl_precond ~f:(fun spec ->
-                Expr.alpha_renaming spec.Stmt.spec_form subst)
-            |> Expr.mk_and ~loc |> Stmt.mk_spec ~spec_error
-          in
-          let bind =
-            Stmt.mk_bind ~loc
-              (List.map witnesses ~f:(fun var -> QualIdent.from_ident var.Type.var_name))
-              precondition
-          in
-          Rewriter.return
-            (Stmt.mk_block_stmt ~loc
-               [ bind; { stmt with stmt_desc = Basic (Call completed) } ])
+          Stmt.mk_block_stmt ~loc:(Stmt.to_loc stmt)
+            [ bind; { stmt with stmt_desc = Basic (Call completed) } ]
   | _ ->
       Rewriter.Stmt.rewrite_expressions_top ~f:Rewriter.return
         ~c:(rewrite_contract_ext_call_args sm)

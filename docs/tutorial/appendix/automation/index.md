@@ -142,6 +142,20 @@ a condition, Raven picks the instance whose condition holds, so the witness is c
 Assigning a variable that the instance mentions ends this, just as it does for an unfold. A
 recursive procedure can therefore pass on what its recursive call returned without restating it.
 
+The same holds for predicate instances under a quantifier. Take a procedure whose implicit
+parameter `m` maps each reference in a set `s` to the argument of its token `tok`:
+
+```raven
+proc use(s: Set[Ref], implicit ghost m: Map[Ref, Int])
+  requires forall r: Ref :: r in s ==> tok(r, m[r])
+```
+
+A call `use(s)` has to find a value for `m`. The tokens alone do not determine it, since holding
+an instance of a predicate does not reveal its arguments. If the caller holds
+`forall r: Ref :: r in s ==> tok(r, g[r])` for some map `g`, say from its own precondition, Raven
+falls back to `g` for `m`: the quantified instances have the same shape, with `g` in place of
+`m`.
+
 ## The bind statement (`x :| ...`) {#sec:bind-statement}
 
 `:|` is the dual of witness computation, not another name for it. Folding *proves* an

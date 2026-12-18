@@ -121,3 +121,23 @@ module Clash {
     assert exists v: Int :: inner(t, v, 1);
   }
 }
+
+// A map of predicate arguments, from instances held under a quantifier.
+module Quantified {
+  field f: Int
+
+  pred tok(r: Ref, g: Int) {
+    own(r.f, 0)
+  }
+
+  free proc use(s: Set[Ref], implicit ghost m: Map[Ref, Int])
+    requires forall r: Ref :: r in s ==> tok(r, m[r])
+    ensures forall r: Ref :: r in s ==> tok(r, m[r])
+
+  proc caller(s: Set[Ref], implicit ghost m: Map[Ref, Int])
+    requires forall r: Ref :: r in s ==> tok(r, m[r])
+    ensures forall r: Ref :: r in s ==> tok(r, m[r])
+  {
+    use(s);
+  }
+}

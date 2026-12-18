@@ -1841,9 +1841,23 @@ let with_witness_notes (notes : Error.t list) (spec : Stmt.spec) : Stmt.spec =
   | spec_error ->
       { spec with spec_error = spec_error @ List.map notes ~f:Stmt.mk_const_spec_error }
 
-type held = { atom : expr; guards : expr list; held_loc : Loc.t }
+type held = {
+  atom : expr;
+  guards : expr list;
+  quantified : var_decl list;
+  inner : expr list;
+  held_loc : Loc.t;
+}
 (** A resource inhaled at [held_loc], by a precondition, a call or an unfold, if [guards]
-    hold. *)
+    hold: for all values of the variables [quantified], [atom] where [inner] holds. *)
+
+(** [h] as one expression, to compare resources up to the names of their variables. *)
+let held_form (h : held) =
+  if List.is_empty h.quantified then h.atom
+  else
+    let loc = Expr.to_loc h.atom in
+    Expr.mk_binder ~loc Forall h.quantified
+      (Expr.mk_impl ~loc (Expr.mk_and ~loc h.inner) h.atom)
 
 let is_resource (expr : expr) =
   Type.equal (Expr.to_type expr |> Type.set_ghost false) Type.perm
@@ -1867,6 +1881,45 @@ let rec resource_atoms ?(bound = []) ?(guards = []) (expr : expr) :
   | App (Impl, [ c; a ], _) -> resource_atoms ~bound ~guards:(c :: guards) a
   | App (_, es, _) -> List.concat_map es ~f:(resource_atoms ~bound ~guards)
 
+type quantified_atom = {
+  q_vars : var_decl list;  (** The variables of the quantifier. *)
+  q_guards : expr list;  (** The conditions outside it. *)
+  q_atom : expr;
+  q_inner : expr list;  (** The conditions inside it. *)
+  q_inner_bound : var_decl list;  (** The existentials inside it that these mention. *)
+  q_bound : var_decl list;  (** The existentials around it that these mention. *)
+}
+
+(** The predicate instances of [expr] under one universal quantifier. Field resources
+    under one are left to the witnesses computed entry by entry, from the heap. *)
+let rec quantified_atoms ?(bound = []) ?(guards = []) (expr : expr) : quantified_atom list
+    =
+  match expr with
+  | Binder (Exists, vds, _, e, _) -> quantified_atoms ~bound:(vds @ bound) ~guards e
+  | Binder (Forall, qvs, _, e, _) ->
+      List.filter_map (resource_atoms e) ~f:(fun (atom, inner, inner_bound) ->
+          let open Option.Let_syntax in
+          let%map () = match atom with App (Var _, _, _) -> Some () | _ -> None in
+          let mentioned =
+            Set.union_list
+              (module Ident)
+              (List.map ((atom :: inner) @ guards) ~f:Expr.local_vars)
+          in
+          {
+            q_vars = qvs;
+            q_guards = guards;
+            q_atom = atom;
+            q_inner = inner;
+            q_inner_bound = inner_bound;
+            q_bound = List.filter bound ~f:(fun vd -> Set.mem mentioned vd.var_name);
+          })
+  | Binder _ -> []
+  | App (Ite, [ c; a; b ], _) ->
+      quantified_atoms ~bound ~guards:(c :: guards) a
+      @ quantified_atoms ~bound ~guards:(Expr.mk_not c :: guards) b
+  | App (Impl, [ c; a ], _) -> quantified_atoms ~bound ~guards:(c :: guards) a
+  | App (_, es, _) -> List.concat_map es ~f:(quantified_atoms ~bound ~guards)
+
 (** The resources held after [stmt], a basic statement, given those [held] before it: a
     cut ends them all, an inhale adds its resources, an assignment ends those that mention
     the assigned variables and copies those that mention a variable it copies. *)
@@ -1875,13 +1928,25 @@ let track_held (stmt : Stmt.t) (held : held list) : held list =
   | Basic (Spec (Cut _, _)) -> []
   | Basic (Spec (Inhale, spec)) ->
       List.filter_map (resource_atoms spec.spec_form) ~f:(fun (atom, guards, bound) ->
-          Option.some_if (List.is_empty bound) { atom; guards; held_loc = stmt.stmt_loc })
+          Option.some_if (List.is_empty bound)
+            { atom; guards; quantified = []; inner = []; held_loc = stmt.stmt_loc })
+      @ List.filter_map (quantified_atoms spec.spec_form) ~f:(fun q ->
+          Option.some_if
+            (List.is_empty q.q_bound && List.is_empty q.q_inner_bound)
+            {
+              atom = q.q_atom;
+              guards = q.q_guards;
+              quantified = q.q_vars;
+              inner = q.q_inner;
+              held_loc = stmt.stmt_loc;
+            })
       @ held
   | _ ->
       let assigned = StructuredFlow.assigned_vars stmt in
       let mentions_any vars h =
-        List.exists (h.atom :: h.guards) ~f:(fun e ->
-            List.exists vars ~f:(Set.mem (Expr.local_vars e)))
+        List.exists
+          ((h.atom :: h.guards) @ h.inner)
+          ~f:(fun e -> List.exists vars ~f:(Set.mem (Expr.local_vars e)))
       in
       let copies =
         match stmt.stmt_desc with
@@ -1909,6 +1974,7 @@ let track_held (stmt : Stmt.t) (held : held list) : held list =
                 h with
                 atom = Expr.alpha_renaming h.atom copies;
                 guards = List.map h.guards ~f:(fun g -> Expr.alpha_renaming g copies);
+                inner = List.map h.inner ~f:(fun g -> Expr.alpha_renaming g copies);
               })
       in
       copied @ List.filter held ~f:(fun h -> not (mentions_any assigned h))
@@ -1917,7 +1983,8 @@ let track_held (stmt : Stmt.t) (held : held list) : held list =
     of each arm, guarded by its condition, or, without a condition, those of both. *)
 let join_held (test : expr option) (a : held list) (b : held list) : held list =
   let same h h' =
-    Expr.alpha_equal h.atom h'.atom && List.equal Expr.alpha_equal h.guards h'.guards
+    Expr.alpha_equal (held_form h) (held_form h')
+    && List.equal Expr.alpha_equal h.guards h'.guards
   in
   let common = List.filter a ~f:(fun h -> List.exists b ~f:(same h)) in
   let only arm other guard =
@@ -1968,17 +2035,54 @@ let held_witnesses ~expand ~printers (atom : expr) (vds : var_decl list) (held :
     same arguments of the latest instance of the same predicate that is held, as its
     guards say, and whose other arguments are equal to the resource's. *)
 let held_fallbacks ~expand ~printers (held : held list) (expr : expr) : fallback list =
+  let plain, quantified =
+    List.partition_tf held ~f:(fun h -> List.is_empty h.quantified)
+  in
   let candidates =
     List.concat_map (resource_atoms expr) ~f:(fun (atom, _, vds) ->
         if List.is_empty vds then []
         else
-          List.filter_map held ~f:(fun h ->
+          List.filter_map plain ~f:(fun h ->
               Option.map (held_witnesses ~expand ~printers atom vds h.atom)
                 ~f:(fun (binds, conds) -> (binds, h.guards @ conds, h.held_loc))))
   in
+  (* A resource under a quantifier, from one held under a quantifier over the same types:
+     its variables renamed to the resource's, where no value depends on them. *)
+  let quantified_candidate (q : quantified_atom) (h : held) =
+    match List.zip h.quantified q.q_vars with
+    | Unequal_lengths -> None
+    | Ok pairs ->
+        let same_types =
+          List.for_all pairs ~f:(fun ((v : var_decl), (w : var_decl)) ->
+              Type.equal v.var_type w.var_type)
+        in
+        let renaming =
+          List.fold pairs
+            ~init:(Map.empty (module QualIdent))
+            ~f:(fun map ((v : var_decl), w) ->
+              Map.set map
+                ~key:(QualIdent.from_ident v.var_name)
+                ~data:(Expr.from_var_decl w))
+        in
+        let names = List.map q.q_vars ~f:(fun vd -> vd.var_name) in
+        let independent e = not (List.exists names ~f:(Set.mem (Expr.local_vars e))) in
+        Option.bind (Option.some_if same_types ()) ~f:(fun () ->
+            held_witnesses ~expand ~printers q.q_atom q.q_bound
+              (Expr.alpha_renaming h.atom renaming))
+        |> Option.bind ~f:(fun (binds, conds) ->
+            Option.some_if
+              (List.for_all conds ~f:independent
+              && List.for_all binds ~f:(fun (_, value) -> independent value))
+              (binds, h.guards @ conds, h.held_loc))
+  in
+  let quantified_candidates =
+    List.concat_map (quantified_atoms expr) ~f:(fun q ->
+        if List.is_empty q.q_bound then []
+        else List.filter_map quantified ~f:(quantified_candidate q))
+  in
   (* Per existential, the latest unconditional candidate, which is held, or else its
      candidate values, the latest first. *)
-  let by_existential =
+  let by_existential candidates =
     List.fold candidates
       ~init:(Map.empty (module Ident))
       ~f:(fun map (binds, conds, held_loc) ->
@@ -1989,26 +2093,33 @@ let held_fallbacks ~expand ~printers (held : held list) (expr : expr) : fallback
                 | _ when List.is_empty conds -> [ (conds, value, held_loc) ]
                 | choices -> choices @ [ (conds, value, held_loc) ])))
   in
-  Map.fold by_existential ~init:[] ~f:(fun ~key ~data:choices fallbacks ->
-      match List.rev choices with
-      | [] -> fallbacks
-      | (_, last, _) :: earlier ->
-          let value =
-            List.fold earlier ~init:last ~f:(fun value (conds, v, _) ->
-                witness_ite ~loc:(Expr.to_loc v) (Expr.mk_and conds) v value)
-          in
-          let lines =
-            List.map choices ~f:(fun (_, _, loc) -> Int.to_string (Loc.start_line loc))
-            |> List.dedup_and_sort ~compare:String.compare
-          in
-          {
-            existential = key;
-            value;
-            origin =
-              Printf.sprintf "the value of the instance held since line %s"
-                (String.concat ~sep:" or " lines);
-          }
-          :: fallbacks)
+  let fallbacks candidates =
+    Map.fold (by_existential candidates) ~init:[] ~f:(fun ~key ~data:choices fallbacks ->
+        match List.rev choices with
+        | [] -> fallbacks
+        | (_, last, _) :: earlier ->
+            let value =
+              List.fold earlier ~init:last ~f:(fun value (conds, v, _) ->
+                  witness_ite ~loc:(Expr.to_loc v) (Expr.mk_and conds) v value)
+            in
+            let lines =
+              List.map choices ~f:(fun (_, _, loc) -> Int.to_string (Loc.start_line loc))
+              |> List.dedup_and_sort ~compare:String.compare
+            in
+            {
+              existential = key;
+              value;
+              origin =
+                Printf.sprintf "the value of the instance held since line %s"
+                  (String.concat ~sep:" or " lines);
+            }
+            :: fallbacks)
+  in
+  (* Instances held without a quantifier take precedence. *)
+  let plain = fallbacks candidates in
+  plain
+  @ List.filter (fallbacks quantified_candidates) ~f:(fun f ->
+      not (List.exists plain ~f:(fun p -> Ident.equal p.existential f.existential)))
 
 (** The variables of [expr] outside the implicit arguments of predicate instances, which
     the heap encoding fixes. *)
@@ -2046,7 +2157,8 @@ let rec existentials (expr : expr) =
 let rename_existentials_apart ~(held : held list) (expr : expr) : expr Rewriter.t =
   let open Rewriter.Syntax in
   let avoid =
-    List.concat_map held ~f:(fun h -> List.map (h.atom :: h.guards) ~f:Expr.local_vars)
+    List.concat_map held ~f:(fun h ->
+        List.map ((h.atom :: h.guards) @ h.inner) ~f:Expr.local_vars)
     |> Set.union_list (module Ident)
   in
   let rename_decl (vd : var_decl) =
@@ -2317,7 +2429,39 @@ let consume_held pinned (stmt : Stmt.t) (held : held list) : held list =
             let atom = Expr.alpha_renaming atom values in
             let rec drop = function
               | [] -> []
-              | h :: rest -> if Expr.alpha_equal h.atom atom then rest else h :: drop rest
+              | h :: rest ->
+                  if List.is_empty h.quantified && Expr.alpha_equal h.atom atom then rest
+                  else h :: drop rest
+            in
+            drop held)
+      |> fun held ->
+      List.fold (quantified_atoms spec.spec_form) ~init:held ~f:(fun held q ->
+          if
+            not
+              (List.is_empty q.q_guards && List.is_empty q.q_bound
+             && List.is_empty q.q_inner_bound)
+          then held
+          else
+            let form =
+              Expr.alpha_renaming
+                (held_form
+                   {
+                     atom = q.q_atom;
+                     guards = [];
+                     quantified = q.q_vars;
+                     inner = q.q_inner;
+                     held_loc = stmt.stmt_loc;
+                   })
+                values
+            in
+            let rec drop = function
+              | [] -> []
+              | h :: rest ->
+                  if
+                    (not (List.is_empty h.quantified))
+                    && Expr.alpha_equal (held_form h) form
+                  then rest
+                  else h :: drop rest
             in
             drop held)
   | _ -> held
