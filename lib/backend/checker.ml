@@ -196,7 +196,8 @@ let check_callable ~check_procedure ~limited (fully_qual_name : qual_ident)
                     (List.map call_decl.call_decl_formals ~f:Expr.from_var_decl)
                 in
                 let full = app fully_qual_name in
-                let restricted = app (Map.find_exn subst fully_qual_name) in
+                let limited_name = Map.find_exn subst fully_qual_name in
+                let restricted = app limited_name in
                 (* Only an independently occurring full application activates the link. *)
                 let* () =
                   define
@@ -208,6 +209,11 @@ let check_callable ~check_procedure ~limited (fully_qual_name : qual_ident)
                   map_state ~f:(fun ctx ->
                       {
                         ctx with
+                        limited_functions =
+                          (if Callable.is_opaque call_decl then ctx.limited_functions
+                           else
+                             Map.set ctx.limited_functions ~key:fully_qual_name
+                               ~data:limited_name);
                         literal_rules =
                           LiteralUnfolding.register ctx.literal_rules fully_qual_name
                             call_decl restricted body;

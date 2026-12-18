@@ -1,0 +1,25 @@
+func sum(a: Map[Int, Int], n: Int) returns (r: Int)
+  decreases n
+{ n <= 0 ? 0 : a[n] + sum(a, n - 1) }
+
+// The only occurrence of sum(b, n - 1) comes from unfolding sum(b, n).
+lemma recursive_call(a: Map[Int, Int], b: Map[Int, Int], n: Int)
+  requires n > 0
+  requires forall k: Int :: {sum(b, k)} k < n ==> sum(b, k) == sum(a, k)
+  ensures sum(b, n) == b[n] + sum(a, n - 1)
+{}
+
+// Matching the ordinary call must still expose sum(a, n) for unfolding.
+lemma full_call(a: Map[Int, Int], b: Map[Int, Int], n: Int)
+  requires n > 0
+  requires forall k: Int :: {sum(b, k)} k == n ==> sum(b, k) == sum(a, k)
+  ensures sum(b, n) == a[n] + sum(a, n - 1)
+{}
+
+// A limited match must not open the body on the other side of the frame.
+lemma bounded(a: Map[Int, Int], b: Map[Int, Int], n: Int)
+  requires n > 1
+  requires forall k: Int :: {sum(b, k)} k < n ==> sum(b, k) == sum(a, k)
+{
+  assert sum(b, n) == b[n] + a[n - 1] + sum(a, n - 2);
+}

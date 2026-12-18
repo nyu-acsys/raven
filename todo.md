@@ -17,6 +17,9 @@
     it must be repeated in the loop invariant, although vals never change.
 - [x] Allow `forall` and `exists` directly after `==>`, as in
     `ok ==> forall n: Int :: P(n)`.
+- [x] Let bounded recursive calls use quantified frame equalities. DaisyNFS's
+    `to_blkno` now recurses on the parent index without `to_blkno_parent` hints
+    in `test/daisynfs/indirect_fs.rav`.
 
 13 dec, 2026:
 - [x] Fix vacuous proofs with an unguarded quantified permission: after

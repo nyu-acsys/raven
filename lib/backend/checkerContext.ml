@@ -18,6 +18,7 @@ type fingerprinting = {
 type context = {
   session : SmtSolver.session;
   literal_rules : LiteralUnfolding.registry;
+  limited_functions : qual_ident qual_ident_map;
   literals : LiteralUnfolding.t option;
   opaque_definitions : expr list qual_ident_map;
   revealed : qual_ident list;
@@ -65,6 +66,7 @@ let create ?focus ?select_member ?(counterexamples = false) ?(renew_solver = tru
   {
     session;
     literal_rules = LiteralUnfolding.empty;
+    limited_functions = Map.empty (module QualIdent);
     literals = None;
     opaque_definitions = Map.empty (module QualIdent);
     revealed = [];
@@ -296,6 +298,42 @@ let seed_literals context expr =
   Option.iter context.literals ~f:(fun active ->
       LiteralUnfolding.seed context.session active expr)
 
+(* Only change arguments independent of the quantified variables. A rule
+   like f(n) = f(n - 1) would restart unfolding on the limited symbol. *)
+let is_frame variables trigger body =
+  let open Expr in
+  let fixed arg =
+    let vars = local_vars arg in
+    List.for_all variables ~f:(fun v -> not (Set.mem vars v.Type.var_name))
+  in
+  let same_index x y = alpha_equal x y || (fixed x && fixed y) in
+  let rec check = function
+    | App (Impl, [ _; conclusion ], _) -> check conclusion
+    | App (Eq, [ (App (Var f, xs, _) as lhs); (App (Var g, ys, _) as rhs) ], _) ->
+        QualIdent.equal f g
+        && (alpha_equal trigger lhs || alpha_equal trigger rhs)
+        && List.for_all2_exn xs ys ~f:same_index
+    | _ -> false
+  in
+  check body
+
+(* Keep the ordinary frame for full applications. Its limited copy lets a
+   recursive call use the frame without opening the body on the other side. *)
+let rec add_limited_frames limited expr =
+  let open Expr in
+  match expr with
+  | Binder (Forall, variables, [ [ (App (Var f, _, _) as trigger) ] ], body, _) ->
+      begin match Map.find limited f with
+      | Some id when is_frame variables trigger body ->
+          let copy = subst_idents (Map.singleton (module QualIdent) f id) expr in
+          mk_and [ expr; copy ]
+      | _ -> expr
+      end
+  | App (And, args, attr) -> App (And, List.map args ~f:(add_limited_frames limited), attr)
+  | App (Impl, [ guard; body ], attr) ->
+      App (Impl, [ guard; add_limited_frames limited body ], attr)
+  | _ -> expr
+
 let assume_expr ?name ?(totalize_injectivity = false) expr : unit t =
   let open State.Syntax in
   let+ context = get_state in
@@ -303,6 +341,10 @@ let assume_expr ?name ?(totalize_injectivity = false) expr : unit t =
     if totalize_injectivity then
       ArrayInjectivity.rewrite ~declare:(Session.write context.session) expr
     else expr
+  in
+  let expr =
+    if Map.is_empty context.limited_functions then expr
+    else add_limited_frames context.limited_functions expr
   in
   let expr = under_path_conditions context expr |> Expr.drop_trivially_true in
   seed_literals context expr;

@@ -47,20 +47,23 @@ module FsTree {
     p == 0 ? 0 : IndBlocks.to_blknos(b[p])[off_child(x.off).j]
   }
 
-  // The block number at the index x, by its level, which is at most 3: not recursive, so
-  // that the solver unfolds it once.
-  func to_blkno(i: Inode, b: Map[Int, Seq[Int]], x: Idx) returns (bn: Int) {
-    x.off.ilevel <= 0 ? i.blks[x.k] :
-    x.off.ilevel == 1 ? below(b, i.blks[x.k], x) :
-    x.off.ilevel == 2 ? below(b, below(b, i.blks[x.k], idx_parent(x)), x) :
-    below(b, below(b, below(b, i.blks[x.k], idx_parent(idx_parent(x))), idx_parent(x)), x)
+  // An absent root or one containing only zero pointers has no descendants.
+  func to_blkno(i: Inode, b: Map[Int, Seq[Int]], x: Idx) returns (bn: Int)
+    ensures x.off.ilevel > 0 && (i.blks[x.k] == 0 ||
+      IndBlocks.to_blknos(b[i.blks[x.k]]) == IndBlocks.zero()) ==> bn == 0
+    decreases x.off.ilevel
+  {
+    x.off.ilevel <= 0 ? i.blks[x.k] : below(b, to_blkno(i, b, idx_parent(x)), x)
   }
 
-  // The block at an index below the first level is below its parent's.
-  lemma to_blkno_parent(i: Inode, b: Map[Int, Seq[Int]], x: Idx)
-    requires idx_valid(x) && x.off.ilevel > 0
-    ensures to_blkno(i, b, x) == below(b, to_blkno(i, b, idx_parent(x)), x)
-  {}
+  // Lookup depends only on the selected root of the inode.
+  auto lemma same_root(i: Inode, i1: Inode, b: Map[Int, Seq[Int]], x: Idx)
+    requires i.blks[x.k] == i1.blks[x.k]
+    ensures {to_blkno(i, b, x), to_blkno(i1, b, x)} to_blkno(i, b, x) == to_blkno(i1, b, x)
+    decreases x.off.ilevel
+  {
+    if (x.off.ilevel > 0) { same_root(i, i1, b, idx_parent(x)); }
+  }
 
   // The index y is x or below it.
   func under(y: Idx, x: Idx) returns (r: Bool) {
@@ -2031,7 +2034,6 @@ module IndFs {
       mg1 := mg2;
       if (ib == 0) {
         bn := 0;
-        FsTree.to_blkno_parent(st.ci[inode_id(ino)], FsState.view(s1, mm1, mg1), x);
       } else {
         tree_blk(ino, s2, mc2, mm2, mg2, st, idx_parent(x));
         var pb: Ref;
@@ -2039,7 +2041,6 @@ module IndFs {
           Fs.get_data_block(fs, tx, ib, j, l, sh, w, a, max, s2, mc2, mm2, mg2);
         lock_data(ino, s2, mc2, mm2, mg2, st, ib, s1, mc1, mm1, mg1);
         unchanged_trans(s, s, mm, mg, st, s2, mm2, mg2, st, s1, mm1, mg1, st);
-        FsTree.to_blkno_parent(st.ci[inode_id(ino)], FsState.view(s1, mm1, mg1), x);
         crash with { J.txn_crash(tx, l, sh, s1, mc1, mm1, mg1); }
         bn := IndBlocks.decode_one(pb, off_child(x.off).j);
       }
@@ -2250,7 +2251,6 @@ module IndFs {
       if (!pok) {
         bn := 0;
         ok := false;
-        FsTree.to_blkno_parent(st2.ci[cur], FsState.view(s2, mm2, mg2), x);
       } else {
         tree_blk(ino, s2, mc2, mm2, mg2, st2, idx_parent(x));
         var pb: Ref;
@@ -2262,7 +2262,6 @@ module IndFs {
           Fs.get_data_block(fs, tx, ib, j, l, sh, w, a, max, s2, mc2, mm2, mg2);
         lock_data(ino, s2, mc2, mm2, mg2, st2, ib, s3, mc3, mm3, mg3);
         unchanged_trans(s, s, mm, mg, st, s2, mm2, mg2, st2, s3, mm3, mg3, st2);
-        FsTree.to_blkno_parent(st2.ci[cur], FsState.view(s3, mm3, mg3), x);
         crash with { J.txn_crash(tx, l, sh, s3, mc3, mm3, mg3); }
         bn := IndBlocks.decode_one(pb, off_child(x.off).j);
         s1 := s3;
@@ -2431,7 +2430,6 @@ module IndFs {
     IndirectPos.parent_valid(mk_pos(ino, x));
     tree_blk(ino, s, mc, mv, mg, st, x);
     virt_block(mm, ibn, pd);
-    FsTree.to_blkno_parent(st.ci[cur], FsState.view(s, mv, mg), x);
     crash with { J.txn_crash(tx, l, sh, s, mc, mm, mg); }
     val child: Int := IndBlocks.decode_one(ib, jx);
     if (child == 0) {
@@ -2510,7 +2508,6 @@ module IndFs {
     mm1 := mm2;
     mg1 := mg2;
     if (ibn == 0) {
-      FsTree.to_blkno_parent(st.ci[inode_id(ino)], FsState.view(s2, mm2, mg2), x);
       crash with { J.txn_crash(tx, l, sh, s2, mc2, mm2, mg2); }
       ib := Bytes.new_bytes(0);
     } else {
@@ -2731,7 +2728,6 @@ module IndFs {
     FsState.objs_apart(FsState.da(ibn));
     IndirectPos.parent_valid(mk_pos(ino, x));
     tree_blk(ino, s, mc, mm, mg, st, x);
-    FsTree.to_blkno_parent(st.ci[cur], FsState.view(s, mm, mg), x);
     crash with { J.txn_crash(tx, l, sh, s, mc, mm, mg); }
     val child: Int := IndBlocks.decode_one(ib, jx);
     if (child != 0) {
@@ -2884,8 +2880,6 @@ module IndFs {
               cur_blkno(ino, s3, mm3, mg3, st, z) == 0
             with {
             if (idx_valid(z) && z.off.ilevel > 0 && idx_parent(z) == x) {
-              FsTree.to_blkno_parent(st.ci[inode_id(ino)], FsState.view(s3, mm3, mg3),
-                                     z);
               IndirectPos.parent_valid(mk_pos(ino, z));
             }
           }
@@ -3064,8 +3058,6 @@ module IndFs {
           with {
           if (off <= n && n < end) {
             from_flat_valid(n);
-            FsTree.to_blkno_parent(st.ci[cur], FsState.view(s1, mm1, mg1),
-                                   idx_from_flat(n));
           }
         }
       }
