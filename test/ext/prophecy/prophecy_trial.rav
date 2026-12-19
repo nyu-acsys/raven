@@ -4,7 +4,7 @@ import Library.List._
 proc p() {
 
   var myProph: Proph[Int, 1];
-  var myPred: Int;
+  ghost var myPred: Int;
   var actual: Int;
 
   // One-shot prophecies
@@ -15,7 +15,7 @@ proc p() {
   assert (myPred == actual);
 
   var myProph': Proph[Bool];
-  var bs: List[Bool];
+  ghost var bs: List[Bool];
 
   // Multi-shot prophecies
   myProph', bs := new Proph[Bool];

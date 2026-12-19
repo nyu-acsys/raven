@@ -80,7 +80,7 @@ module Descr {
   }
 
   field descr_fld: L_descr
-  ghost field prophVar: Proph[(Bool, Proph[Int])]
+  field prophVar: Proph[(Bool, Proph[Int])]
   ghost field token: Excl_Unit
 }
 
@@ -116,8 +116,9 @@ pred read_l_m(l_m_ref: Ref; z: Int) {
   exists q: Real :: own(l_m_ref, MLocVal.m_loc_value, z, q)
 }
 
-pred read_l_descr(l_descr_ref: Ref; l_descr': Descr.L_descr) {
-  exists q: Real :: own(l_descr_ref.Descr.descr_fld, l_descr', q)
+pred read_l_descr(l_descr_ref: Ref; l_descr': Descr.L_descr, pv: Proph[(Bool, Proph[Int])]) {
+  exists q: Real ::
+    own(l_descr_ref.Descr.descr_fld, l_descr', q) && own(l_descr_ref.Descr.prophVar, pv, q)
 }
 
 lemma duplicate_read_l_m(l_m_ref: Ref, implicit ghost z: Int)
@@ -140,23 +141,24 @@ proc complete(l_descr_ref: Ref, l_n: Ref,
   requires rdcss_inv(l_n)
   requires descr_inv(token, p, l_descr'.Descr.n1, l_n, l_descr_ref, l_descr', tid_ghost_winner)
   requires exists z: Int :: read_l_m(l_descr'.(Descr.l_m), z)
-  requires read_l_descr(l_descr_ref, l_descr') 
+  requires read_l_descr(l_descr_ref, l_descr', p)
   ensures own(l_descr_ref.one_shot, public)
 {
   unfold read_l_m(l_descr'.(Descr.l_m))
-  unfold read_l_descr(l_descr_ref, l_descr')
+  unfold read_l_descr(l_descr_ref, l_descr', p)
   ghost var rdcss_ret: Int := l_descr'.Descr.n1
 
   var l_descr: Descr.L_descr := l_descr_ref.Descr.descr_fld
+  var pv := l_descr_ref.Descr.prophVar
   var l_m := l_descr.Descr.l_m
   var m1 := l_descr.Descr.m1
   var n1 := l_descr.Descr.n1
   var n2 := l_descr.Descr.n2
 
   ghost var vs_ghost: List[Int]
-  ghost var tid_ghost: Proph[Int]
+  var tid: Proph[Int]
 
-  tid_ghost, vs_ghost := new Proph[Int]
+  tid, vs_ghost := new Proph[Int]
 
   ghost var s: AbstractState
   ghost var token': AtomicToken<rdcss>
@@ -174,7 +176,7 @@ proc complete(l_descr_ref: Ref, l_n: Ref,
   ghost var isPending: Bool
 
   {!
-    if (tid_ghost_winner == tid_ghost) {
+    if (tid_ghost_winner == tid) {
       // we are the succeeding thread
 
       unfold descr_inv(token, p, rdcss_ret, l_n, l_descr_ref, l_descr, tid_ghost_winner)[
@@ -196,7 +198,7 @@ proc complete(l_descr_ref: Ref, l_n: Ref,
         update_value(l_n, rdcss_ret, n', (m' == m1 && n' == n1 ? n2 : n' ))
 
         commitAU(token, (l_n, l_descr), rdcss_ret)
-        fold accepted_state(token, l_n, l_descr, rdcss_ret, proph_extract_winner(vs), tid_ghost)[vs := vs_ghost]
+        fold accepted_state(token, l_n, l_descr, rdcss_ret, proph_extract_winner(vs), tid)[vs := vs_ghost]
         isPending := false
 
       } else {
@@ -236,7 +238,7 @@ proc complete(l_descr_ref: Ref, l_n: Ref,
   ]
 
   {!
-    if (tid_ghost_winner == tid_ghost) {
+    if (tid_ghost_winner == tid) {
       // we are succeeding thread
       // complete_succeeding_thread_pending
       if (notDone && isPending) {
@@ -285,7 +287,7 @@ proc complete(l_descr_ref: Ref, l_n: Ref,
   {!
     // descr_inv `accepted` to `done`, after the cas: an invariant open around an
     // atomic call must still be closable should the call abort
-    if (tid_ghost_winner == tid_ghost && notDone && !isPending && !(s is quiescentState)) {
+    if (tid_ghost_winner == tid && notDone && !isPending && !(s is quiescentState)) {
       fpu(l_descr_ref.one_shot, public )
       assert own(l_descr_ref.Descr.descr_fld, l_descr, 0.5)
       fold done_state(token, l_n, l_descr_ref, l_descr, rdcss_ret, tid_ghost_winner)[auRetrieved := false];
@@ -296,10 +298,10 @@ proc complete(l_descr_ref: Ref, l_n: Ref,
 
   // Is there a difference between resolving the Proph.proph "around" the cas, vs
   // first doing the cas, and then resolving the Proph.proph?
-  Proph.resolve(p, (succ, tid_ghost))
+  Proph.resolve(pv, (succ, tid))
 
   {!
-    if (tid_ghost_winner != tid_ghost) {
+    if (tid_ghost_winner != tid) {
       // we are failing thread
       if (notDone) {
         if (isPending) {
@@ -320,7 +322,7 @@ proc complete(l_descr_ref: Ref, l_n: Ref,
 
   fold descr_inv(token, p, rdcss_ret, l_n, l_descr_ref, l_descr, tid_ghost_winner)[
     vs := vs.tl,
-    notDone := !(tid_ghost_winner == tid_ghost || !notDone) ,
+    notDone := !(tid_ghost_winner == tid || !notDone) ,
     isPending := isPending
   ];
 
@@ -363,7 +365,7 @@ proc get(l_n: Ref, implicit ghost n: Int) returns (ret: Int)
     
   } else {
     fold is_rdcss(l_n)
-    fold read_l_descr(l_n_val.descr, s.l_descr_val)[q := q1/2]
+    fold read_l_descr(l_n_val.descr, s.l_descr_val, s.prophField)[q := q1/2]
 
     complete(l_n_val.descr, l_n, s.l_descr_val, tkn, s.prophField, tid_ghost_winner)
 
@@ -382,6 +384,7 @@ proc rdcss_inner(l_n: Ref, l_descr_ref: Ref,
 ) returns(ret: Int)
   requires rdcss_inv(l_n)
   requires own(l_descr_ref.Descr.descr_fld, l_descr', 1.0)
+  requires own(l_descr_ref.Descr.prophVar, p, 1.0)
   requires au<rdcss>(token, (l_n, l_descr'))
   requires own_descr_token(l_descr_ref) && own_rdcss_token(l_descr_ref) && own(l_descr_ref.one_shot, private)
   requires Proph.proph(p, prophecies)
@@ -405,7 +408,7 @@ proc rdcss_inner(l_n: Ref, l_descr_ref: Ref,
   {!
     if (s is updatingState) {
       duplicate_read_l_m(s.l_descr_val.(Descr.l_m));
-      fold read_l_descr( s.l_descr_ref_destr, s.l_descr_val)[q := q1/2];
+      fold read_l_descr(s.l_descr_ref_destr, s.l_descr_val, s.prophField)[q := q1/2];
     }
   !}
 
@@ -430,7 +433,7 @@ proc rdcss_inner(l_n: Ref, l_descr_ref: Ref,
 
       fold pending_state(token, l_descr', n1, proph_extract_winner(prophecies), winner, l_n, l_descr_ref);
       fold descr_inv(token, p, n1, l_n, l_descr_ref, l_descr, winner)[notDone := true, isPending := true];
-      fold read_l_descr(l_descr_ref, l_descr')[q := 0.1];
+      fold read_l_descr(l_descr_ref, l_descr', p)[q := 0.1];
       fold rdcss_inv(l_n)[s := updatingState(l_descr_ref, l_descr, p), q1 := 0.25, token := token , tid_ghost_winner := winner];
 
       // CAS was successful; finish operation
@@ -470,7 +473,7 @@ proc rdcss(l_n: Ref, l_descr: Descr.L_descr, implicit ghost m: Int, implicit gho
   atomic ensures read_l_m(l_descr.Descr.l_m, m) && rdcss_state(l_n, ((m == l_descr.Descr.m1 && n == l_descr.Descr.n1) ? l_descr.Descr.n2 : n) )
 {
   ghost var phi: AtomicToken<rdcss> := bindAU();
-  ghost var p: Proph[(Bool, Proph[Int])];
+  var p: Proph[(Bool, Proph[Int])];
   ghost var prophecies: List[(Bool, Proph[Int])];
 
   unfold is_rdcss(l_n);
@@ -629,6 +632,7 @@ inv rdcss_inv(l_n: Ref) {
       // s == updatingState(s.l_descr_ref, s.l_descr_val, s.prophField)
       exists q1: Real, token: AtomicToken<rdcss> , tid_ghost_winner: Proph[Int] :: 
         q1 > 0.0 && own(s.l_descr_ref_destr.Descr.descr_fld, s.l_descr_val, 0.5+q1)
+        && own(s.l_descr_ref_destr.Descr.prophVar, s.prophField, 0.5+q1)
         && descr_inv(token, s.prophField, s.l_descr_val.(Descr.n1), l_n, s.l_descr_ref_destr, s.l_descr_val, tid_ghost_winner)
         && (exists l_m_val: Int :: read_l_m(s.l_descr_val.(Descr.l_m), l_m_val))
     )

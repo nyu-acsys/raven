@@ -4,7 +4,7 @@
 // resource that's no longer there.
 proc p() {
   var myProph: Proph[Int, 1]
-  var myPred: Int
+  ghost var myPred: Int
   var actual: Int
 
   myProph, myPred := new Proph[Int, 1]

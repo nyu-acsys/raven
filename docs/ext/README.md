@@ -239,10 +239,10 @@ outcome of such future choices and reason about them before they occur
 (e.g., via case analysis).
 
 The extension implements:
-  - a new parametric type `Proph[T]` whose values represent prophecies p predicting values of type T, 
-  - a command `proph_id, proph_val := Proph.new[T];` for creating new sequence prophecies.
-  - a command `proph_id, proph_val := Proph.new_1[T];` for creating new one-shot prophecies
-  - a command `Proph.resolve(proph_id, value);` for resolving prophecies.
+  - parametric types `Proph[T]` and `Proph[T, 1]`, whose values are prophecies predicting a sequence of values of type T, or a single one; as in Iris, they are values of the program,
+  - a command `proph_id, proph_val := new Proph[T];` (or `new Proph[T, 1];`) for creating new prophecies, whose prediction `proph_val` must be a ghost variable,
+  - a resource `Proph.proph(proph_id, proph_val)`, which holds the prediction,
+  - a command `Proph.resolve(proph_id, value);` for resolving prophecies: a statement of the program, not allowed in ghost code, whose arguments must not be ghost.
 
 For example:
 ```bash

@@ -10,7 +10,7 @@ interface PLC {
     ensures lazy_coin(ret, b)
   {
     var p1: Proph[Bool, 1];
-    var z: Bool;
+    ghost var z: Bool;
     p1, z := new Proph[Bool, 1];
 
     var x: Ref := new(c: Library.Option.none, p: p1);
@@ -26,7 +26,7 @@ interface PLC {
   {
     unfold lazy_coin(coin, b);
     var c_val := coin.c;
-    ghost var proph_id := coin.p;
+    var proph_id := coin.p;
     if (c_val == Library.Option.none) {
         var b: Bool := nondet_bool();
         coin.c := Library.Option.some(b);

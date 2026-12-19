@@ -1,0 +1,45 @@
+// A prophecy is resolved by the program, with a value of its own: ghost code must not
+// choose either from a prediction, or `false` follows.
+
+// The value is ghost.
+proc ghost_value()
+  ensures false
+{
+  var p: Proph[Int, 1];
+  ghost var v: Int;
+  p, v := new Proph[Int, 1];
+  Proph.resolve(p, v + 1);
+}
+
+// The prediction reaches the program.
+proc program_prediction()
+  ensures false
+{
+  var p: Proph[Int, 1];
+  var v: Int;
+  p, v := new Proph[Int, 1];
+  Proph.resolve(p, v + 1);
+}
+
+// Ghost code decides whether to resolve.
+proc ghost_resolution()
+  ensures false
+{
+  var p: Proph[Int, 1];
+  ghost var v: Int;
+  p, v := new Proph[Int, 1];
+  {!
+    if (v == 0) {
+      Proph.resolve(p, 1);
+    } else {
+      Proph.resolve(p, 0);
+    }
+  !}
+}
+
+// The prophecy is ghost.
+proc ghost_prophecy(implicit ghost p: Proph[Int, 1])
+  requires Proph.proph(p, 0)
+{
+  Proph.resolve(p, 0);
+}

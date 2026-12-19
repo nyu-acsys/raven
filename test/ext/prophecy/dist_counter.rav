@@ -189,7 +189,7 @@ module DistCounter {
     // anything, including a value the counter has already passed. `helping_prot_state`'s
     // guard is what makes that harmless below, rather than something to rule out here.
     ghost var predicted: Int
-    ghost var proph_id: Proph[Int, 1]
+    var proph_id: Proph[Int, 1]
     proph_id, predicted := new Proph[Int, 1]
     ghost var snap0: Int
     unfold counter_inv(c)[regs := regs]

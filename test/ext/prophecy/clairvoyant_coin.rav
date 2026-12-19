@@ -2,7 +2,7 @@ import Library._
 import Library.List._
 
 field c: Bool
-ghost field p: Proph[Bool]
+field p: Proph[Bool]
 
 func nondet_bool() returns (ret: Bool) { true }
 
@@ -15,8 +15,8 @@ pred is_coin(coin: Ref, bs: List[Bool]) {
 proc new_clairvoyant_coin() returns (ret: Ref, implicit ghost bs: List[Bool])
   ensures is_coin(ret, bs)
 {
-  ghost var p1: Proph[Bool];
-  var z: List[Bool];
+  var p1: Proph[Bool];
+  ghost var z: List[Bool];
   p1, z := new Proph[Bool];
 
   var toss := nondet_bool();
@@ -49,7 +49,7 @@ proc toss_coin(coin: Ref, implicit ghost bs: List[Bool])
   unfold is_coin(coin, bs);
 
   ghost var ret_bool := coin.c;
-  ghost var proph_var := coin.p;
+  var proph_var := coin.p;
 
   var toss := nondet_bool();
 

@@ -28,19 +28,20 @@ own linearization point without help from a concurrent `incr`
 
 ## Predicting a value that hasn't been decided yet {#sec:predicting-the-future}
 
-`Proph[T, 1]` is the type of a **one-shot prophecy**: a ghost value that predicts a single,
+`Proph[T, 1]` is the type of a **one-shot prophecy**: a value that predicts a single,
 not-yet-determined value of type `T`. Allocating one is a statement of its own:
 
 ```raven
 var myProph: Proph[Int, 1]
-var myPred: Int
+ghost var myPred: Int
 myProph, myPred := new Proph[Int, 1]
 ```
 
 `myPred` comes back completely unconstrained. As far as the proof knows at this point, it could
 be anything. That is intended. It is a *name* for whatever the real outcome eventually turns out
 to be. It is fixed the moment the prophecy is created and can be used in reasoning from then on,
-regardless of whether that outcome is known yet. The resource `Proph.proph(myProph, myPred)` is
+regardless of whether that outcome is known yet. Since only proofs may depend on it, `myPred` must
+be a ghost variable. The prophecy `myProph` itself is a value of the program, as in Iris. The resource `Proph.proph(myProph, myPred)` is
 the permission "I know this prophecy's predicted value." It is held automatically right after
 `new Proph[Int, 1]`, the same way an ordinary `new(...)` hands back `own` facts for the fields it
 just wrote. It behaves like any other `own`-like resource. (Under the hood, a `Proph[T, 1]` value
@@ -65,6 +66,11 @@ is. All reasoning involving `myPred` between its allocation and this `Proph.reso
 to go through for *every* value it might have turned out to be. So by the time resolution ties it
 to the one concrete `v` that this execution computed, there's nothing left to verify. This is
 what makes the technique sound rather than an unjustified shortcut.
+
+This argument needs the program, not the proof, to decide which prophecy it resolves and with
+which value. Otherwise a ghost block could resolve `myProph` with `myPred + 1` and prove `false`.
+So `Proph.resolve` is a statement of the program: it is not allowed in ghost code, and both of its
+arguments must be values of the program rather than ghost state.
 
 ## A coin that already knows its own answer {#sec:reading-the-coin}
 
@@ -103,7 +109,7 @@ proc new_lazy_coin() returns (ret: Ref, implicit ghost b: Bool)
   ensures lazy_coin(ret, b)
 {
   var p1: Proph[Bool, 1]
-  var z: Bool
+  ghost var z: Bool
   p1, z := new Proph[Bool, 1]
   var x: Ref := new(c: Library.Option.none, p: p1)
   fold lazy_coin(x, z)
@@ -126,7 +132,7 @@ proc read_lazy_coin(coin: Ref, implicit ghost b: Bool)
 {
   unfold lazy_coin(coin, b)
   var c_val := coin.c
-  ghost var proph_id := coin.p
+  var proph_id := coin.p
   if (c_val == Library.Option.none) {
       var b: Bool
       havoc b
@@ -309,7 +315,7 @@ proc get(c: Counter, implicit ghost n: Int) returns (ret: Int)
   ghost var phi := bindAU()
   ghost var regs: FinSet[Ref]
   ghost var predicted: Int
-  ghost var proph_id: Proph[Int, 1]
+  var proph_id: Proph[Int, 1]
   proph_id, predicted := new Proph[Int, 1]
   ghost var snap0: Int
   unfold counter_inv(c)[regs := regs]

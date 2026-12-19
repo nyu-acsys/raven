@@ -13,25 +13,22 @@ let assertion expression = R.Stmt.assert_ ~loc (R.Spec.make expression)
 
 let program body =
   let declarations =
-    R.Stmt.local ~loc ~ghost:true ~typ:(R.Prophecy.type_ ~loc payload) (id "prophecy")
+    R.Stmt.local ~loc ~typ:(R.Prophecy.type_ ~loc payload) (id "prophecy")
     @ R.Stmt.local ~loc ~ghost:true ~typ:payload (id "predicted")
   in
   R.Program.make ~loc
     [
       R.Member.callable
-        (R.Callable.proc ~loc ~kind:Lemma
+        (R.Callable.proc ~loc
            ~formals:[ R.Var.make ~loc (id "actual") payload ]
            (id "predict")
            (Some
-              [
-                R.Stmt.ghost_block ~loc
-                  (declarations
-                  @ [
-                      R.Prophecy.create ~loc payload prophecy predicted;
-                      assertion (R.Prophecy.owns ~loc prophecy predicted);
-                    ]
-                  @ body);
-              ]));
+              (declarations
+              @ [
+                  R.Prophecy.create ~loc payload prophecy predicted;
+                  assertion (R.Prophecy.owns ~loc prophecy predicted);
+                ]
+              @ body)));
     ]
 
 let check expected body =

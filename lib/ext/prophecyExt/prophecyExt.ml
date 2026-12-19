@@ -281,9 +281,10 @@ module ProphecyExt (Cont : Ext) = struct
     let open Rewriter.Syntax in
     match (type_ext, type_args) with
     | (ProphId | ProphIdOne), [ t ] ->
-        (* Recursively type-check the element type argument, same as List[T]. Making sure to set Type.ghost. *)
+        (* Recursively type-check the element type argument, same as List[T]. An id is a
+           program value, as in Iris, so that programs can resolve its prophecy. *)
         let+ t = type_check_type_expr_functs.check_type_expr t in
-        Type.App (TypeExt type_ext, [ t ], type_attr) |> Type.set_ghost true
+        Type.App (TypeExt type_ext, [ t ], type_attr)
     | (ProphId | ProphIdOne), _ ->
         (* Raise type_error otherwise. *)
         Error.type_error type_attr.Type.type_loc
@@ -477,6 +478,21 @@ module ProphecyExt (Cont : Ext) = struct
           disam_tbl type_check_stmt_functs
     (* ```proph_id, proph_val := new Proph[typ]``` / ```new Proph[typ, 1]``` *)
     | NewProph (oneshot_b, typ), [ proph_id; proph_val ] ->
+        if not (Expr.is_ident proph_id && Expr.is_ident proph_val) then
+          Error.type_error stmt_loc "new Proph(...) must be assigned to local variables";
+        let* _ =
+          type_check_stmt_functs.get_assign_lhs (Expr.to_qual_ident proph_id)
+            ~is_init:false
+        in
+        (* The prediction is ghost: program code must not depend on it. *)
+        let* _, proph_val_decl =
+          type_check_stmt_functs.get_assign_lhs
+            (Expr.to_qual_ident proph_val)
+            ~is_init:false
+        in
+        if not proph_val_decl.var_ghost then
+          Error.type_error (Expr.to_loc proph_val)
+            "The prediction of a prophecy can only be assigned to a ghost variable";
         (* Type-check `proph_id` against the Proph[typ]/Proph[typ, 1] type -- this both
          checks/binds `proph_id` and, if it was already declared with a different
          Proph[...] type, catches the mismatch here. From `type_check_basic_stmt`, we must call `disambiguate_and_check_expr, instead of `check_expr` to make sure we use `disam_tbl` consistently.  *)
@@ -503,38 +519,35 @@ module ProphecyExt (Cont : Ext) = struct
             list_typ |> Type.set_ghost true
         in
 
-        begin match Expr.is_ident proph_val with
-        | false ->
-            (* Must be called on a local variable; otherwise type_error. *)
-            Error.type_error stmt_loc
-              "new Proph(...) must be assigned to a local variable"
-        | true ->
-            (* Type-checking proph_val. *)
-            let* proph_val =
-              type_check_stmt_functs.disambiguate_and_check_expr proph_val proph_val_typ
-                disam_tbl
-            in
+        (* Type-checking proph_val. *)
+        let* proph_val =
+          type_check_stmt_functs.disambiguate_and_check_expr proph_val proph_val_typ
+            disam_tbl
+        in
 
-            (* Everything checks out. Constructing final `Stmt.basic_stmt_desc` to return.
+        (* Everything checks out. Constructing final `Stmt.basic_stmt_desc` to return.
           Making sure to use updated and type-checked values `proph_id` and `proph_val`. not stale values.
         *)
-            let+ field = prophecy_field ~loc:stmt_loc ~one_shot:oneshot_b typ in
-            ( Stmt.BasicStmtExt
-                (CheckedNewProph (oneshot_b, typ), [ proph_id; proph_val; field ]),
-              disam_tbl )
-        end
+        let+ field = prophecy_field ~loc:stmt_loc ~one_shot:oneshot_b typ in
+        ( Stmt.BasicStmtExt
+            (CheckedNewProph (oneshot_b, typ), [ proph_id; proph_val; field ]),
+          disam_tbl )
     | NewProph _, _ ->
         Error.type_error stmt_loc
           "new Proph(...) called with incorrect number of arguments"
         (* ```Proph.resolve(proph_id, resolve_value)``` *)
     | ResolveProph _, [ proph_id; resolve_value ] ->
+        (* Iris's `Resolve`: a step of the program, which resolves a prophecy of its own
+           choosing with a value of its own. Ghost code must not choose either from a
+           prediction. *)
+        if is_ghost_scope then
+          Error.type_error stmt_loc
+            "Proph.resolve(...) is a program statement, which ghost code cannot execute";
         (* Type-checking proph_id against `Type.any`: its declared Proph[...] type tells
          us the predicted element type T and whether this is a one-shot or multi-shot
          prophecy. *)
         let* proph_id =
-          type_check_stmt_functs.disambiguate_and_check_expr proph_id
-            (Type.any |> Type.set_ghost true)
-            disam_tbl
+          type_check_stmt_functs.disambiguate_and_check_expr proph_id Type.any disam_tbl
         in
 
         let one_shot, elem_typ =
@@ -549,7 +562,7 @@ module ProphecyExt (Cont : Ext) = struct
 
         let* resolve_value =
           type_check_stmt_functs.disambiguate_and_check_expr resolve_value
-            (elem_typ |> Type.set_ghost true)
+            (elem_typ |> Type.set_ghost false)
             disam_tbl
         in
 

@@ -16,15 +16,11 @@ module Family[A: Library.Type] {
     ghost var predicted: AtomicToken<identity>
     single, predicted := new Proph[AtomicToken<identity>, 1]
     assert Proph.proph(single, predicted)
-    Proph.resolve(single, token)
-    assert predicted == token
 
     ghost var multiple: Proph[AtomicToken<identity>]
     ghost var predictions: List[AtomicToken<identity>]
     multiple, predictions := new Proph[AtomicToken<identity>]
-    Proph.resolve(multiple, token)
-    assert predictions.hd == token
-    assert Proph.proph(multiple, predictions.tl)
+    assert Proph.proph(multiple, predictions)
   }
 }
 
@@ -38,15 +34,12 @@ module Client[A: Library.Type] {
     ghost var single: Proph[AtomicToken<Local.identity>, 1]
     ghost var predicted: AtomicToken<Local.identity>
     single, predicted := new Proph[AtomicToken<Local.identity>, 1]
-    Proph.resolve(single, token)
-    assert predicted == token
+    assert Proph.proph(single, predicted)
 
     ghost var multiple: Proph[AtomicToken<Local.identity>]
     ghost var predictions: List[AtomicToken<Local.identity>]
     multiple, predictions := new Proph[AtomicToken<Local.identity>]
-    Proph.resolve(multiple, token)
-    assert predictions.hd == token
-    assert Proph.proph(multiple, predictions.tl)
+    assert Proph.proph(multiple, predictions)
     Local.predict(token)
   }
 }
