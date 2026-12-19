@@ -206,7 +206,6 @@ module InodeFs[C: InodeClient] {
       ghost var v: Int;
       bs, v, mc1, mg1 := J.read(tx, data_blk(bn), 4096 * 8, l, sh, s, mc, mm, mg, w);
     }
-    crash with { J.txn_crash(tx); }
   }
 
   // writeDataBlock
@@ -230,7 +229,6 @@ module InodeFs[C: InodeClient] {
     crashes forall k: Int :: k in s ==> J.T.B.crash(k)
   {
     mc1, mg1 := J.write(tx, data_blk(bn), blk, d, l, sh, s, mc, mm, mg);
-    crash with { J.txn_crash(tx); }
   }
 
   // getInode, and lockInode, which discards it. The inode is valid if the transaction
@@ -264,7 +262,6 @@ module InodeFs[C: InodeClient] {
     !}
     crash with { J.txn_crash(tx); }
     i := MemInodes.mk_mem_inode(buf, inode_at(mm1, ino));
-    crash with { J.txn_crash(tx); }
   }
 
   proc lock_inode(fs: Ref, tx: Ref, ino: Int,
@@ -286,7 +283,6 @@ module InodeFs[C: InodeClient] {
     var buf: Ref;
     ghost var v: Int;
     buf, v, mc1, mg1 := J.read(tx, inode_addr(ino), 128 * 8, l, sh, s, mc, mm, mg, w);
-    crash with { J.txn_crash(tx); }
   }
 
   // lockInodes: locks the inodes of inos that are valid inode numbers, in order.
@@ -347,7 +343,6 @@ module InodeFs[C: InodeClient] {
     Inodes.enc_bytes(v);
     Inodes.dec_enc(v);
     mc1, mg1 := J.write(tx, inode_addr(ino), buf, Inodes.enc(v), l, sh, s, mc, mm, mg);
-    crash with { J.txn_crash(tx); }
   }
 
   // allocBlkno: a number from the allocator, whose bit the transaction then holds; ok
@@ -463,7 +458,6 @@ module InodeFs[C: InodeClient] {
       crash with { J.txn_crash(tx); }
       A.free_num(ba, bn, mx / 8);
     }
-    crash with { J.txn_crash(tx); }
   }
 
   // Size: the inode's size, read in a transaction of its own.

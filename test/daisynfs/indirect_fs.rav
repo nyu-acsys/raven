@@ -70,13 +70,6 @@ module FsTree {
     y == x || idx_parent(y) == x || idx_parent(idx_parent(y)) == x
   }
 
-  // Indices with the same parent and the same offset in it are the same.
-  lemma same_child(x: Idx, y: Idx)
-    requires idx_valid(x) && idx_valid(y) && x.off.ilevel > 0
-    requires idx_parent(x) == idx_parent(y) && off_child(x.off).j == off_child(y.off).j
-    ensures x == y
-  {}
-
   // The tree after the block bn, whose block numbers are zero, becomes the block at the
   // index x, of block number 0 so far, in its parent block ib.
   lemma link_below(i: Inode, b: Map[Int, Seq[Int]], b1: Map[Int, Seq[Int]], x: Idx,
@@ -100,11 +93,6 @@ module FsTree {
       IndirectPos.parent_valid(mk_pos(0, y));
       ghost val p: Idx := idx_parent(y);
       link_below(i, b, b1, x, ib, bn, p);
-      if (y != x && !under(y, x) && to_blkno(i, b, p) == ib) {
-        if (off_child(y.off).j == off_child(x.off).j) {
-          same_child(x, y);
-        }
-      }
     }
   }
 
@@ -145,11 +133,6 @@ module FsTree {
       IndirectPos.parent_valid(mk_pos(0, y));
       ghost val p: Idx := idx_parent(y);
       unlink_below(i, b, b1, x, ib, p);
-      if (y != x && p != x && to_blkno(i, b, p) == ib) {
-        if (off_child(y.off).j == off_child(x.off).j) {
-          same_child(x, y);
-        }
-      }
     }
   }
 
@@ -246,16 +229,6 @@ module FsState {
   lemma inode_obj(ino: Int)
     requires ino_ok(ino)
     ensures ino_of(inode_id(ino)) == ino && is_inode_obj(inode_id(ino))
-  {}
-
-  lemma data_obj(bn: Int)
-    requires blkno_ok(bn) && bn != 0
-    ensures data_bn(da(bn)) == bn && is_data_obj(da(bn))
-  {}
-
-  lemma bit_obj(bn: Int)
-    requires blkno_ok(bn)
-    ensures bit_bn(ba(bn)) == bn && is_bit_obj(ba(bn))
   {}
 
   lemma objs_apart(a: Int)
@@ -532,16 +505,6 @@ module FsClient : InodeClient {
     ensures forall bn: Int :: {ba(bn)}
       blkno_ok(bn) ==> bit_bn(ba(bn)) == bn && is_bit_obj(ba(bn))
   {
-    assert forall bn: Int :: {da(bn)}
-      blkno_ok(bn) && bn != 0 ==> data_bn(da(bn)) == bn && is_data_obj(da(bn))
-      with {
-      if (blkno_ok(bn) && bn != 0) { data_obj(bn); }
-    }
-    assert forall bn: Int :: {ba(bn)}
-      blkno_ok(bn) ==> bit_bn(ba(bn)) == bn && is_bit_obj(ba(bn))
-      with {
-      if (blkno_ok(bn)) { bit_obj(bn); }
-    }
   }
 
   // The lent parts at the commit: the held inodes' owner parts, the held data blocks'
@@ -639,7 +602,6 @@ module FsClient : InodeClient {
       dheld(s, bn) ==> own(loc(bn).bv, data_at(mm, bn), 1.0 / 3.0)
     ensures forall a: Int :: a in s ==> lent(a, mm[a], next_g(s, mm, mg, st)[a])
   {
-    objs();
     ghost val mg1: Map[Int, G] := next_g(s, mm, mg, st);
     assert forall a: Int :: a in s ==> lent(a, mm[a], mg1[a])
       requires
@@ -679,7 +641,6 @@ module FsClient : InodeClient {
 
   lemma lent_inode(m: Map[Int, Int], mg: Map[Int, G], ino: Int)
   {
-    inode_obj(ino);
     unfold lent(inode_id(ino), m[inode_id(ino)], mg[inode_id(ino)]);
     fold lent(inode_id(ino), m[inode_id(ino)], mg[inode_id(ino)]);
   }
@@ -766,7 +727,6 @@ module IndFs {
     ensures FsTree.tree_ok(FsState.inode_of(inode_id(ino), mc[inode_id(ino)]),
                            tb(mg, ino), tset(mg, ino))
   {
-    FsState.inode_obj(ino);
     unfold FsClient.lent(inode_id(ino), mc[inode_id(ino)], mg[inode_id(ino)]);
     fold FsClient.lent(inode_id(ino), mc[inode_id(ino)], mg[inode_id(ino)]);
   }
@@ -780,21 +740,12 @@ module IndFs {
     ensures J.T.lents(s, mc, mg) && FsView.data_at(mc, bn) == tb(mg, ino)[bn]
   {
     inode_tree(s, mc, mg, ino);
-    FsState.inode_obj(ino);
-    FsState.data_obj(bn);
     unfold FsClient.lent(inode_id(ino), mc[inode_id(ino)], mg[inode_id(ino)]);
     unfold FsClient.opart(inode_id(ino), bn, tb(mg, ino)[bn]);
     unfold FsClient.lent(id(data_blk(bn)), mc[id(data_blk(bn))], mg[id(data_blk(bn))]);
     fold FsClient.lent(id(data_blk(bn)), mc[id(data_blk(bn))], mg[id(data_blk(bn))]);
     fold FsClient.opart(inode_id(ino), bn, tb(mg, ino)[bn]);
     fold FsClient.lent(inode_id(ino), mc[inode_id(ino)], mg[inode_id(ino)]);
-  }
-
-  lemma ids_apart(ino: Int, bn: Int)
-    requires ino_ok(ino) && blkno_ok(bn)
-    ensures inode_id(ino) != id(data_blk(bn))
-  {
-    FsState.inode_obj(ino);
   }
 
   // The ghost state of a read-only transaction: the held inodes and their trees.
@@ -813,7 +764,6 @@ module IndFs {
     ensures J.T.lents(s, mc, mg) && FsState.valid(s, mc, mm, mg, st_ro(s, mc, mg), -1)
   {
     reveal FsState.valid;
-    FsClient.objs();
     ghost val st: FsState.St := st_ro(s, mc, mg);
     ghost val b: Map[Int, Seq[Int]] := FsState.view(s, mm, mg);
     // The owners' parts exclude each other.
@@ -927,37 +877,10 @@ module IndFs {
        FsState.held(s0, o1) ==> st1.ci[o1].meta == st.ci[o1].meta)
   }
 
-  lemma changed_trans(s0: Set[Int], s: Set[Int], mm: Map[Int, Int],
-                      mg: Map[Int, FsClient.G], st: FsState.St,
-                      s1: Set[Int], mm1: Map[Int, Int], mg1: Map[Int, FsClient.G],
-                      st1: FsState.St, s2: Set[Int], mm2: Map[Int, Int],
-                      mg2: Map[Int, FsClient.G], st2: FsState.St, o: Int, x: Idx,
-                      d: Seq[Int])
-    requires unchanged(s0, s, mm, mg, st, s1, mm1, mg1, st1)
-    requires changed_at(s1, s1, mm1, mg1, st1, s2, mm2, mg2, st2, o, x, d)
-    requires forall o1: Int :: {FsState.held(s1, o1)}
-      FsState.held(s0, o1) ==> FsState.held(s1, o1)
-    ensures changed_at(s0, s, mm, mg, st, s2, mm2, mg2, st2, o, x, d)
-  {
-  }
-
   // The used blocks keep their values.
   func same_used(s: Set[Int], st: FsState.St, b: Map[Int, Seq[Int]],
                  b1: Map[Int, Seq[Int]]) returns (r: Bool) {
     forall q: Int :: {b1[q]} FsState.held(s, st.uo[q]) ==> b1[q] == b[q]
-  }
-
-  lemma unchanged_trans(s0: Set[Int], s: Set[Int], mm: Map[Int, Int],
-                        mg: Map[Int, FsClient.G], st: FsState.St,
-                        s1: Set[Int], mm1: Map[Int, Int], mg1: Map[Int, FsClient.G],
-                        st1: FsState.St, s2: Set[Int], mm2: Map[Int, Int],
-                        mg2: Map[Int, FsClient.G], st2: FsState.St)
-    requires unchanged(s0, s, mm, mg, st, s1, mm1, mg1, st1)
-    requires unchanged(s1, s1, mm1, mg1, st1, s2, mm2, mg2, st2)
-    requires forall o: Int :: {FsState.held(s1, o)}
-      FsState.held(s0, o) ==> FsState.held(s1, o)
-    ensures unchanged(s0, s, mm, mg, st, s2, mm2, mg2, st2)
-  {
   }
 
   // A valid transaction stays valid when it locks the data block bn: the block's part
@@ -1069,16 +992,8 @@ module IndFs {
     ensures same_used(s, st, FsState.view(s, mm, mg), FsState.view(s, mm1, mg))
   {
     reveal FsState.valid;
-    ghost val t: Int := FsState.ba(bn);
-    FsClient.objs();
-    FsState.objs_apart(t);
     ghost val b: Map[Int, Seq[Int]] := FsState.view(s, mm, mg);
     ghost val b1: Map[Int, Seq[Int]] := FsState.view(s, mm1, mg);
-    assert forall bn2: Int :: {b1[bn2]} b1[bn2] == b[bn2]
-      with {
-      FsState.objs_apart(FsState.da(bn2));
-    }
-    FsState.trees_frame(s, st, b, b1);
   }
 
   // Writing the block bn, of the pool and of no tree, keeps the transaction valid.
@@ -1105,8 +1020,6 @@ module IndFs {
     ghost val mm2: Map[Int, Int] := d in s ? mm : mm[d := mc1[d]];
     lock_data(ino, s, mc, mm, mg, st, bn, s1, mc1, mm2, mg1);
     reveal FsState.valid;
-    FsClient.objs();
-    FsState.objs_apart(d);
     ghost val b2: Map[Int, Seq[Int]] := FsState.view(s1, mm2, mg1);
     ghost val b1: Map[Int, Seq[Int]] := FsState.view(s1, mm1, mg1);
     FsState.trees_frame(s1, st, b2, b1);
@@ -1134,23 +1047,6 @@ module IndFs {
       idx_valid(x) && x.k == k ==> to_blkno(st.ci[cur], b, x) == 0
   {
     IndBlocks.to_blknos_zero();
-  }
-
-  // The data after linking a zero block below 0s is the same.
-  lemma root_data(s: Set[Int], mm: Map[Int, Int], mg: Map[Int, FsClient.G],
-                  st: FsState.St, cur: Int, k: Int, bn: Int)
-    requires FsState.view(s, mm, mg)[bn] == FsTree.zero_block()
-    requires forall o: Int, x: Idx ::
-      {to_blkno(set_root(st, cur, k, bn).ci[o], FsState.view(s, mm, mg), x)}
-      FsState.held(s, o) && idx_valid(x) ==>
-        to_blkno(set_root(st, cur, k, bn).ci[o], FsState.view(s, mm, mg), x) ==
-        (o == cur && x.k == k ? (x.off.ilevel == 0 ? bn : 0) :
-         to_blkno(st.ci[o], FsState.view(s, mm, mg), x))
-    requires forall x: Idx :: {to_blkno(st.ci[cur], FsState.view(s, mm, mg), x)}
-      idx_valid(x) && x.k == k ==> to_blkno(st.ci[cur], FsState.view(s, mm, mg), x) == 0
-    requires set_root(st, cur, k, bn).ci[cur].meta == st.ci[cur].meta
-    ensures unchanged(s, s, mm, mg, st, s, mm, mg, set_root(st, cur, k, bn))
-  {
   }
 
   // Linking a zero block, of the pool and of no tree, as the k-th block of the current
@@ -1187,7 +1083,6 @@ module IndFs {
         }
       }
     }
-    root_data(s, mm, mg, st, cur, k, bn);
   }
 
   // The ghost state after the current inode o uses the block bn.
@@ -1220,8 +1115,6 @@ module IndFs {
     ghost val cur: Int := inode_id(ino);
     ghost val b: Map[Int, Seq[Int]] := FsState.view(s, mm, mg);
     ghost val b1: Map[Int, Seq[Int]] := FsState.view(s, mm1, mg);
-    FsClient.objs();
-    FsState.objs_apart(FsState.da(ib));
     IndBlocks.to_blknos_zero();
     IndirectPos.parent_valid(mk_pos(ino, x));
     IndBlocks.to_blknos_spec(b[ib]);
@@ -1296,22 +1189,6 @@ module IndFs {
   // The ghost state after freeing the block bn.
   func st_free(st: FsState.St, bn: Int) returns (st1: FsState.St) {
     FsState.mk_st(st.ci, st.uo[bn := -1])
-  }
-
-  // Data at the index x of the inode o becomes d: changed_at composed with unchanged
-  // after it.
-  lemma changed_then(s0: Set[Int], s: Set[Int], mm: Map[Int, Int],
-                     mg: Map[Int, FsClient.G], st: FsState.St,
-                     s1: Set[Int], mm1: Map[Int, Int], mg1: Map[Int, FsClient.G],
-                     st1: FsState.St, s2: Set[Int], mm2: Map[Int, Int],
-                     mg2: Map[Int, FsClient.G], st2: FsState.St, o: Int, x: Idx,
-                     d: Seq[Int])
-    requires changed_at(s0, s, mm, mg, st, s1, mm1, mg1, st1, o, x, d)
-    requires unchanged(s1, s1, mm1, mg1, st1, s2, mm2, mg2, st2)
-    requires forall o1: Int :: {FsState.held(s1, o1)}
-      FsState.held(s0, o1) ==> FsState.held(s1, o1)
-    ensures changed_at(s0, s, mm, mg, st, s2, mm2, mg2, st2, o, x, d)
-  {
   }
 
   // The k-th block of the current inode becomes 0; the blocks below it were 0.
@@ -1404,8 +1281,6 @@ module IndFs {
     ghost val cur: Int := inode_id(ino);
     ghost val b: Map[Int, Seq[Int]] := FsState.view(s, mm, mg);
     ghost val b1: Map[Int, Seq[Int]] := FsState.view(s, mm1, mg);
-    FsClient.objs();
-    FsState.objs_apart(FsState.da(ib));
     IndirectPos.parent_valid(mk_pos(ino, x));
     IndBlocks.to_blknos_spec(b[ib]);
     assert forall z: Idx :: {to_blkno(st.ci[cur], b, z)}
@@ -1477,13 +1352,6 @@ module IndFs {
     mm[FsState.da(bn) := J.ObjBytes.of_bytes(d)]
   }
 
-  lemma virt_block(mm: Map[Int, Int], bn: Int, d: Seq[Int])
-    requires blkno_ok(bn) && is_block(d) && Bytes.is_bytes(d)
-    ensures FsView.data_at(virt(mm, bn, d), bn) == d
-  {
-    datablk_inbounds(bn);
-  }
-
   // A block of the current inode that the transaction holds can take its own value.
   lemma virt_ok(ino: Int, s: Set[Int], mc: Map[Int, Int], mm: Map[Int, Int],
                 mg: Map[Int, FsClient.G], st: FsState.St, bn: Int, d: Seq[Int])
@@ -1498,35 +1366,7 @@ module IndFs {
     ghost val mm1: Map[Int, Int] := virt(mm, bn, d);
     ghost val b: Map[Int, Seq[Int]] := FsState.view(s, mm, mg);
     ghost val b1: Map[Int, Seq[Int]] := FsState.view(s, mm1, mg);
-    FsClient.objs();
-    FsState.objs_apart(FsState.da(bn));
-    virt_block(mm, bn, d);
-    assert forall q: Int :: {b1[q]} b1[q] == b[q]
-      with {
-      if (FsState.dheld(s, q)) {
-        FsState.objs_apart(FsState.da(q));
-      }
-    }
   }
-
-  // A block of the current inode is valid bytes.
-  lemma used_blk(ino: Int, s: Set[Int], mc: Map[Int, Int], mm: Map[Int, Int],
-                 mg: Map[Int, FsClient.G], st: FsState.St, bn: Int)
-    requires valid_tx(ino, s, mc, mm, mg, st) && st.uo[bn] == inode_id(ino)
-    ensures blkno_ok(bn) && bn != 0 && is_block(FsState.view(s, mm, mg)[bn]) &&
-      Bytes.is_bytes(FsState.view(s, mm, mg)[bn])
-  {
-    reveal FsState.valid;
-  }
-
-  // A change at an index that is not a data index leaves the data unchanged.
-  lemma changed_nondata(s0: Set[Int], s: Set[Int], mm: Map[Int, Int],
-                        mg: Map[Int, FsClient.G], st: FsState.St,
-                        s1: Set[Int], mm1: Map[Int, Int], mg1: Map[Int, FsClient.G],
-                        st1: FsState.St, o: Int, x: Idx, d: Seq[Int])
-    requires changed_at(s0, s, mm, mg, st, s1, mm1, mg1, st1, o, x, d) && !is_data(x)
-    ensures unchanged(s0, s, mm, mg, st, s1, mm1, mg1, st1)
-  {}
 
   // The current inode's tree is the same.
   func same_tree(ino: Int, s: Set[Int], mm: Map[Int, Int], mg: Map[Int, FsClient.G],
@@ -1569,43 +1409,6 @@ module IndFs {
        FsState.held(s0, o1) ==> st1.ci[o1].meta == st.ci[o1].meta)
   }
 
-  lemma kept_trans(s0: Set[Int], s: Set[Int], mm: Map[Int, Int],
-                   mg: Map[Int, FsClient.G], st: FsState.St,
-                   s1: Set[Int], mm1: Map[Int, Int], mg1: Map[Int, FsClient.G],
-                   st1: FsState.St, s2: Set[Int], mm2: Map[Int, Int],
-                   mg2: Map[Int, FsClient.G], st2: FsState.St, o: Int, n: Int)
-    requires kept_below(s0, s, mm, mg, st, s1, mm1, mg1, st1, o, n)
-    requires kept_below(s1, s1, mm1, mg1, st1, s2, mm2, mg2, st2, o, n)
-    requires forall o1: Int :: {FsState.held(s1, o1)}
-      FsState.held(s0, o1) ==> FsState.held(s1, o1)
-    ensures kept_below(s0, s, mm, mg, st, s2, mm2, mg2, st2, o, n)
-  {
-  }
-
-  lemma unchanged_kept(s0: Set[Int], s: Set[Int], mm: Map[Int, Int],
-                       mg: Map[Int, FsClient.G], st: FsState.St,
-                       s1: Set[Int], mm1: Map[Int, Int], mg1: Map[Int, FsClient.G],
-                       st1: FsState.St, o: Int, n: Int)
-    requires unchanged(s0, s, mm, mg, st, s1, mm1, mg1, st1)
-    ensures kept_below(s0, s, mm, mg, st, s1, mm1, mg1, st1, o, n)
-  {}
-
-  lemma changed_kept(s0: Set[Int], s: Set[Int], mm: Map[Int, Int],
-                     mg: Map[Int, FsClient.G], st: FsState.St,
-                     s1: Set[Int], mm1: Map[Int, Int], mg1: Map[Int, FsClient.G],
-                     st1: FsState.St, o: Int, x: Idx, d: Seq[Int], n: Int)
-    requires changed_at(s0, s, mm, mg, st, s1, mm1, mg1, st1, o, x, d) && n <= flat(x)
-    ensures kept_below(s0, s, mm, mg, st, s1, mm1, mg1, st1, o, n)
-  {}
-
-  lemma kept_weaken(s0: Set[Int], s: Set[Int], mm: Map[Int, Int],
-                    mg: Map[Int, FsClient.G], st: FsState.St,
-                    s1: Set[Int], mm1: Map[Int, Int], mg1: Map[Int, FsClient.G],
-                    st1: FsState.St, o: Int, n: Int, n1: Int)
-    requires kept_below(s0, s, mm, mg, st, s1, mm1, mg1, st1, o, n) && n1 <= n
-    ensures kept_below(s0, s, mm, mg, st, s1, mm1, mg1, st1, o, n1)
-  {}
-
   // The logical block addresses from n, the first of its parent's, to n + 512 have the
   // same parent.
   lemma flat_range(n: Int)
@@ -1617,19 +1420,6 @@ module IndFs {
         idx_from_flat(m).off.ilevel > 0 &&
         idx_parent(idx_from_flat(m)) == idx_parent(idx_from_flat(n))
   {}
-
-  // The data indices from x0, the first of its parent's, on are 0, and so are the
-  // parent's children.
-  lemma range_children(ino: Int, s: Set[Int], mm: Map[Int, Int],
-                       mg: Map[Int, FsClient.G], st: FsState.St, x0: Idx)
-    requires x0.off.ilevel > 0 && x0.off.j % 512 == 0
-    requires forall y: Idx :: {cur_blkno(ino, s, mm, mg, st, y)}
-      idx_valid(y) && y.k == x0.k && y.off.ilevel == x0.off.ilevel &&
-      x0.off.j <= y.off.j && y.off.j < x0.off.j + 512 ==>
-        cur_blkno(ino, s, mm, mg, st, y) == 0
-    ensures children_zero(ino, s, mm, mg, st, idx_parent(x0))
-  {
-  }
 
   // ValidQ: a valid transaction with no current inode.
   func valid_q(s: Set[Int], mc: Map[Int, Int], mm: Map[Int, Int],
@@ -1766,16 +1556,8 @@ module IndFs {
     ensures unchanged(s, s, mm, mg, st, s, mm1, mg, st)
   {
     reveal FsState.valid;
-    FsClient.objs();
-    FsState.inode_obj(ino);
     ghost val b: Map[Int, Seq[Int]] := FsState.view(s, mm, mg);
     ghost val b1: Map[Int, Seq[Int]] := FsState.view(s, mm1, mg);
-    assert forall bn: Int :: {b1[bn]} b1[bn] == b[bn]
-      with {
-      if (FsState.dheld(s, bn)) {
-        FsState.objs_apart(FsState.da(bn));
-      }
-    }
   }
 
   // The ghost state after setting the metadata of the inode o.
@@ -1974,11 +1756,6 @@ module IndFs {
       !}
       assert bn == to_blkno(iv, tb(mg, ino), x);
     }
-    {!
-      if (bn != 0) {
-        ids_apart(ino, bn);
-      }
-    !}
     b, s1, mc1, mm1, mg1 := Fs.get_data_block(fs, tx, bn, j, l, sh, w, a, max,
                                              s2, mc2, mm2, mg2);
     {!
@@ -2010,7 +1787,6 @@ module IndFs {
     crashes forall k: Int :: k in s ==> J.T.B.crash(k)
   {
     b, s1 := read_(fs, tx, x, i, ino);
-    crash with { J.txn_crash(tx); }
   }
 
   // Dafny's ValidCache: a cached lookup is of the current inode at the level above the
@@ -2020,25 +1796,6 @@ module IndFs {
     v.on ==> idx_valid(v.at) && v.at.off.ilevel + 1 == ilevels[v.at.k] &&
       v.num == cur_blkno(ino, s, mm, mg, st, v.at) && v.d == zero_lookup(mm, v.num) &&
       is_block(v.d) && (v.num != 0 ==> FsState.dheld(s, v.num))
-  }
-
-  // A cached lookup stays valid when the trees stay, as long as the block q, whose value
-  // alone may change, is not the cached block or keeps its value.
-  lemma cache_step(ino: Int, s: Set[Int], mm: Map[Int, Int], mg: Map[Int, FsClient.G],
-                   st: FsState.St, s1: Set[Int], mm1: Map[Int, Int],
-                   mg1: Map[Int, FsClient.G], st1: FsState.St, q: Int, v: BlknoCache.Val)
-    requires cache_ok(ino, s, mm, mg, st, v)
-    requires forall k: Int :: {k in s1} k in s ==> k in s1
-    requires mm1 == mm[FsState.da(q) := mm1[FsState.da(q)]]
-    requires forall y: Idx :: {cur_blkno(ino, s1, mm1, mg1, st1, y)}
-      idx_valid(y) && !is_data(y) ==>
-        cur_blkno(ino, s1, mm1, mg1, st1, y) == cur_blkno(ino, s, mm, mg, st, y)
-    requires FsState.dheld(s, q) && mm1 != mm ==>
-      forall y: Idx :: {cur_blkno(ino, s, mm, mg, st, y)}
-        idx_valid(y) && !is_data(y) ==> cur_blkno(ino, s, mm, mg, st, y) != q
-    ensures cache_ok(ino, s1, mm1, mg1, st1, v)
-  {
-    FsClient.objs();
   }
 
   // Dafny's updateCache: caches the lookup bn of x if x is at the level above the data,
@@ -2125,7 +1882,6 @@ module IndFs {
     mc1 := mc;
     mm1 := mm;
     mg1 := mg;
-    tree_blk(ino, s, mc, mm, mg, st, x);
     if (x.off.ilevel == 0) {
       crash with { J.txn_crash(tx); }
       bn := MemInodes.get_blk(i, x.k);
@@ -2149,7 +1905,6 @@ module IndFs {
         pb, s1, mc1, mm1, mg1 :=
           Fs.get_data_block(fs, tx, ib, j, l, sh, w, a, max, s2, mc2, mm2, mg2);
         lock_data(ino, s2, mc2, mm2, mg2, st, ib, s1, mc1, mm1, mg1);
-        unchanged_trans(s, s, mm, mg, st, s2, mm2, mg2, st, s1, mm1, mg1, st);
         crash with { J.txn_crash(tx); }
         bn := IndBlocks.decode_one(pb, off_child(x.off).j);
       }
@@ -2199,7 +1954,6 @@ module IndFs {
       lock_bit(ino, s, mc, mm, mg, st, b0, s2, mc2, mm3, mg2);
       if (ok) {
         set_bit(ino, s2, mc2, mm3, mg2, st, b0, mm2);
-        unchanged_trans(s, s, mm, mg, st, s2, mm3, mg2, st, s2, mm2, mg2, st);
         ghost val d: Int := FsState.da(b0);
         crash with { J.txn_crash(tx); }
         val zb: Ref := Bytes.new_bytes(4096);
@@ -2208,12 +1962,10 @@ module IndFs {
         s1 := s2 ++ {d};
         mm1 := mm2[d := J.ObjBytes.of_bytes(FsTree.zero_block())];
         write_unused(ino, s2, mc2, mm2, mg2, st, b0, s1, mc1, mm1, mg1);
-        unchanged_trans(s, s, mm, mg, st, s2, mm2, mg2, st, s1, mm1, mg1, st);
         crash with { J.txn_crash(tx); }
         MemInodes.set_blk(i, k, b0);
         link_root(ino, s1, mc1, mm1, mg1, st, k, b0);
         st1 := set_root(st, inode_id(ino), k, b0);
-        unchanged_trans(s, s, mm, mg, st, s1, mm1, mg1, st, s1, mm1, mg1, st1);
         bn := b0;
       }
     }
@@ -2269,7 +2021,6 @@ module IndFs {
       lock_bit(ino, s, mc, mm, mg, st, b0, s2, mc2, mm3, mg2);
       if (ok) {
         set_bit(ino, s2, mc2, mm3, mg2, st, b0, mm2);
-        unchanged_trans(s, s, mm, mg, st, s2, mm3, mg2, st, s2, mm2, mg2, st);
         ghost val d: Int := FsState.da(b0);
         crash with { J.txn_crash(tx); }
         val zb: Ref := Bytes.new_bytes(4096);
@@ -2281,7 +2032,6 @@ module IndFs {
         ghost val mm4: Map[Int, Int] :=
           mm2[d := J.ObjBytes.of_bytes(FsTree.zero_block())];
         write_unused(ino, s2, mc2, mm2, mg2, st, b0, s3, mc3, mm4, mg3);
-        unchanged_trans(s, s, mm, mg, st, s2, mm2, mg2, st, s3, mm4, mg3, st);
         crash with { J.txn_crash(tx); }
         IndBlocks.modify_one(pb, off_child(x.off).j, b0);
         ghost val pd1: Seq[Int] :=
@@ -2292,7 +2042,6 @@ module IndFs {
         mm1 := mm4[FsState.da(ib) := J.ObjBytes.of_bytes(pd1)];
         link_ind(ino, s3, mc3, mm4, mg3, st, x, ib, b0, mm1);
         st1 := set_used(st, cur, b0);
-        unchanged_trans(s, s, mm, mg, st, s3, mm4, mg3, st, s3, mm1, mg3, st1);
         bn := b0;
       }
     }
@@ -2332,7 +2081,6 @@ module IndFs {
     mc1 := mc;
     mm1 := mm;
     mg1 := mg;
-    tree_blk(ino, s, mc, mm, mg, st, x);
     // checkCache
     unfold BlknoCache.cache(c, v);
     val cok: Bool := c.BlknoCache.ok;
@@ -2393,8 +2141,6 @@ module IndFs {
           pb, s3, mc3, mm3, mg3 :=
             Fs.get_data_block(fs, tx, ib, j, l, sh, w, a, max, s2, mc2, mm2, mg2);
           lock_data(ino, s2, mc2, mm2, mg2, st2, ib, s3, mc3, mm3, mg3);
-          cache_step(ino, s2, mm2, mg2, st2, s3, mm3, mg3, st2, ib, v2);
-          unchanged_trans(s, s, mm, mg, st, s2, mm2, mg2, st2, s3, mm3, mg3, st2);
         } else {
           unfold BlknoCache.cache(c, v2);
           // The cached block is the parent block, so by injectivity the cached index is
@@ -2413,7 +2159,6 @@ module IndFs {
         ghost var mg4: Map[Int, FsClient.G];
         v4, s4, mc4, mm4, mg4 := update_cache(fs, tx, x, c, bn, ino, v2, st2, j, l, sh, w,
                                               a, max, s3, mc3, mm3, mg3);
-        unchanged_trans(s, s, mm, mg, st, s3, mm3, mg3, st2, s4, mm4, mg4, st2);
         v1 := v4;
         s1 := s4;
         mc1 := mc4;
@@ -2425,12 +2170,9 @@ module IndFs {
           unfold BlknoCache.cache(c, v4);
           ok, bn, st1, s1, mc1, mm1, mg1 := allocate_indirect(fs, tx, x, ib, pb, ino,
             zero_lookup(mm4, ib), st2, j, l, sh, w, a, max, s4, mc4, mm4, mg4);
-          unchanged_trans(s, s, mm, mg, st, s4, mm4, mg4, st2, s1, mm1, mg1, st1);
-          crash with { J.txn_crash(tx); }
           c.BlknoCache.ok := false;
           crash with { J.txn_crash(tx); }
           val bs0: Ref := Bytes.new_bytes(0);
-          crash with { J.txn_crash(tx); }
           c.BlknoCache.bs := bs0;
           v1 := BlknoCache.mk_val(v4.at, v4.num, bs0, false, Bytes.repeat(0, 0));
           fold BlknoCache.cache(c, v1);
@@ -2491,9 +2233,6 @@ module IndFs {
         with {
         reveal FsState.valid;
       }
-      cache_step(ino, s2, mm2, mg2, st1, s1, mm1, mg1, st1, bn, v1);
-      changed_trans(s, s, mm, mg, st, s2, mm2, mg2, st1, s1, mm1, mg1, st1,
-                    inode_id(ino), x, d);
     }
     crash with { J.txn_crash(tx); }
   }
@@ -2542,12 +2281,8 @@ module IndFs {
       MemInodes.set_blk(i, off, 0);
       ghost val st2: FsState.St := unset_root(st, cur, off);
       unlink_root(ino, s1, mc1, mm2, mg1, st, off);
-      changed_trans(s, s, mm, mg, st, s1, mm2, mg1, st, s1, mm2, mg1, st2, cur,
-                    from_inode(off), FsTree.zero_block());
       free_unused(ino, s1, mc1, mm2, mg1, st2, bn, mm1);
       st1 := st_free(st2, bn);
-      changed_then(s, s, mm, mg, st, s1, mm2, mg1, st2, s1, mm1, mg1, st1, cur,
-                   from_inode(off), FsTree.zero_block());
     }
     crash with { J.txn_crash(tx); }
   }
@@ -2590,14 +2325,10 @@ module IndFs {
     mc1 := mc;
     mm1 := mm;
     mg1 := mg;
-    ghost val cur: Int := inode_id(ino);
     ghost val mv: Map[Int, Int] := virt(mm, ibn, pd);
     val jx: Int := off_child(x.off).j;
-    FsClient.objs();
-    FsState.objs_apart(FsState.da(ibn));
     IndirectPos.parent_valid(mk_pos(ino, x));
     tree_blk(ino, s, mc, mv, mg, st, x);
-    virt_block(mm, ibn, pd);
     crash with { J.txn_crash(tx); }
     val child: Int := IndBlocks.decode_one(ib, jx);
     if (child == 0) {
@@ -2613,15 +2344,9 @@ module IndFs {
       IndBlocks.modify_one(ib, jx, 0);
       pd1 := ib.Bytes.bytes;
       ghost val mv3: Map[Int, Int] := virt(mm2, ibn, pd1);
-      virt_block(mm2, ibn, pd);
-      virt_block(mm2, ibn, pd1);
       unlink_ind(ino, s1, mc1, mv2, mg1, st, x, ibn, mv3);
-      changed_trans(s, s, mv, mg, st, s1, mv2, mg1, st, s1, mv3, mg1, st, cur, x,
-                    FsTree.zero_block());
       free_unused(ino, s1, mc1, mv3, mg1, st, child, virt(mm1, ibn, pd1));
       st1 := st_free(st, child);
-      changed_then(s, s, mv, mg, st, s1, mv3, mg1, st, s1, virt(mm1, ibn, pd1), mg1, st1,
-                   cur, x, FsTree.zero_block());
       assert forall z: Idx :: {cur_blkno(ino, s1, virt(mm1, ibn, pd1), mg1, st1, z)}
         idx_valid(z) ==>
           cur_blkno(ino, s1, virt(mm1, ibn, pd1), mg1, st1, z) ==
@@ -2664,7 +2389,6 @@ module IndFs {
     crashes forall k: Int :: k in s ==> J.T.B.crash(k)
   {
     IndirectPos.parent_valid(mk_pos(ino, x));
-    tree_blk(ino, s, mc, mm, mg, st, x);
     ghost var s2: Set[Int];
     ghost var mc2: Map[Int, Int];
     ghost var mm2: Map[Int, Int];
@@ -2682,8 +2406,6 @@ module IndFs {
       ib, s1, mc1, mm1, mg1 :=
         Fs.get_data_block(fs, tx, ibn, j, l, sh, w, a, max, s2, mc2, mm2, mg2);
       lock_data(ino, s2, mc2, mm2, mg2, st, ibn, s1, mc1, mm1, mg1);
-      unchanged_trans(s, s, mm, mg, st, s2, mm2, mg2, st, s1, mm1, mg1, st);
-      used_blk(ino, s1, mc1, mm1, mg1, st, ibn);
     }
     crash with { J.txn_crash(tx); }
   }
@@ -2728,8 +2450,6 @@ module IndFs {
     } else {
       ghost val pd: Seq[Int] := FsView.data_at(mm2, ibn);
       virt_ok(ino, s2, mc2, mm2, mg2, st, ibn, pd);
-      unchanged_trans(s, s, mm, mg, st, s2, mm2, mg2, st, s2, virt(mm2, ibn, pd), mg2,
-                      st);
       ghost var pd1: Seq[Int];
       ghost var s3: Set[Int];
       ghost var mc3: Map[Int, Int];
@@ -2738,9 +2458,6 @@ module IndFs {
       pd1, st1, s3, mc3, mm3, mg3 :=
         zero_out_indirect_with_parent(fs, tx, x, ibn, ib, ino, pd, st, j, l, sh, w, a,
                                       max, s2, mc2, mm2, mg2);
-      changed_trans(s, s, mm, mg, st, s2, virt(mm2, ibn, pd), mg2, st,
-                    s3, virt(mm3, ibn, pd1), mg3, st1, inode_id(ino), x,
-                    FsTree.zero_block());
       mc1, mg1 := Fs.write_data_block(fs, tx, ibn, ib, pd1, j, l, sh, w, a, max, s3, mc3,
                                       mm3, mg3);
       assert mg1 == mg3;
@@ -2833,13 +2550,8 @@ module IndFs {
       }
       ghost val st2: FsState.St := unset_root(st, cur, k);
       unlink_root(ino, s1, mc1, mm2, mg1, st, k);
-      changed_trans(s, s, mm, mg, st, s1, mm2, mg1, st, s1, mm2, mg1, st2, cur, x,
-                    FsTree.zero_block());
       free_unused(ino, s1, mc1, mm2, mg1, st2, bn, mm1);
       st1 := st_free(st2, bn);
-      changed_then(s, s, mm, mg, st, s1, mm2, mg1, st2, s1, mm1, mg1, st1, cur, x,
-                   FsTree.zero_block());
-      changed_nondata(s, s, mm, mg, st, s1, mm1, mg1, st1, cur, x, FsTree.zero_block());
       assert forall z: Idx :: {cur_blkno(ino, s1, mm1, mg1, st1, z)}
         idx_valid(z) ==>
           cur_blkno(ino, s1, mm1, mg1, st1, z) ==
@@ -2886,10 +2598,7 @@ module IndFs {
     mc1 := mc;
     mm1 := mm;
     mg1 := mg;
-    ghost val cur: Int := inode_id(ino);
     val jx: Int := off_child(x.off).j;
-    FsClient.objs();
-    FsState.objs_apart(FsState.da(ibn));
     IndirectPos.parent_valid(mk_pos(ino, x));
     tree_blk(ino, s, mc, mm, mg, st, x);
     crash with { J.txn_crash(tx); }
@@ -2910,18 +2619,12 @@ module IndFs {
         Fs.write_data_block(fs, tx, ibn, ib, pd1, j, l, sh, w, a, max, s1, mc2, mmf, mg2);
       mm1 := virt(mmf, ibn, pd1);
       ghost val mm3: Map[Int, Int] := virt(mm2, ibn, pd1);
-      virt_block(mm2, ibn, pd1);
       assert forall z: Idx :: {cur_blkno(ino, s1, mm2, mg2, st, z)}
         idx_valid(z) ==>
           cur_blkno(ino, s1, mm2, mg2, st, z) == cur_blkno(ino, s, mm, mg, st, z);
       unlink_ind(ino, s1, mc2, mm2, mg2, st, x, ibn, mm3);
-      changed_trans(s, s, mm, mg, st, s1, mm2, mg2, st, s1, mm3, mg2, st, cur, x,
-                    FsTree.zero_block());
       free_unused(ino, s1, mc2, mm3, mg2, st, child, mm1);
       st1 := st_free(st, child);
-      changed_then(s, s, mm, mg, st, s1, mm3, mg2, st, s1, mm1, mg2, st1, cur, x,
-                   FsTree.zero_block());
-      changed_nondata(s, s, mm, mg, st, s1, mm1, mg1, st1, cur, x, FsTree.zero_block());
       assert forall z: Idx :: {cur_blkno(ino, s1, mm1, mg1, st1, z)}
         idx_valid(z) ==>
           cur_blkno(ino, s1, mm1, mg1, st1, z) ==
@@ -2975,7 +2678,6 @@ module IndFs {
         st1, s1, mc1, mm1, mg1 :=
           zero_out_intermediate_indirect_with_parent(fs, tx, x, ibn, ib, ino, st, j, l,
                                                      sh, w, a, max, s2, mc2, mm2, mg2);
-        unchanged_trans(s, s, mm, mg, st, s2, mm2, mg2, st, s1, mm1, mg1, st1);
       }
     }
     crash with { J.txn_crash(tx); }
@@ -3025,7 +2727,6 @@ module IndFs {
       bs, s3, mc3, mm3, mg3 :=
         Fs.get_data_block(fs, tx, bn, j, l, sh, w, a, max, s2, mc2, mm2, mg2);
       lock_data(ino, s2, mc2, mm2, mg2, st, bn, s3, mc3, mm3, mg3);
-      unchanged_trans(s, s, mm, mg, st, s2, mm2, mg2, st, s3, mm3, mg3, st);
       s1 := s3;
       mc1 := mc3;
       mm1 := mm3;
@@ -3050,7 +2751,6 @@ module IndFs {
         st1, s1, mc1, mm1, mg1 := zero_out_indirect_pointer(fs, tx, x, i, ino, st, j, l,
                                                             sh, w, a, max, s3, mc3, mm3,
                                                             mg3);
-        unchanged_trans(s, s, mm, mg, st, s3, mm3, mg3, st, s1, mm1, mg1, st1);
       }
     }
     crash with { J.txn_crash(tx); }
@@ -3085,7 +2785,6 @@ module IndFs {
     ibn, ib, s1, mc1, mm1, mg1 :=
       read_parent(fs, tx, x0, i, ino, st, j, l, sh, w, a, max, s, mc, mm, mg);
     st1 := st;
-    unchanged_kept(s, s, mm, mg, st, s1, mm1, mg1, st, cur, flat(x0));
     if (ibn != 0) {
       ghost val sr: Set[Int] := s1;
       ghost val mcr: Map[Int, Int] := mc1;
@@ -3095,10 +2794,6 @@ module IndFs {
       virt_ok(ino, sr, mcr, mmr, mgr, st, ibn, pd);
       assert cur_blkno(ino, sr, virt(mmr, ibn, pd), mgr, st, idx_parent(x0)) ==
         cur_blkno(ino, sr, mmr, mgr, st, idx_parent(x0));
-      unchanged_kept(sr, sr, mmr, mgr, st, sr, virt(mmr, ibn, pd), mgr, st, cur,
-                     flat(x0));
-      kept_trans(s, s, mm, mg, st, sr, mmr, mgr, st, sr, virt(mmr, ibn, pd), mgr, st,
-                 cur, flat(x0));
       val k: Int := x0.k;
       val lvl: Int := x0.off.ilevel;
       val j0: Int := x0.off.j;
@@ -3139,10 +2834,6 @@ module IndFs {
         pd, st2, s2, mc2, mm2, mg2 :=
           zero_out_indirect_with_parent(fs, tx, y, ibn, ib, ino, pd0, st0, j, l, sh, w, a,
                                         max, s0, mc2, mm0, mg0);
-        changed_kept(s0, s0, virt(mm0, ibn, pd0), mg0, st0, s2, virt(mm2, ibn, pd), mg2,
-                     st2, cur, y, FsTree.zero_block(), flat(x0));
-        kept_trans(s, s, mm, mg, st, s0, virt(mm0, ibn, pd0), mg0, st0,
-                   s2, virt(mm2, ibn, pd), mg2, st2, cur, flat(x0));
         assert forall z: Idx :: {cur_blkno(ino, s2, virt(mm2, ibn, pd), mg2, st2, z)}
           idx_valid(z) && z.k == k && z.off.ilevel == lvl && j0 <= z.off.j &&
           z.off.j < j0 + jj + 1 ==>
@@ -3159,12 +2850,9 @@ module IndFs {
       assert s2 ++ {FsState.da(ibn)} == s2;
       ghost val mm3: Map[Int, Int] := virt(mm2, ibn, pd);
       assert mg1 == mg2;
-      range_children(ino, s2, mm3, mg2, st2, x0);
       st1, s1, mc1, mm1, mg1 :=
         zero_out_indirect_pointer(fs, tx, idx_parent(x0), i, ino, st2, j, l, sh, w, a,
                                   max, s2, mc1, mm3, mg1);
-      unchanged_kept(s2, s2, mm3, mg2, st2, s1, mm1, mg1, st1, cur, flat(x0));
-      kept_trans(s, s, mm, mg, st, s2, mm3, mg2, st2, s1, mm1, mg1, st1, cur, flat(x0));
     }
     crash with { J.txn_crash(tx); }
   }
@@ -3222,13 +2910,8 @@ module IndFs {
       }
     }
     if (!found) {
-      ghost val s2: Set[Int] := s1;
-      ghost val mc2: Map[Int, Int] := mc1;
-      ghost val mm2: Map[Int, Int] := mm1;
-      ghost val mg2: Map[Int, FsClient.G] := mg1;
       var bn: Int;
       bn, s1, mc1, mm1, mg1 := resolve_blkno(fs, tx, x0, i, ino);
-      unchanged_trans(s, s, mm, mg, st, s2, mm2, mg2, st, s1, mm1, mg1, st);
       if (bn == 0) {
         end := off + 1;
         assert forall n: Int :: {idx_from_flat(n)}
@@ -3299,7 +2982,6 @@ module IndFs {
       var new_end: Int;
       new_end, s1, mc1, mm1, mg1 :=
         check_zero_at(fs, tx, end, ino, i, st, j, l, sh, w, a, max, s2, mc2, mm2, mg2);
-      unchanged_trans(s, s, mm, mg, st, s2, mm2, mg2, st, s1, mm1, mg1, st);
       assert forall n: Int :: {idx_from_flat(n)}
         off <= n && n < end ==>
           data_idx(s1, mm1, mg1, st, cur, idx_from_flat(n)) ==
@@ -3347,7 +3029,6 @@ module IndFs {
     mc1 := mc;
     mm1 := mm;
     mg1 := mg;
-    unchanged_kept(s, s, mm, mg, st, s, mm, mg, st, cur, off);
     var off1: Int := off;
     var space: Int := 1000;
     var stop: Bool := false;
@@ -3374,8 +3055,6 @@ module IndFs {
         new_end, s1, mc1, mm1, mg1 :=
           check_zero_at(fs, tx, off1, ino, i, st2, j, l, sh, w, a, max, s2, mc2, mm2,
                         mg2);
-        unchanged_kept(s2, s2, mm2, mg2, st2, s1, mm1, mg1, st2, cur, off);
-        kept_trans(s, s, mm, mg, st, s2, mm2, mg2, st2, s1, mm1, mg1, st2, cur, off);
         if (new_end == off1) {
           ghost val s3: Set[Int] := s1;
           ghost val mc3: Map[Int, Int] := mc1;
@@ -3385,12 +3064,9 @@ module IndFs {
           from_to_flat_id(off1);
           val x: Idx := idx_from_flat(off1);
           if (x.off.ilevel > 0 && x.off.j % 512 == 0) {
-            flat_range(off1);
             st1, s1, mc1, mm1, mg1 :=
               zero_indirect_block_range(fs, tx, x, i, ino, st2, j, l, sh, w, a, max, s3,
                                         mc3, mm3, mg3);
-            kept_weaken(s3, s3, mm3, mg3, st2, s1, mm1, mg1, st1, cur, flat(x), off);
-            kept_trans(s, s, mm, mg, st, s3, mm3, mg3, st2, s1, mm1, mg1, st1, cur, off);
             off1 := off1 + 512;
             if (space >= 100) {
               space := space - 100;
@@ -3400,9 +3076,6 @@ module IndFs {
           } else {
             st1, s1, mc1, mm1, mg1 :=
               zero_out(fs, tx, off1, ino, i, st2, j, l, sh, w, a, max, s3, mc3, mm3, mg3);
-            changed_kept(s3, s3, mm3, mg3, st2, s1, mm1, mg1, st1, cur, x,
-                         FsTree.zero_block(), off);
-            kept_trans(s, s, mm, mg, st, s3, mm3, mg3, st2, s1, mm1, mg1, st1, cur, off);
             off1 := off1 + 1;
             space := space - 1;
           }
