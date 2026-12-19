@@ -30,6 +30,16 @@ lemma prefix(x: Int, y: Int, xs: L.T) {
   assert len(zs) == 3;
 }
 
+// The recursive tail is symbolic, but its checked length contract still applies.
+lemma positive_length(xs: L.T)
+  requires xs != L.nil
+  ensures L.len(xs) > 0
+{}
+
+lemma positive_cons(x: Int, xs: L.T)
+  ensures L.len(x :: xs) > 0
+{}
+
 func distance(n: Int, lo: Int) returns (r: Int)
   decreases n - lo
 { n <= lo ? 0 : 1 + distance(n - 1, lo) }

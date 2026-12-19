@@ -317,24 +317,42 @@ let is_frame variables trigger body =
   in
   check body
 
-(* Keep the ordinary frame for full applications. Its limited copy lets a
-   recursive call use the frame without opening the body on the other side. *)
-let rec add_limited_frames limited expr =
+(* A pointwise fact can constrain a restricted result without introducing another
+   recursive application. Only copy such facts from established auto lemmas. *)
+let is_pointwise limited trigger body =
+  let open Expr in
+  map
+    ~stop:(fun () e -> Option.some_if (alpha_equal trigger e) true)
+    ~enter:(fun () _ variables -> ((), variables))
+    ~app:(fun () op args _ ->
+      (match op with Var f -> not (Map.mem limited f) | _ -> true)
+      && List.for_all args ~f:Fn.id)
+    ~binder:(fun () _ _ triggers body _ ->
+      body && List.for_all triggers ~f:(List.for_all ~f:Fn.id))
+    () body
+
+(* Keep the original axiom for full applications, and constrain restricted calls
+   using the same fact when this does not restart recursive unfolding. *)
+let rec add_limited_facts ~copy_pointwise limited expr =
   let open Expr in
   match expr with
   | Binder (Forall, variables, [ [ (App (Var f, _, _) as trigger) ] ], body, _) ->
       begin match Map.find limited f with
-      | Some id when is_frame variables trigger body ->
+      | Some id
+        when is_frame variables trigger body
+             || (copy_pointwise && is_pointwise limited trigger body) ->
           let copy = subst_idents (Map.singleton (module QualIdent) f id) expr in
           mk_and [ expr; copy ]
       | _ -> expr
       end
-  | App (And, args, attr) -> App (And, List.map args ~f:(add_limited_frames limited), attr)
+  | App (And, args, attr) ->
+      App (And, List.map args ~f:(add_limited_facts ~copy_pointwise limited), attr)
   | App (Impl, [ guard; body ], attr) ->
-      App (Impl, [ guard; add_limited_frames limited body ], attr)
+      App (Impl, [ guard; add_limited_facts ~copy_pointwise limited body ], attr)
   | _ -> expr
 
-let assume_expr ?name ?(totalize_injectivity = false) expr : unit t =
+let assume_expr ?name ?(totalize_injectivity = false) ?(copy_pointwise = false) expr :
+    unit t =
   let open State.Syntax in
   let+ context = get_state in
   let expr =
@@ -344,7 +362,7 @@ let assume_expr ?name ?(totalize_injectivity = false) expr : unit t =
   in
   let expr =
     if Map.is_empty context.limited_functions then expr
-    else add_limited_frames context.limited_functions expr
+    else add_limited_facts ~copy_pointwise context.limited_functions expr
   in
   let expr = under_path_conditions context expr |> Expr.drop_trivially_true in
   seed_literals context expr;

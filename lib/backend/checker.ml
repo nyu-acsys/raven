@@ -348,7 +348,7 @@ let assume_auto_lemma (fully_qual_name : qual_ident) (callable : Ast.Callable.t)
     (if List.is_empty untriggered then [] else [ quantified untriggered ])
     @ List.map triggered ~f:(fun spec -> quantified ~trigs:spec.spec_trigs [ spec ])
   in
-  State.List.iter axioms ~f:assume_expr
+  State.List.iter axioms ~f:(assume_expr ~copy_pointwise:true)
 
 (** Whether the function [qual_name] is emitted as a macro (`define-fun`) rather than as a
     declared function with a defining axiom: it is declared `inline`. The marker is a

@@ -32,6 +32,7 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- Restricted recursive function applications use established pointwise postconditions.
 - Ordinal decreases reject infinite descent by repeatedly prefixing a smaller head.
 - `Library.MultisetOrder.embed` skips negative entries, avoiding infinite recursion on all-negative bags.
 - Int literals beyond 64 bits are accepted, and Real literals are exact rationals rather than rounded floats.
