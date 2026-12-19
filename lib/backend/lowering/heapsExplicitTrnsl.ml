@@ -316,16 +316,39 @@ let generate_inv_function ~loc (universal_quants : universal_quants) (conds : co
                rets)
         in
 
-        (* Where [inv_expr] is injective regardless of the guard, the left inverse holds
-           for locations directly. *)
+        (* Where [inv_expr] contains each variable as a component, the inverse projects
+           locations of its shape onto these components, whatever its other components
+           are. *)
         let direct_left_inverse =
-          let inv_l =
-            Expr.mk_app ~loc ~typ:ret_type (Var inv_fn_qual_ident)
-              (Expr.alpha_renaming inv_expr ret_renam_map :: env_exprs)
+          let inv_of key =
+            Expr.mk_app ~loc ~typ:ret_type (Var inv_fn_qual_ident) (key :: env_exprs)
           in
-          Expr.mk_binder Forall ~loc
-            (ret_var_decls @ env_local_var_decls)
-            ~trigs:[ [ inv_l ] ] (Expr.mk_eq ~loc rets inv_l)
+          match inv_expr with
+          | App (Tuple, components, _) ->
+              let component_vars =
+                List.map components ~f:(fun e ->
+                    Type.mk_var_decl ~const:true (Ident.fresh loc "$c") ~loc
+                      (Expr.to_type e |> Type.set_ghost false))
+              in
+              let key =
+                Expr.mk_tuple ~loc (List.map component_vars ~f:Expr.from_var_decl)
+              in
+              let projections =
+                List.map universal_quants.univ_vars ~f:(fun (_, vd) ->
+                    match QuantifiedIndex.project_key vd inv_expr with
+                    | Some (Component i) ->
+                        Expr.from_var_decl (List.nth_exn component_vars i)
+                    | Some Key | None -> key)
+              in
+              Expr.mk_binder Forall ~loc
+                (component_vars @ env_local_var_decls)
+                ~trigs:[ [ inv_of key ] ]
+                (Expr.mk_eq ~loc (Expr.mk_tuple ~loc projections) (inv_of key))
+          | _ ->
+              let inv_l = inv_of (Expr.alpha_renaming inv_expr ret_renam_map) in
+              Expr.mk_binder Forall ~loc
+                (ret_var_decls @ env_local_var_decls)
+                ~trigs:[ [ inv_l ] ] (Expr.mk_eq ~loc rets inv_l)
         in
         if trivially_injective universal_quants inv_expr then
           ([], [ spec direct_left_inverse ])

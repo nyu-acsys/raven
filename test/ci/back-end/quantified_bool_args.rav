@@ -1,0 +1,28 @@
+// An iterated conjunction whose instances' arguments read a Bool-valued map keeps them
+// where the map changes outside its guard.
+
+field v: Int
+
+free func loc(bn: Int) returns (r: Ref)
+free func bn_of(r: Ref) returns (bn: Int)
+
+free auto axiom loc_inj()
+  ensures forall bn: Int :: {loc(bn)} bn_of(loc(bn)) == bn
+
+pred tok(bn: Int, h: Bool) {
+  h ? own(loc(bn).v, 1, 1.0) : true
+}
+
+lemma frame(u: Set[Int], bn0: Int, hb: Bool, h: Map[Int, Bool])
+  requires forall bn: Int :: {loc(bn)} !(bn in u) ==> tok(bn, h[bn])
+  requires bn0 in u
+  ensures forall bn: Int :: {loc(bn)} !(bn in u) ==> tok(bn, h[bn0 := hb][bn])
+{
+}
+
+lemma add(u: Set[Int], bn0: Int, hb: Bool, h: Map[Int, Bool])
+  requires forall bn: Int :: {loc(bn)} !(bn in u) ==> tok(bn, h[bn])
+  requires tok(bn0, hb) && bn0 in u
+  ensures forall bn: Int :: {loc(bn)} !(bn in u -- {bn0}) ==> tok(bn, h[bn0 := hb][bn])
+{
+}
