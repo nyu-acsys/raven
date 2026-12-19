@@ -1,0 +1,7 @@
+// The contract of a module's `==` is fixed: it is the solver's equality.
+module Box {
+  rep type T = data { case box(value: Int) }
+
+  func ==(a: T, b: T) returns (r: Bool)
+    ensures r == (a.value == b.value)
+}

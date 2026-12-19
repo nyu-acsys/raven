@@ -19,7 +19,7 @@ lemma operations(x: Int, y: Int)
 lemma extensionality(x: Int, y: Int)
 {
   val s: IntSeq.T := IntSeq.append(IntSeq.singleton(x), IntSeq.singleton(y));
-  assert IntSeq.equal(IntSeq.take(s, 1), IntSeq.singleton(x));
+  assert IntSeq.take(s, 1) == IntSeq.singleton(x);
   assert IntSeq.take(s, 1) == IntSeq.singleton(x);
 }
 

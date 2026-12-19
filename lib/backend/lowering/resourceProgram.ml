@@ -1738,6 +1738,7 @@ let rewrite_add_predicate_validity_lemmas (c : Callable.t) : Callable.t Rewriter
 
 let prepare (m : Module.t) : t Rewriter.t =
   let open Rewriter.Syntax in
+  let* m = DefinedEquality.rewrite_module m in
   Logs.debug (fun m1 ->
       m1 "Lowering.lower: Starting rewrite_fold_unfold_stmts on module %a" Ident.pr
         m.mod_decl.mod_decl_name);

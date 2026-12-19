@@ -31,8 +31,8 @@ lemma slices(s: Seq[Int], n: Int)
   ensures s[n..][0] == s[n]
   ensures [1, 2, 3][1..2] == [2]
 {
-  assert Seq.equal(s[..n] ++ s[n..], s);
-  assert Seq.equal([1, 2, 3][1..2], [2]);
+  assert s[..n] ++ s[n..] == s;
+  assert [1, 2, 3][1..2] == [2];
 }
 
 proc p(s: Seq[Int]) returns (r: Seq[Int])

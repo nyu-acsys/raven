@@ -486,6 +486,11 @@ let update_operator_type_error loc =
   Error.type_error loc
     "An update operator must return the same type as its container parameter"
 
+let equality_operator_error loc =
+  Error.type_error loc
+    "The equality of a module's type T must be declared as `func ==(a: T, b: T) returns \
+     (r: Bool)`, without a contract: it is the solver's equality on T"
+
 let trigger_outside_auto_lemma_error loc =
   Error.type_error loc "Only the postcondition of an auto lemma can have triggers"
 

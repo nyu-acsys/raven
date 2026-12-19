@@ -301,21 +301,27 @@ interface SeqSpec[E: Type] : Type {
     ensures forall s: T, t: T, n: Int :: {take(append(s, t), n)}
       0 < n && n <= length(s) ==> take(append(s, t), n) == take(s, n)
 
-  auto lemma append_take2()
-    ensures forall s: T, t: T, n: Int :: {take(append(s, t), n)}
-      n > 0 && n > length(s) && n < length(append(s, t)) ==>
-        add(sub(n, length(s)), length(s)) == n &&
-        take(append(s, t), n) == append(s, take(t, sub(n, length(s))))
-
-  auto lemma append_drop1()
-    ensures forall s: T, t: T, n: Int :: {drop(append(s, t), n)}
-      0 < n && n <= length(s) ==> drop(append(s, t), n) == append(drop(s, n), t)
-
   auto lemma append_drop2()
     ensures forall s: T, t: T, n: Int :: {drop(append(s, t), n)}
-      n > 0 && n > length(s) && n < length(append(s, t)) ==>
+      n > 0 && n >= length(s) && n < length(append(s, t)) ==>
         add(sub(n, length(s)), length(s)) == n &&
         drop(append(s, t), n) == drop(t, sub(n, length(s)))
+
+  // A slice past s is one of t, without the append term append_take2 introduces.
+  auto lemma append_slice()
+    ensures forall s: T, t: T, lo: Int, hi: Int :: {drop(take(append(s, t), hi), lo)}
+      length(s) <= lo && lo <= hi ==>
+        drop(take(append(s, t), hi), lo) == drop(take(t, hi - length(s)), lo - length(s))
+
+  // Unlike the others, these two are not automatic: the append terms they introduce would
+  // feed the axioms above again. Extensionality proves them where a program states them.
+  lemma append_take2(s: T, t: T, n: Int)
+    requires 0 < n && length(s) < n && n < length(append(s, t))
+    ensures take(append(s, t), n) == append(s, take(t, n - length(s)))
+
+  lemma append_drop1(s: T, t: T, n: Int)
+    requires 0 < n && n <= length(s)
+    ensures drop(append(s, t), n) == append(drop(s, n), t)
 
   // The following cut matching loops caused by the append axioms above.
   auto lemma take_zero()
@@ -357,21 +363,20 @@ interface SeqSpec[E: Type] : Type {
 
   // Equality
 
-  func equal(s0: T, s1: T) returns (ret: Bool)
+  // Written `s0 == s1` outside this module. It is the solver's equality, whose
+  // extensionality only its applications trigger.
+  func ==(s0: T, s1: T) returns (ret: Bool)
 
   func skolem_diff(s0: T, s1: T) returns (ret: Int)
 
   auto lemma equal_def()
-    ensures forall s0: T, s1: T :: {equal(s0, s1)}
-      (s0 == s1 && equal(s0, s1)) ||
-      (s0 != s1 && !equal(s0, s1) && length(s0) != length(s1)) ||
-      (s0 != s1 && !equal(s0, s1) && length(s0) == length(s1) &&
+    ensures forall s0: T, s1: T :: {==(s0, s1)}
+      (s0 == s1 && ==(s0, s1)) ||
+      (s0 != s1 && !(==(s0, s1)) && length(s0) != length(s1)) ||
+      (s0 != s1 && !(==(s0, s1)) && length(s0) == length(s1) &&
         skolem_diff(s0, s1) == skolem_diff(s1, s0) &&
         0 <= skolem_diff(s0, s1) && skolem_diff(s0, s1) < length(s0) &&
         index(s0, skolem_diff(s0, s1)) != index(s1, skolem_diff(s0, s1)))
-
-  auto lemma equal_ext()
-    ensures forall a: T, b: T :: {equal(a, b)} {a == b} equal(a, b) <=> a == b
 
   // Extras
 
@@ -463,7 +468,7 @@ module Seq[E: Type] :> SeqSpec[E] {
     s == nil ? 0 : (s.hd == e ? 0 : 1 + skolem(s.tl, e))
   }
 
-  func equal(s0: T, s1: T) returns (ret: Bool) {
+  func ==(s0: T, s1: T) returns (ret: Bool) {
     s0 == s1
   }
 
@@ -825,28 +830,33 @@ module Seq[E: Type] :> SeqSpec[E] {
     }
   }
 
-  lemma append_take2()
+  lemma append_slice()
   {
-    assert forall s: T, t: T, n: Int :: {take(append(s, t), n)}
-      n > 0 && n > length(s) && n < length(append(s, t)) ==>
-        add(sub(n, length(s)), length(s)) == n &&
-        take(append(s, t), n) == append(s, take(t, sub(n, length(s)))) with {
-      if (length(s) <= n) { append_take_right_rec(s, t, n); }
+    assert forall s: T, t: T, lo: Int, hi: Int :: {drop(take(append(s, t), hi), lo)}
+      length(s) <= lo && lo <= hi ==>
+        drop(take(append(s, t), hi), lo) == drop(take(t, hi - length(s)), lo - length(s))
+    with {
+      if (length(s) <= lo && lo <= hi) {
+        append_take_right_rec(s, t, hi);
+        append_drop_right_rec(s, take(t, hi - length(s)), lo);
+      }
     }
   }
 
-  lemma append_drop1()
+  lemma append_take2(s: T, t: T, n: Int)
   {
-    assert forall s: T, t: T, n: Int :: {drop(append(s, t), n)}
-      0 < n && n <= length(s) ==> drop(append(s, t), n) == append(drop(s, n), t) with {
-      if (n <= length(s)) { append_drop_left_rec(s, t, n); }
-    }
+    append_take_right_rec(s, t, n);
+  }
+
+  lemma append_drop1(s: T, t: T, n: Int)
+  {
+    append_drop_left_rec(s, t, n);
   }
 
   lemma append_drop2()
   {
     assert forall s: T, t: T, n: Int :: {drop(append(s, t), n)}
-      n > 0 && n > length(s) && n < length(append(s, t)) ==>
+      n > 0 && n >= length(s) && n < length(append(s, t)) ==>
         add(sub(n, length(s)), length(s)) == n &&
         drop(append(s, t), n) == drop(t, sub(n, length(s))) with {
       if (length(s) <= n) { append_drop_right_rec(s, t, n); }
@@ -899,19 +909,17 @@ module Seq[E: Type] :> SeqSpec[E] {
   lemma equal_def()
   {
     // The extra triggers let this fact prove the postcondition even when Z3 does not
-    // consider equal(s0, s1) relevant there.
-    assert forall s0: T, s1: T :: {equal(s0, s1)} {skolem_diff(s0, s1)} {length(s0), length(s1)}
-      (s0 == s1 && equal(s0, s1)) ||
-      (s0 != s1 && !equal(s0, s1) && length(s0) != length(s1)) ||
-      (s0 != s1 && !equal(s0, s1) && length(s0) == length(s1) &&
+    // consider ==(s0, s1) relevant there.
+    assert forall s0: T, s1: T :: {==(s0, s1)} {skolem_diff(s0, s1)} {length(s0), length(s1)}
+      (s0 == s1 && ==(s0, s1)) ||
+      (s0 != s1 && !(==(s0, s1)) && length(s0) != length(s1)) ||
+      (s0 != s1 && !(==(s0, s1)) && length(s0) == length(s1) &&
         skolem_diff(s0, s1) == skolem_diff(s1, s0) &&
         0 <= skolem_diff(s0, s1) && skolem_diff(s0, s1) < length(s0) &&
         index(s0, skolem_diff(s0, s1)) != index(s1, skolem_diff(s0, s1))) with {
       if (s0 != s1 && length(s0) == length(s1)) { skolem_diff_rec(s0, s1); }
     }
   }
-
-  lemma equal_ext() {}
 
   lemma singleton_contains() {}
 }

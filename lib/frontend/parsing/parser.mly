@@ -969,6 +969,7 @@ mod_ident:
 fixed_operator_name:
 | LT { Ident.make (Loc.make $symbolstartpos $endpos) "<" 0 }
 | LEQ { Ident.make (Loc.make $symbolstartpos $endpos) "<=" 0 }
+| EQEQ { Ident.make (Loc.make $symbolstartpos $endpos) "==" 0 }
 | UNION { Ident.make (Loc.make $symbolstartpos $endpos) "++" 0 }
 | INTER { Ident.make (Loc.make $symbolstartpos $endpos) "**" 0 }
 | DIFF { Ident.make (Loc.make $symbolstartpos $endpos) "--" 0 }

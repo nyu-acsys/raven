@@ -245,6 +245,36 @@ let check_alias (callable : Callable.t) target : Module.symbol t =
         { decl with call_decl_formals; call_decl_returns; call_decl_alias = Some target };
     }
 
+(** The contract of the equality [==] of a module's type [T], which makes it the solver's
+    equality on [T], so that defining it changes only how equality is encoded. *)
+let equality_contract ~module_name (call_decl : Callable.call_decl) formals returns
+    postconds =
+  let open Rewriter.Syntax in
+  let loc = call_decl.call_decl_loc in
+  (* As the parameters' types, with a rep type expanded. *)
+  let+ own_type =
+    TypeExpr.expand_type_expr
+      (Type.mk_var (QualIdent.append module_name Predefs.lib_type_rep_type_ident))
+  in
+  let has_type typ (v : Type.var_decl) =
+    (not v.var_implicit) && Type.equal (Type.set_ghost false v.var_type) typ
+  in
+  let fixed a b r =
+    let var = Expr.from_var_decl in
+    Expr.mk_eq ~loc (var r) (Expr.mk_eq ~loc (var a) (var b))
+  in
+  (* An implementation of an interface inherits the contract. *)
+  let fixed_only a b r =
+    List.for_all postconds ~f:(fun spec ->
+        Expr.alpha_equal spec.Stmt.spec_form (fixed a b r))
+  in
+  match (call_decl.call_decl_kind, formals, returns) with
+  | Func, [ a; b ], [ r ]
+    when has_type own_type a && has_type own_type b && has_type Type.bool r
+         && fixed_only a b r ->
+      [ Stmt.mk_spec (fixed a b r) ]
+  | _ -> equality_operator_error loc
+
 let check_definition (callable : Callable.t) : Module.symbol t =
   let open Rewriter.Syntax in
   let source = Callable.source_ident callable in
@@ -350,6 +380,14 @@ let check_definition (callable : Callable.t) : Module.symbol t =
     Rewriter.List.map call_decl.call_decl_precond ~f:(StmtTyping.check_spec disam_tbl)
   and* call_decl_postcond =
     Rewriter.List.map call_decl.call_decl_postcond ~f:(StmtTyping.check_spec disam_tbl)
+  in
+
+  let* call_decl_postcond =
+    if not (String.equal (Ident.name source) "==") then Rewriter.return call_decl_postcond
+    else
+      let* module_name = Rewriter.current_module_name in
+      equality_contract ~module_name call_decl call_decl_formals call_decl_returns
+        call_decl_postcond
   in
 
   let is_auto_lemma =

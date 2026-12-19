@@ -1,0 +1,54 @@
+// A module's `==` is the solver's equality on its type, which `==` on that type stands for
+// elsewhere. Its contract is fixed, so a definition that is not equality fails to verify.
+
+module Pair {
+  rep type T = data { case pair(fst: Int, snd: Int) }
+
+  func ==(a: T, b: T) returns (r: Bool) {
+    a.fst == b.fst && a.snd == b.snd
+  }
+}
+
+module Loose {
+  rep type T = data { case loose(value: Int) }
+
+  func ==(a: T, b: T) returns (r: Bool) {
+    true
+  }
+}
+
+module Client {
+  import Pair.pair
+
+  lemma pairs(a: Pair, b: Pair)
+    requires a.fst == b.fst && a.snd == b.snd
+    ensures a == b
+  {}
+
+  lemma swap(a: Pair)
+    ensures pair(a.snd, a.fst) != a || a.fst == a.snd
+  {}
+}
+
+// Sequences are equal by their elements, also as the values of fields.
+field items: Seq[Int]
+
+proc reverse_pair(x: Ref, s: Seq[Int])
+  requires own(x.items, s) && Seq.length(s) == 2 && s[0] == s[1]
+  ensures own(x.items, [s[1], s[0]])
+{}
+
+lemma elements(s: Seq[Int], t: Seq[Int])
+  requires Seq.length(s) == 1 && Seq.length(t) == 1 && s[0] == t[0]
+  ensures s == t
+{}
+
+// A predicate's result is its heap entry's value, compared like that of an own.
+pred list(x: Ref) returns (implicit ghost s: Seq[Int]) {
+  own(x.items, s)
+}
+
+proc swap_items(x: Ref, implicit ghost s: Seq[Int])
+  requires list(x, s) && Seq.length(s) == 2 && s[0] == s[1]
+  ensures list(x, [s[1], s[0]])
+{}

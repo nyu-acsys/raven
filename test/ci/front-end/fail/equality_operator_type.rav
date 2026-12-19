@@ -1,0 +1,8 @@
+// A module's `==` compares values of the module's type.
+module Box {
+  rep type T = data { case box(value: Int) }
+
+  func ==(a: T, b: Int) returns (r: Bool) {
+    a.value == b
+  }
+}
