@@ -1446,16 +1446,17 @@ let call_arg_pairs ~loc (callee : Callable.call_decl) (call : Stmt.call_desc) va
 
 (** The returns of [callee] that [vars] mentions, with the variables [call] assigns. *)
 let call_return_pairs ~loc (callee : Callable.call_decl) (call : Stmt.call_desc) vars =
-  let returns = callee.call_decl_returns in
-  if not (List.exists returns ~f:(fun (r : Type.var_decl) -> Set.mem vars r.var_name))
-  then []
+  let mentioned (r : Type.var_decl) = Set.mem vars r.var_name in
+  (* The call assigns a prefix of the returns: those after it are omitted implicit ones. *)
+  let assigned, omitted =
+    List.split_n callee.call_decl_returns (List.length call.call_lhs)
+  in
+  if List.exists omitted ~f:mentioned then
+    Error.unsupported_error loc "A loan over a return needs the call to assign it"
+  else if not (List.exists assigned ~f:mentioned) then []
   else
-    match List.zip returns call.call_lhs with
-    | Unequal_lengths ->
-        Error.unsupported_error loc "A loan over a return needs the call to assign it"
-    | Ok pairs ->
-        List.map pairs ~f:(fun ((r : Type.var_decl), lhs) ->
-            (r, Expr.mk_var ~typ:r.var_type lhs))
+    List.map (List.zip_exn assigned call.call_lhs) ~f:(fun ((r : Type.var_decl), lhs) ->
+        (r, Expr.mk_var ~typ:r.var_type lhs))
 
 (** The formals of [callee] in [e] replaced by the arguments of [call], and with
     [~returns] its returns by the variables [call] assigns them to. *)

@@ -710,7 +710,7 @@ module BlknoCache {
   }
 
   // Dafny's constructor.
-  proc new_cache() returns (c: Ref, ghost v: Val)
+  proc new_cache() returns (c: Ref, implicit ghost v: Val)
     ensures cache(c, v) && !v.on
   {
     val x0: IndirectPos.Idx := IndirectPos.mk_idx(0, IndirectPos.mk_ind_off(0, 0));
@@ -1810,8 +1810,9 @@ module IndFs {
       implicit ghost max: Int, implicit ghost s: Set[Int],
       implicit ghost mc: Map[Int, Int], implicit ghost mm: Map[Int, Int],
       implicit ghost mg: Map[Int, FsClient.G])
-    returns (i: Ref, ghost st1: FsState.St, ghost s1: Set[Int], ghost mc1: Map[Int, Int],
-             ghost mm1: Map[Int, Int], ghost mg1: Map[Int, FsClient.G])
+    returns (i: Ref, implicit ghost st1: FsState.St, implicit ghost s1: Set[Int],
+             implicit ghost mc1: Map[Int, Int], implicit ghost mm1: Map[Int, Int],
+             implicit ghost mg1: Map[Int, FsClient.G])
     requires Fs.is_fs(fs, j, l, sh, w, a, max) && txn_rep(tx, l, sh, s, mc, mm, mg)
     requires ino_ok(ino) && valid_q(s, mc, mm, mg, st)
     ensures txn_rep(tx, l, sh, s1, mc1, mm1, mg1)
@@ -1852,7 +1853,7 @@ module IndFs {
       implicit ghost max: Int, implicit ghost s: Set[Int],
       implicit ghost mc: Map[Int, Int], implicit ghost mm: Map[Int, Int],
       implicit ghost mg: Map[Int, FsClient.G])
-    returns (ghost mm1: Map[Int, Int])
+    returns (implicit ghost mm1: Map[Int, Int])
     requires Fs.is_fs(fs, j, l, sh, w, a, max) && txn_rep(tx, l, sh, s, mc, mm, mg)
     requires mem_inode(i, st.ci[inode_id(ino)]) && valid_tx(ino, s, mc, mm, mg, st)
     ensures txn_rep(tx, l, sh, s, mc, mm1, mg) && valid_q(s, mc, mm1, mg, st)
@@ -1862,11 +1863,8 @@ module IndFs {
     {!
       reveal FsState.valid;
     !}
-    ghost var mc1: Map[Int, Int];
-    ghost var mg1: Map[Int, FsClient.G];
     ghost val o: Int := inode_id(ino);
-    mc1, mg1 :=
-      Fs.finish_inode(fs, tx, ino, i);
+    Fs.finish_inode(fs, tx, ino, i);
     mm1 := mm[o := J.ObjBytes.of_bytes(Inodes.enc(st.ci[o]))];
     {!
       unfocus(ino, s, mc, mm, mg, st, mm1);
@@ -1889,7 +1887,7 @@ module IndFs {
       implicit ghost st: FsState.St, implicit ghost s: Set[Int],
       implicit ghost mc: Map[Int, Int], implicit ghost mm: Map[Int, Int],
       implicit ghost mg: Map[Int, FsClient.G])
-    returns (ghost st1: FsState.St)
+    returns (implicit ghost st1: FsState.St)
     requires mem_inode(i, st.ci[inode_id(ino)]) && valid_tx(ino, s, mc, mm, mg, st)
     requires 0 <= meta.sz && meta.sz <= Inodes.max_sz && Inodes.attrs_valid(meta.attrs)
     ensures st1 == set_meta(st, inode_id(ino), meta)
@@ -1900,7 +1898,6 @@ module IndFs {
   {
     MemInodes.set_sz(i, meta.sz);
     MemInodes.set_attrs(i, meta.attrs);
-    st1 := set_meta(st, inode_id(ino), meta);
     meta_ok(ino, s, mc, mm, mg, st, meta);
   }
 
@@ -1911,8 +1908,8 @@ module IndFs {
       implicit ghost max: Int, implicit ghost s: Set[Int],
       implicit ghost mc: Map[Int, Int], implicit ghost mm: Map[Int, Int],
       implicit ghost mg: Map[Int, FsClient.G])
-    returns (i: Ref, ghost s1: Set[Int], ghost mc1: Map[Int, Int],
-             ghost mm1: Map[Int, Int], ghost mg1: Map[Int, FsClient.G])
+    returns (i: Ref, implicit ghost s1: Set[Int], implicit ghost mc1: Map[Int, Int],
+             implicit ghost mm1: Map[Int, Int], implicit ghost mg1: Map[Int, FsClient.G])
     requires Fs.is_fs(fs, j, l, sh, w, a, max) && txn_rep(tx, l, sh, s, mc, mm, mg)
     requires ino_ok(ino) && ro(s, mc, mm)
     ensures txn_rep(tx, l, sh, s1, mc1, mm1, mg1)
@@ -1940,8 +1937,8 @@ module IndFs {
       implicit ghost max: Int, implicit ghost s: Set[Int],
       implicit ghost mc: Map[Int, Int], implicit ghost mm: Map[Int, Int],
       implicit ghost mg: Map[Int, FsClient.G])
-    returns (b: Ref, ghost s1: Set[Int], ghost mc1: Map[Int, Int],
-             ghost mm1: Map[Int, Int], ghost mg1: Map[Int, FsClient.G])
+    returns (b: Ref, implicit ghost s1: Set[Int], implicit ghost mc1: Map[Int, Int],
+             implicit ghost mm1: Map[Int, Int], implicit ghost mg1: Map[Int, FsClient.G])
     requires Fs.is_fs(fs, j, l, sh, w, a, max) && txn_rep(tx, l, sh, s, mc, mm, mg)
     requires mem_inode(i, iv) && valid_ino(ino, iv, s, mc, mm, mg) && idx_valid(x)
     ensures txn_rep(tx, l, sh, s1, mc1, mm1, mg1)
@@ -1999,8 +1996,8 @@ module IndFs {
       implicit ghost max: Int, implicit ghost s: Set[Int],
       implicit ghost mc: Map[Int, Int], implicit ghost mm: Map[Int, Int],
       implicit ghost mg: Map[Int, FsClient.G])
-    returns (b: Ref, ghost s1: Set[Int], ghost mc1: Map[Int, Int],
-             ghost mm1: Map[Int, Int], ghost mg1: Map[Int, FsClient.G])
+    returns (b: Ref, implicit ghost s1: Set[Int], implicit ghost mc1: Map[Int, Int],
+             implicit ghost mm1: Map[Int, Int], implicit ghost mg1: Map[Int, FsClient.G])
     requires Fs.is_fs(fs, j, l, sh, w, a, max) && txn_rep(tx, l, sh, s, mc, mm, mg)
     requires mem_inode(i, iv) && valid_ino(ino, iv, s, mc, mm, mg)
     requires idx_valid(x) && is_data(x)
@@ -2012,8 +2009,7 @@ module IndFs {
       J.T.Locks.shard_inv(sh[k % J.T.Locks.nshards], k % J.T.Locks.nshards)[k]
     crashes forall k: Int :: k in s ==> J.T.B.crash(k)
   {
-    b, s1, mc1, mm1, mg1 :=
-      read_(fs, tx, x, i, ino);
+    b, s1 := read_(fs, tx, x, i, ino);
     crash with { J.txn_crash(tx); }
   }
 
@@ -2054,8 +2050,9 @@ module IndFs {
       implicit ghost max: Int, implicit ghost s: Set[Int],
       implicit ghost mc: Map[Int, Int], implicit ghost mm: Map[Int, Int],
       implicit ghost mg: Map[Int, FsClient.G])
-    returns (ghost v1: BlknoCache.Val, ghost s1: Set[Int], ghost mc1: Map[Int, Int],
-             ghost mm1: Map[Int, Int], ghost mg1: Map[Int, FsClient.G])
+    returns (implicit ghost v1: BlknoCache.Val, implicit ghost s1: Set[Int],
+             implicit ghost mc1: Map[Int, Int], implicit ghost mm1: Map[Int, Int],
+             implicit ghost mg1: Map[Int, FsClient.G])
     requires Fs.is_fs(fs, j, l, sh, w, a, max) && txn_rep(tx, l, sh, s, mc, mm, mg)
     requires valid_tx(ino, s, mc, mm, mg, st)
     requires BlknoCache.cache(c, v) && cache_ok(ino, s, mm, mg, st, v)
@@ -2106,8 +2103,8 @@ module IndFs {
       implicit ghost max: Int, implicit ghost s: Set[Int],
       implicit ghost mc: Map[Int, Int], implicit ghost mm: Map[Int, Int],
       implicit ghost mg: Map[Int, FsClient.G])
-    returns (bn: Int, ghost s1: Set[Int], ghost mc1: Map[Int, Int],
-             ghost mm1: Map[Int, Int], ghost mg1: Map[Int, FsClient.G])
+    returns (bn: Int, implicit ghost s1: Set[Int], implicit ghost mc1: Map[Int, Int],
+             implicit ghost mm1: Map[Int, Int], implicit ghost mg1: Map[Int, FsClient.G])
     requires Fs.is_fs(fs, j, l, sh, w, a, max) && txn_rep(tx, l, sh, s, mc, mm, mg)
     requires mem_inode(i, st.ci[inode_id(ino)]) && valid_tx(ino, s, mc, mm, mg, st)
     requires idx_valid(x)
@@ -2168,9 +2165,9 @@ module IndFs {
       implicit ghost max: Int, implicit ghost s: Set[Int],
       implicit ghost mc: Map[Int, Int], implicit ghost mm: Map[Int, Int],
       implicit ghost mg: Map[Int, FsClient.G])
-    returns (ok: Bool, bn: Int, ghost st1: FsState.St, ghost s1: Set[Int],
-             ghost mc1: Map[Int, Int], ghost mm1: Map[Int, Int],
-             ghost mg1: Map[Int, FsClient.G])
+    returns (ok: Bool, bn: Int, implicit ghost st1: FsState.St,
+             implicit ghost s1: Set[Int], implicit ghost mc1: Map[Int, Int],
+             implicit ghost mm1: Map[Int, Int], implicit ghost mg1: Map[Int, FsClient.G])
     requires Fs.is_fs(fs, j, l, sh, w, a, max) && txn_rep(tx, l, sh, s, mc, mm, mg)
     requires mem_inode(i, st.ci[inode_id(ino)]) && valid_tx(ino, s, mc, mm, mg, st)
     requires 0 <= k && k < 12 && st.ci[inode_id(ino)].blks[k] == 0
@@ -2232,9 +2229,9 @@ module IndFs {
       implicit ghost max: Int, implicit ghost s: Set[Int],
       implicit ghost mc: Map[Int, Int], implicit ghost mm: Map[Int, Int],
       implicit ghost mg: Map[Int, FsClient.G])
-    returns (ok: Bool, bn: Int, ghost st1: FsState.St, ghost s1: Set[Int],
-             ghost mc1: Map[Int, Int], ghost mm1: Map[Int, Int],
-             ghost mg1: Map[Int, FsClient.G])
+    returns (ok: Bool, bn: Int, implicit ghost st1: FsState.St,
+             implicit ghost s1: Set[Int], implicit ghost mc1: Map[Int, Int],
+             implicit ghost mm1: Map[Int, Int], implicit ghost mg1: Map[Int, FsClient.G])
     requires Fs.is_fs(fs, j, l, sh, w, a, max) && txn_rep(tx, l, sh, s, mc, mm, mg)
     requires valid_tx(ino, s, mc, mm, mg, st)
     requires idx_valid(x) && x.off.ilevel > 0 && cur_blkno(ino, s, mm, mg, st, x) == 0
@@ -2310,9 +2307,10 @@ module IndFs {
       implicit ghost max: Int, implicit ghost s: Set[Int],
       implicit ghost mc: Map[Int, Int], implicit ghost mm: Map[Int, Int],
       implicit ghost mg: Map[Int, FsClient.G])
-    returns (ok: Bool, bn: Int, ghost v1: BlknoCache.Val, ghost st1: FsState.St,
-             ghost s1: Set[Int], ghost mc1: Map[Int, Int], ghost mm1: Map[Int, Int],
-             ghost mg1: Map[Int, FsClient.G])
+    returns (ok: Bool, bn: Int, implicit ghost v1: BlknoCache.Val,
+             implicit ghost st1: FsState.St, implicit ghost s1: Set[Int],
+             implicit ghost mc1: Map[Int, Int], implicit ghost mm1: Map[Int, Int],
+             implicit ghost mg1: Map[Int, FsClient.G])
     requires Fs.is_fs(fs, j, l, sh, w, a, max) && txn_rep(tx, l, sh, s, mc, mm, mg)
     requires mem_inode(i, st.ci[inode_id(ino)]) && valid_tx(ino, s, mc, mm, mg, st)
     requires BlknoCache.cache(c, v) && cache_ok(ino, s, mm, mg, st, v)
@@ -2451,9 +2449,9 @@ module IndFs {
       implicit ghost max: Int, implicit ghost s: Set[Int],
       implicit ghost mc: Map[Int, Int], implicit ghost mm: Map[Int, Int],
       implicit ghost mg: Map[Int, FsClient.G])
-    returns (ok: Bool, ghost v1: BlknoCache.Val, ghost st1: FsState.St,
-             ghost s1: Set[Int], ghost mc1: Map[Int, Int], ghost mm1: Map[Int, Int],
-             ghost mg1: Map[Int, FsClient.G])
+    returns (ok: Bool, implicit ghost v1: BlknoCache.Val, implicit ghost st1: FsState.St,
+             implicit ghost s1: Set[Int], implicit ghost mc1: Map[Int, Int],
+             implicit ghost mm1: Map[Int, Int], implicit ghost mg1: Map[Int, FsClient.G])
     requires Fs.is_fs(fs, j, l, sh, w, a, max) && txn_rep(tx, l, sh, s, mc, mm, mg)
     requires mem_inode(i, st.ci[inode_id(ino)]) && valid_tx(ino, s, mc, mm, mg, st)
     requires BlknoCache.cache(c, v) && cache_ok(ino, s, mm, mg, st, v)
@@ -2508,8 +2506,9 @@ module IndFs {
       implicit ghost max: Int, implicit ghost s: Set[Int],
       implicit ghost mc: Map[Int, Int], implicit ghost mm: Map[Int, Int],
       implicit ghost mg: Map[Int, FsClient.G])
-    returns (ghost st1: FsState.St, ghost s1: Set[Int], ghost mc1: Map[Int, Int],
-             ghost mm1: Map[Int, Int], ghost mg1: Map[Int, FsClient.G])
+    returns (implicit ghost st1: FsState.St, implicit ghost s1: Set[Int],
+             implicit ghost mc1: Map[Int, Int], implicit ghost mm1: Map[Int, Int],
+             implicit ghost mg1: Map[Int, FsClient.G])
     requires Fs.is_fs(fs, j, l, sh, w, a, max) && txn_rep(tx, l, sh, s, mc, mm, mg)
     requires mem_inode(i, st.ci[inode_id(ino)]) && valid_tx(ino, s, mc, mm, mg, st)
     requires 0 <= off && off < 8
@@ -2563,9 +2562,9 @@ module IndFs {
       implicit ghost max: Int, implicit ghost s: Set[Int],
       implicit ghost mc: Map[Int, Int], implicit ghost mm: Map[Int, Int],
       implicit ghost mg: Map[Int, FsClient.G])
-    returns (ghost pd1: Seq[Int], ghost st1: FsState.St, ghost s1: Set[Int],
-             ghost mc1: Map[Int, Int], ghost mm1: Map[Int, Int],
-             ghost mg1: Map[Int, FsClient.G])
+    returns (implicit ghost pd1: Seq[Int], implicit ghost st1: FsState.St,
+             implicit ghost s1: Set[Int], implicit ghost mc1: Map[Int, Int],
+             implicit ghost mm1: Map[Int, Int], implicit ghost mg1: Map[Int, FsClient.G])
     requires Fs.is_fs(fs, j, l, sh, w, a, max) && txn_rep(tx, l, sh, s, mc, mm, mg)
     requires valid_tx(ino, s, mc, virt(mm, ibn, pd), mg, st)
     requires idx_valid(x) && is_data(x) && x.off.ilevel > 0
@@ -2644,8 +2643,9 @@ module IndFs {
       implicit ghost max: Int, implicit ghost s: Set[Int],
       implicit ghost mc: Map[Int, Int], implicit ghost mm: Map[Int, Int],
       implicit ghost mg: Map[Int, FsClient.G])
-    returns (ibn: Int, ib: Ref, ghost s1: Set[Int], ghost mc1: Map[Int, Int],
-             ghost mm1: Map[Int, Int], ghost mg1: Map[Int, FsClient.G])
+    returns (ibn: Int, ib: Ref, implicit ghost s1: Set[Int],
+             implicit ghost mc1: Map[Int, Int], implicit ghost mm1: Map[Int, Int],
+             implicit ghost mg1: Map[Int, FsClient.G])
     requires Fs.is_fs(fs, j, l, sh, w, a, max) && txn_rep(tx, l, sh, s, mc, mm, mg)
     requires mem_inode(i, st.ci[inode_id(ino)]) && valid_tx(ino, s, mc, mm, mg, st)
     requires idx_valid(x) && x.off.ilevel > 0
@@ -2697,8 +2697,9 @@ module IndFs {
       implicit ghost max: Int, implicit ghost s: Set[Int],
       implicit ghost mc: Map[Int, Int], implicit ghost mm: Map[Int, Int],
       implicit ghost mg: Map[Int, FsClient.G])
-    returns (ghost st1: FsState.St, ghost s1: Set[Int], ghost mc1: Map[Int, Int],
-             ghost mm1: Map[Int, Int], ghost mg1: Map[Int, FsClient.G])
+    returns (implicit ghost st1: FsState.St, implicit ghost s1: Set[Int],
+             implicit ghost mc1: Map[Int, Int], implicit ghost mm1: Map[Int, Int],
+             implicit ghost mg1: Map[Int, FsClient.G])
     requires Fs.is_fs(fs, j, l, sh, w, a, max) && txn_rep(tx, l, sh, s, mc, mm, mg)
     requires mem_inode(i, st.ci[inode_id(ino)]) && valid_tx(ino, s, mc, mm, mg, st)
     requires idx_valid(x) && is_data(x) && x.off.ilevel > 0
@@ -2722,7 +2723,6 @@ module IndFs {
     st1 := st;
     s1 := s2;
     mc1 := mc2;
-    mm1 := mm2;
     mg1 := mg2;
     if (ibn == 0) {
     } else {
@@ -2745,7 +2745,6 @@ module IndFs {
                                       mm3, mg3);
       assert mg1 == mg3;
       s1 := s3;
-      mm1 := virt(mm3, ibn, pd1);
     }
     crash with { J.txn_crash(tx); }
   }
@@ -2759,8 +2758,9 @@ module IndFs {
       implicit ghost max: Int, implicit ghost s: Set[Int],
       implicit ghost mc: Map[Int, Int], implicit ghost mm: Map[Int, Int],
       implicit ghost mg: Map[Int, FsClient.G])
-    returns (ghost st1: FsState.St, ghost s1: Set[Int], ghost mc1: Map[Int, Int],
-             ghost mm1: Map[Int, Int], ghost mg1: Map[Int, FsClient.G])
+    returns (implicit ghost st1: FsState.St, implicit ghost s1: Set[Int],
+             implicit ghost mc1: Map[Int, Int], implicit ghost mm1: Map[Int, Int],
+             implicit ghost mg1: Map[Int, FsClient.G])
     requires Fs.is_fs(fs, j, l, sh, w, a, max) && txn_rep(tx, l, sh, s, mc, mm, mg)
     requires mem_inode(i, st.ci[inode_id(ino)]) && valid_tx(ino, s, mc, mm, mg, st)
     requires 0 <= off && off < config_total
@@ -2774,10 +2774,9 @@ module IndFs {
   {
     from_flat_valid(off);
     if (off < 8) {
-      st1, s1, mc1, mm1, mg1 :=
-        zero_out_direct(fs, tx, off, ino, i);
+      st1, s1 := zero_out_direct(fs, tx, off, ino, i);
     } else {
-      st1, s1, mc1, mm1, mg1 := zero_out_indirect(fs, tx, idx_from_flat(off), i, ino);
+      st1, s1 := zero_out_indirect(fs, tx, idx_from_flat(off), i, ino);
     }
   }
 
@@ -2790,8 +2789,9 @@ module IndFs {
       implicit ghost max: Int, implicit ghost s: Set[Int],
       implicit ghost mc: Map[Int, Int], implicit ghost mm: Map[Int, Int],
       implicit ghost mg: Map[Int, FsClient.G])
-    returns (ghost st1: FsState.St, ghost s1: Set[Int], ghost mc1: Map[Int, Int],
-             ghost mm1: Map[Int, Int], ghost mg1: Map[Int, FsClient.G])
+    returns (implicit ghost st1: FsState.St, implicit ghost s1: Set[Int],
+             implicit ghost mc1: Map[Int, Int], implicit ghost mm1: Map[Int, Int],
+             implicit ghost mg1: Map[Int, FsClient.G])
     requires Fs.is_fs(fs, j, l, sh, w, a, max) && txn_rep(tx, l, sh, s, mc, mm, mg)
     requires mem_inode(i, st.ci[inode_id(ino)]) && valid_tx(ino, s, mc, mm, mg, st)
     requires idx_valid(x) && x.off.ilevel == 0 && !is_data(x)
@@ -2862,8 +2862,9 @@ module IndFs {
       implicit ghost max: Int, implicit ghost s: Set[Int],
       implicit ghost mc: Map[Int, Int], implicit ghost mm: Map[Int, Int],
       implicit ghost mg: Map[Int, FsClient.G])
-    returns (ghost st1: FsState.St, ghost s1: Set[Int], ghost mc1: Map[Int, Int],
-             ghost mm1: Map[Int, Int], ghost mg1: Map[Int, FsClient.G])
+    returns (implicit ghost st1: FsState.St, implicit ghost s1: Set[Int],
+             implicit ghost mc1: Map[Int, Int], implicit ghost mm1: Map[Int, Int],
+             implicit ghost mg1: Map[Int, FsClient.G])
     requires Fs.is_fs(fs, j, l, sh, w, a, max) && txn_rep(tx, l, sh, s, mc, mm, mg)
     requires valid_tx(ino, s, mc, mm, mg, st)
     requires idx_valid(x) && !is_data(x) && x.off.ilevel > 0
@@ -2942,8 +2943,9 @@ module IndFs {
       implicit ghost max: Int, implicit ghost s: Set[Int],
       implicit ghost mc: Map[Int, Int], implicit ghost mm: Map[Int, Int],
       implicit ghost mg: Map[Int, FsClient.G])
-    returns (ghost st1: FsState.St, ghost s1: Set[Int], ghost mc1: Map[Int, Int],
-             ghost mm1: Map[Int, Int], ghost mg1: Map[Int, FsClient.G])
+    returns (implicit ghost st1: FsState.St, implicit ghost s1: Set[Int],
+             implicit ghost mc1: Map[Int, Int], implicit ghost mm1: Map[Int, Int],
+             implicit ghost mg1: Map[Int, FsClient.G])
     requires Fs.is_fs(fs, j, l, sh, w, a, max) && txn_rep(tx, l, sh, s, mc, mm, mg)
     requires mem_inode(i, st.ci[inode_id(ino)]) && valid_tx(ino, s, mc, mm, mg, st)
     requires idx_valid(x) && !is_data(x)
@@ -2988,8 +2990,9 @@ module IndFs {
       implicit ghost max: Int, implicit ghost s: Set[Int],
       implicit ghost mc: Map[Int, Int], implicit ghost mm: Map[Int, Int],
       implicit ghost mg: Map[Int, FsClient.G])
-    returns (ghost st1: FsState.St, ghost s1: Set[Int], ghost mc1: Map[Int, Int],
-             ghost mm1: Map[Int, Int], ghost mg1: Map[Int, FsClient.G])
+    returns (implicit ghost st1: FsState.St, implicit ghost s1: Set[Int],
+             implicit ghost mc1: Map[Int, Int], implicit ghost mm1: Map[Int, Int],
+             implicit ghost mg1: Map[Int, FsClient.G])
     requires Fs.is_fs(fs, j, l, sh, w, a, max) && txn_rep(tx, l, sh, s, mc, mm, mg)
     requires mem_inode(i, st.ci[inode_id(ino)]) && valid_tx(ino, s, mc, mm, mg, st)
     requires idx_valid(x) && !is_data(x)
@@ -3063,8 +3066,9 @@ module IndFs {
       implicit ghost max: Int, implicit ghost s: Set[Int],
       implicit ghost mc: Map[Int, Int], implicit ghost mm: Map[Int, Int],
       implicit ghost mg: Map[Int, FsClient.G])
-    returns (ghost st1: FsState.St, ghost s1: Set[Int], ghost mc1: Map[Int, Int],
-             ghost mm1: Map[Int, Int], ghost mg1: Map[Int, FsClient.G])
+    returns (implicit ghost st1: FsState.St, implicit ghost s1: Set[Int],
+             implicit ghost mc1: Map[Int, Int], implicit ghost mm1: Map[Int, Int],
+             implicit ghost mg1: Map[Int, FsClient.G])
     requires Fs.is_fs(fs, j, l, sh, w, a, max) && txn_rep(tx, l, sh, s, mc, mm, mg)
     requires mem_inode(i, st.ci[inode_id(ino)]) && valid_tx(ino, s, mc, mm, mg, st)
     requires idx_valid(x0) && is_data(x0) && x0.off.ilevel > 0 && x0.off.j % 512 == 0
@@ -3174,8 +3178,8 @@ module IndFs {
       implicit ghost max: Int, implicit ghost s: Set[Int],
       implicit ghost mc: Map[Int, Int], implicit ghost mm: Map[Int, Int],
       implicit ghost mg: Map[Int, FsClient.G])
-    returns (end: Int, ghost s1: Set[Int], ghost mc1: Map[Int, Int],
-             ghost mm1: Map[Int, Int], ghost mg1: Map[Int, FsClient.G])
+    returns (end: Int, implicit ghost s1: Set[Int], implicit ghost mc1: Map[Int, Int],
+             implicit ghost mm1: Map[Int, Int], implicit ghost mg1: Map[Int, FsClient.G])
     requires Fs.is_fs(fs, j, l, sh, w, a, max) && txn_rep(tx, l, sh, s, mc, mm, mg)
     requires mem_inode(i, st.ci[inode_id(ino)]) && valid_tx(ino, s, mc, mm, mg, st)
     requires 0 <= off && off < config_total
@@ -3223,8 +3227,7 @@ module IndFs {
       ghost val mm2: Map[Int, Int] := mm1;
       ghost val mg2: Map[Int, FsClient.G] := mg1;
       var bn: Int;
-      bn, s1, mc1, mm1, mg1 :=
-        resolve_blkno(fs, tx, x0, i, ino, st, j, l, sh, w, a, max, s2, mc2, mm2, mg2);
+      bn, s1, mc1, mm1, mg1 := resolve_blkno(fs, tx, x0, i, ino);
       unchanged_trans(s, s, mm, mg, st, s2, mm2, mg2, st, s1, mm1, mg1, st);
       if (bn == 0) {
         end := off + 1;
@@ -3250,8 +3253,8 @@ module IndFs {
       implicit ghost max: Int, implicit ghost s: Set[Int],
       implicit ghost mc: Map[Int, Int], implicit ghost mm: Map[Int, Int],
       implicit ghost mg: Map[Int, FsClient.G])
-    returns (ok: Bool, ghost s1: Set[Int], ghost mc1: Map[Int, Int],
-             ghost mm1: Map[Int, Int], ghost mg1: Map[Int, FsClient.G])
+    returns (ok: Bool, implicit ghost s1: Set[Int], implicit ghost mc1: Map[Int, Int],
+             implicit ghost mm1: Map[Int, Int], implicit ghost mg1: Map[Int, FsClient.G])
     requires Fs.is_fs(fs, j, l, sh, w, a, max) && txn_rep(tx, l, sh, s, mc, mm, mg)
     requires mem_inode(i, st.ci[inode_id(ino)]) && valid_tx(ino, s, mc, mm, mg, st)
     requires 0 <= off && 0 <= len && off + len <= config_total
@@ -3325,9 +3328,9 @@ module IndFs {
       implicit ghost max: Int, implicit ghost s: Set[Int],
       implicit ghost mc: Map[Int, Int], implicit ghost mm: Map[Int, Int],
       implicit ghost mg: Map[Int, FsClient.G])
-    returns (done: Bool, ghost st1: FsState.St, ghost s1: Set[Int],
-             ghost mc1: Map[Int, Int], ghost mm1: Map[Int, Int],
-             ghost mg1: Map[Int, FsClient.G])
+    returns (done: Bool, implicit ghost st1: FsState.St, implicit ghost s1: Set[Int],
+             implicit ghost mc1: Map[Int, Int], implicit ghost mm1: Map[Int, Int],
+             implicit ghost mg1: Map[Int, FsClient.G])
     requires Fs.is_fs(fs, j, l, sh, w, a, max) && txn_rep(tx, l, sh, s, mc, mm, mg)
     requires mem_inode(i, st.ci[inode_id(ino)]) && valid_tx(ino, s, mc, mm, mg, st)
     requires 0 <= off && 0 <= len && off + len <= config_total

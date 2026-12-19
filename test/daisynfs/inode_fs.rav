@@ -185,8 +185,8 @@ module InodeFs[C: InodeClient] {
       implicit ghost max: Int, implicit ghost s: Set[Int],
       implicit ghost mc: Map[Int, Int], implicit ghost mm: Map[Int, Int],
       implicit ghost mg: Map[Int, C.G])
-    returns (bs: Ref, ghost s1: Set[Int], ghost mc1: Map[Int, Int],
-             ghost mm1: Map[Int, Int], ghost mg1: Map[Int, C.G])
+    returns (bs: Ref, implicit ghost s1: Set[Int], implicit ghost mc1: Map[Int, Int],
+             implicit ghost mm1: Map[Int, Int], implicit ghost mg1: Map[Int, C.G])
     requires is_fs(fs, j, l, sh, w, a, max) && txn_rep(tx, l, sh, s, mc, mm, mg)
     requires blkno_ok(bn)
     ensures txn_rep(tx, l, sh, s1, mc1, mm1, mg1)
@@ -197,9 +197,7 @@ module InodeFs[C: InodeClient] {
       J.T.Locks.shard_inv(sh[k % J.T.Locks.nshards], k % J.T.Locks.nshards)[k]
     crashes forall k: Int :: k in s ==> J.T.B.crash(k)
   {
-    s1 := s;
     mc1 := mc;
-    mm1 := mm;
     mg1 := mg;
     if (bn == 0) {
       crash with { J.txn_crash(tx); }
@@ -207,8 +205,6 @@ module InodeFs[C: InodeClient] {
     } else {
       ghost var v: Int;
       bs, v, mc1, mg1 := J.read(tx, data_blk(bn), 4096 * 8, l, sh, s, mc, mm, mg, w);
-      s1 := s ++ {id(data_blk(bn))};
-      mm1 := mm[id(data_blk(bn)) := v];
     }
     crash with { J.txn_crash(tx); }
   }
@@ -220,7 +216,7 @@ module InodeFs[C: InodeClient] {
       implicit ghost max: Int, implicit ghost s: Set[Int],
       implicit ghost mc: Map[Int, Int], implicit ghost mm: Map[Int, Int],
       implicit ghost mg: Map[Int, C.G])
-    returns (ghost mc1: Map[Int, Int], ghost mg1: Map[Int, C.G])
+    returns (implicit ghost mc1: Map[Int, Int], implicit ghost mg1: Map[Int, C.G])
     requires is_fs(fs, j, l, sh, w, a, max) && txn_rep(tx, l, sh, s, mc, mm, mg)
     requires Bytes.valid(blk, d) && Bytes.is_bytes(d) && is_block(d)
     requires bn != 0 && blkno_ok(bn)
@@ -245,8 +241,8 @@ module InodeFs[C: InodeClient] {
       implicit ghost max: Int, implicit ghost s: Set[Int],
       implicit ghost mc: Map[Int, Int], implicit ghost mm: Map[Int, Int],
       implicit ghost mg: Map[Int, C.G])
-    returns (i: Ref, ghost s1: Set[Int], ghost mc1: Map[Int, Int],
-             ghost mm1: Map[Int, Int], ghost mg1: Map[Int, C.G])
+    returns (i: Ref, implicit ghost s1: Set[Int], implicit ghost mc1: Map[Int, Int],
+             implicit ghost mm1: Map[Int, Int], implicit ghost mg1: Map[Int, C.G])
     requires is_fs(fs, j, l, sh, w, a, max) && txn_rep(tx, l, sh, s, mc, mm, mg)
     requires ino_ok(ino)
     requires id(inode_addr(ino)) in s ==> inode_ok(mm, ino)
@@ -260,7 +256,6 @@ module InodeFs[C: InodeClient] {
     var buf: Ref;
     ghost var v: Int;
     buf, v, mc1, mg1 := J.read(tx, inode_addr(ino), 128 * 8, l, sh, s, mc, mm, mg, w);
-    s1 := s ++ {id(inode_addr(ino))};
     mm1 := mm[id(inode_addr(ino)) := v];
     {!
       if (!(id(inode_addr(ino)) in s)) {
@@ -278,8 +273,8 @@ module InodeFs[C: InodeClient] {
       implicit ghost max: Int, implicit ghost s: Set[Int],
       implicit ghost mc: Map[Int, Int], implicit ghost mm: Map[Int, Int],
       implicit ghost mg: Map[Int, C.G])
-    returns (ghost s1: Set[Int], ghost mc1: Map[Int, Int], ghost mm1: Map[Int, Int],
-             ghost mg1: Map[Int, C.G])
+    returns (implicit ghost s1: Set[Int], implicit ghost mc1: Map[Int, Int],
+             implicit ghost mm1: Map[Int, Int], implicit ghost mg1: Map[Int, C.G])
     requires is_fs(fs, j, l, sh, w, a, max) && txn_rep(tx, l, sh, s, mc, mm, mg)
     requires ino_ok(ino)
     ensures txn_rep(tx, l, sh, s1, mc1, mm1, mg1)
@@ -291,8 +286,6 @@ module InodeFs[C: InodeClient] {
     var buf: Ref;
     ghost var v: Int;
     buf, v, mc1, mg1 := J.read(tx, inode_addr(ino), 128 * 8, l, sh, s, mc, mm, mg, w);
-    s1 := s ++ {id(inode_addr(ino))};
-    mm1 := mm[id(inode_addr(ino)) := v];
     crash with { J.txn_crash(tx); }
   }
 
@@ -302,8 +295,8 @@ module InodeFs[C: InodeClient] {
       implicit ghost a: Ref, implicit ghost max: Int, implicit ghost s: Set[Int],
       implicit ghost mc: Map[Int, Int], implicit ghost mm: Map[Int, Int],
       implicit ghost mg: Map[Int, C.G])
-    returns (ghost s1: Set[Int], ghost mc1: Map[Int, Int], ghost mm1: Map[Int, Int],
-             ghost mg1: Map[Int, C.G])
+    returns (implicit ghost s1: Set[Int], implicit ghost mc1: Map[Int, Int],
+             implicit ghost mm1: Map[Int, Int], implicit ghost mg1: Map[Int, C.G])
     requires is_fs(fs, j, l, sh, w, a, max) && txn_rep(tx, l, sh, s, mc, mm, mg)
     requires forall i: Int :: {inos[i]}
       0 <= i && i < Seq.length(inos) ==> Machine.is_u64(inos[i])
@@ -314,22 +307,14 @@ module InodeFs[C: InodeClient] {
     crashes forall k: Int :: k in s ==> J.T.B.crash(k)
   {
     s1 := s;
-    mc1 := mc;
-    mm1 := mm;
-    mg1 := mg;
     if (Seq.length(inos) > 0) {
       val ino: Int := inos[0];
       crash with { J.txn_crash(tx); }
       val ok: Bool := is_ino_ok(ino);
-      ghost var s2: Set[Int] := s;
-      ghost var mc2: Map[Int, Int] := mc;
-      ghost var mm2: Map[Int, Int] := mm;
-      ghost var mg2: Map[Int, C.G] := mg;
       if (ok) {
-        s2, mc2, mm2, mg2 := lock_inode(fs, tx, ino);
+        lock_inode(fs, tx, ino);
       }
-      s1, mc1, mm1, mg1 :=
-        lock_inodes(fs, tx, inos[1..], j, l, sh, w, a, max, s2, mc2, mm2, mg2);
+      s1 := lock_inodes(fs, tx, inos[1..]);
     }
     crash with { J.txn_crash(tx); }
   }
@@ -341,7 +326,7 @@ module InodeFs[C: InodeClient] {
       implicit ghost max: Int, implicit ghost s: Set[Int],
       implicit ghost mc: Map[Int, Int], implicit ghost mm: Map[Int, Int],
       implicit ghost mg: Map[Int, C.G])
-    returns (ghost mc1: Map[Int, Int], ghost mg1: Map[Int, C.G])
+    returns (implicit ghost mc1: Map[Int, Int], implicit ghost mg1: Map[Int, C.G])
     requires is_fs(fs, j, l, sh, w, a, max) && txn_rep(tx, l, sh, s, mc, mm, mg)
     requires ino_ok(ino)
     requires mem_inode(i, v)
@@ -372,8 +357,9 @@ module InodeFs[C: InodeClient] {
       implicit ghost max: Int, implicit ghost s: Set[Int],
       implicit ghost mc: Map[Int, Int], implicit ghost mm: Map[Int, Int],
       implicit ghost mg: Map[Int, C.G])
-    returns (ok: Bool, bn: Int, ghost s1: Set[Int], ghost mc1: Map[Int, Int],
-             ghost mm1: Map[Int, Int], ghost mg1: Map[Int, C.G])
+    returns (ok: Bool, bn: Int, implicit ghost s1: Set[Int],
+             implicit ghost mc1: Map[Int, Int], implicit ghost mm1: Map[Int, Int],
+             implicit ghost mg1: Map[Int, C.G])
     requires is_fs(fs, j, l, sh, w, a, max) && txn_rep(tx, l, sh, s, mc, mm, mg)
     ensures txn_rep(tx, l, sh, s1, mc1, mm1, mg1)
     ensures bn == 0 ==> !ok && s1 == s && mc1 == mc && mm1 == mm && mg1 == mg
@@ -391,17 +377,13 @@ module InodeFs[C: InodeClient] {
     val mx: Int := get_max(fs);
     crash with { J.txn_crash(tx); }
     bn := A.alloc_num(ba, mx / 8);
-    s1 := s;
     mc1 := mc;
-    mm1 := mm;
     mg1 := mg;
     ok := false;
     if (bn != 0) {
       var used: Bool;
       ghost var v: Int;
       used, v, mc1, mg1 := J.read_bit(tx, data_bit_addr(bn));
-      s1 := s ++ {id(data_bit_addr(bn))};
-      mm1 := mm[id(data_bit_addr(bn)) := v];
       if (used) {
         fold AnyNum.p(bn);
         crash with { J.txn_crash(tx); }
@@ -419,8 +401,9 @@ module InodeFs[C: InodeClient] {
       implicit ghost max: Int, implicit ghost s: Set[Int],
       implicit ghost mc: Map[Int, Int], implicit ghost mm: Map[Int, Int],
       implicit ghost mg: Map[Int, C.G])
-    returns (ok: Bool, bn: Int, ghost s1: Set[Int], ghost mc1: Map[Int, Int],
-             ghost mm1: Map[Int, Int], ghost mg1: Map[Int, C.G])
+    returns (ok: Bool, bn: Int, implicit ghost s1: Set[Int],
+             implicit ghost mc1: Map[Int, Int], implicit ghost mm1: Map[Int, Int],
+             implicit ghost mg1: Map[Int, C.G])
     requires is_fs(fs, j, l, sh, w, a, max) && txn_rep(tx, l, sh, s, mc, mm, mg)
     ensures txn_rep(tx, l, sh, s1, mc1, mm1, mg1)
     ensures bn == 0 ==> !ok && s1 == s && mc1 == mc && mm1 == mm && mg1 == mg
@@ -457,7 +440,7 @@ module InodeFs[C: InodeClient] {
       implicit ghost max: Int, implicit ghost s: Set[Int],
       implicit ghost mc: Map[Int, Int], implicit ghost mm: Map[Int, Int],
       implicit ghost mg: Map[Int, C.G])
-    returns (ghost mc1: Map[Int, Int], ghost mg1: Map[Int, C.G])
+    returns (implicit ghost mc1: Map[Int, Int], implicit ghost mg1: Map[Int, C.G])
     requires is_fs(fs, j, l, sh, w, a, max) && txn_rep(tx, l, sh, s, mc, mm, mg)
     requires blkno_ok(bn)
     ensures txn_rep(tx, l, sh, s ++ {id(data_bit_addr(bn))}, mc1,
@@ -487,7 +470,7 @@ module InodeFs[C: InodeClient] {
   proc size(fs: Ref, ino: Int, implicit ghost j: Ref, implicit ghost l: Ref,
             implicit ghost sh: Map[Int, Ref], implicit ghost w: Ref,
             implicit ghost a: Ref, implicit ghost max: Int)
-    returns (sz: Int, ghost m: Map[Int, Int])
+    returns (sz: Int, implicit ghost m: Map[Int, Int])
     requires is_fs(fs, j, l, sh, w, a, max) && ino_ok(ino)
     ensures sz == inode_at(m, ino).meta.sz
     opens is_fs(fs, j, l, sh, w, a, max), C.step
