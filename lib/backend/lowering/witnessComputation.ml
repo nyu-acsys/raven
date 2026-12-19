@@ -127,6 +127,7 @@ type skolem_function_def = {
   skolem_fn_id : ident;
   loc : location;
 }
+(** Whether [e] applies a function that names a witness read off the heap. *)
 
 (** `generate_skolem_function` generates the symbol for the skolem function to be added.
     These are type-checked and added to the state by `generate_skolem_functions`. *)
@@ -285,6 +286,8 @@ let inline_identity_witness (skolem_fn : skolem_function_def) =
             actual)
   | _ -> None
 
+(** The witnesses of [skolem_fns], and the functions introduced for those that no single
+    candidate determines. *)
 let generate_skolem_functions ?(resource_views = Set.empty (module Ident))
     (skolem_fns : skolem_function_def list) =
   let open Rewriter.Syntax in
@@ -333,15 +336,19 @@ let generate_skolem_functions ?(resource_views = Set.empty (module Ident))
   in
 
   let symbols, ret_exprs = List.unzip symbols__ret_exprs in
-
+  let introduced =
+    List.filter_map (List.zip_exn symbols skolem_fns) ~f:(fun (symbol, skolem_fn) ->
+        Option.map symbol ~f:(fun _ ->
+            QualIdent.append module_name skolem_fn.skolem_fn_id))
+  in
   match List.filter_opt symbols with
-  | [] -> return ret_exprs
+  | [] -> return (ret_exprs, introduced)
   | symbols ->
       let+ _ =
         Rewriter.introduce_typecheck_symbols ~loc:(List.hd_exn skolem_fns).loc
           ~f:Typing.check_symbol symbols
       in
-      ret_exprs
+      (ret_exprs, introduced)
 
 (** Choose a matching element without assuming the set contains one. *)
 let singleton_choice (exists : var_decl list) concrete_set pattern =
@@ -398,7 +405,7 @@ let singleton_choice (exists : var_decl list) concrete_set pattern =
           :: facts)
       in
       let existence = Expr.mk_binder ~loc Exists [ result ] condition in
-      let+ choices =
+      let+ choices, _ =
         generate_skolem_functions
           [
             {
@@ -644,49 +651,54 @@ let push_map_existential (map_var : var_decl) (e : expr) : expr option =
       Option.some_if (moved && not (occurs e)) e
   | None -> None
 
-(** [expr] with its existentials eliminated by witnesses, the witnesses' definitions, and
-    notes on existentials whose witnesses are unknown or fall back to [fallbacks]. *)
+(** [expr] with its existentials eliminated by witnesses, the witnesses' definitions,
+    notes on existentials whose witnesses are unknown or fall back to [fallbacks], and the
+    functions introduced for witnesses that no single candidate determines. *)
 let rec find_witnesses_elim_exists ?(fallbacks = []) (expr : expr) :
-    (expr * expr list * Error.t list) Rewriter.t =
+    (expr * expr list * Error.t list * QualIdent.t list) Rewriter.t =
   elim_a ~fallbacks { univ_vars = []; triggers = [] } [] expr
 
 (** [fallbacks] are witnesses of existentials outside any universal quantifier, used where
     none is computed. *)
 and elim_a ?(fallbacks = []) (universal_quants : universal_quants) (conds : conditions)
-    (expr : expr) : (expr * expr list * Error.t list) Rewriter.t =
+    (expr : expr) : (expr * expr list * Error.t list * QualIdent.t list) Rewriter.t =
   let open Rewriter.Syntax in
-  if%bind ProgUtils.is_expr_pure expr then Rewriter.return (expr, [], [])
+  if%bind ProgUtils.is_expr_pure expr then Rewriter.return (expr, [], [], [])
   else
     match expr with
     | App (Ite, [ c; e1; e2 ], expr_attr) ->
-        let* e1, wtns_specs1, notes1 =
+        let* e1, wtns_specs1, notes1, chosen1 =
           elim_a ~fallbacks universal_quants (c :: conds) e1
         in
 
         let not_c = Expr.mk_not ~loc:(Expr.to_loc c) c in
-        let* e2, wtns_specs2, notes2 =
+        let* e2, wtns_specs2, notes2, chosen2 =
           elim_a ~fallbacks universal_quants (not_c :: conds) e2
         in
 
         Rewriter.return
           ( Expr.App (Ite, [ c; e1; e2 ], expr_attr),
             wtns_specs1 @ wtns_specs2,
-            notes1 @ notes2 )
+            notes1 @ notes2,
+            chosen1 @ chosen2 )
     | App (Impl, [ c; e2 ], expr_attr) ->
-        let+ e2, wtns_specs, notes = elim_a ~fallbacks universal_quants (c :: conds) e2 in
-        (Expr.App (Impl, [ c; e2 ], expr_attr), wtns_specs, notes)
+        let+ e2, wtns_specs, notes, chosen =
+          elim_a ~fallbacks universal_quants (c :: conds) e2
+        in
+        (Expr.App (Impl, [ c; e2 ], expr_attr), wtns_specs, notes, chosen)
     | App (And, e_list, expr_attr) ->
         let* e_wtns_specs_list =
           Rewriter.List.map e_list ~f:(fun e ->
               elim_a ~fallbacks universal_quants conds e)
         in
 
-        let e_list, wtns_specs, notes = List.unzip3 e_wtns_specs_list in
-
+        let e_list = List.map e_wtns_specs_list ~f:(fun (e, _, _, _) -> e) in
+        let concat f = List.concat_map e_wtns_specs_list ~f in
         Rewriter.return
           ( Expr.mk_and ~loc:expr_attr.expr_loc e_list,
-            List.concat wtns_specs,
-            List.concat notes )
+            concat (fun (_, wtns_specs, _, _) -> wtns_specs),
+            concat (fun (_, _, notes, _) -> notes),
+            concat (fun (_, _, _, chosen) -> chosen) )
     | Binder (Forall, var_decls, trgs, e, expr_attr) ->
         let universal_quants =
           let new_quants =
@@ -703,14 +715,12 @@ and elim_a ?(fallbacks = []) (universal_quants : universal_quants) (conds : cond
           }
         in
 
-        let* e, wtns_specs, notes = elim_a universal_quants conds e in
-
-        Rewriter.return
-          (Expr.Binder (Forall, var_decls, trgs, e, expr_attr), wtns_specs, notes)
+        let+ e, wtns_specs, notes, chosen = elim_a universal_quants conds e in
+        (Expr.Binder (Forall, var_decls, trgs, e, expr_attr), wtns_specs, notes, chosen)
     | _ -> elim_a1 ~fallbacks universal_quants conds expr
 
 and elim_a1 ?(fallbacks = []) (univ_vars : universal_quants) (univ_conds : conditions)
-    (expr : expr) : (expr * expr list * Error.t list) Rewriter.t =
+    (expr : expr) : (expr * expr list * Error.t list * QualIdent.t list) Rewriter.t =
   let open Rewriter.Syntax in
   (* Flattens multiple existentials *)
   let normalize_expr expr =
@@ -1136,7 +1146,7 @@ and elim_a1 ?(fallbacks = []) (univ_vars : universal_quants) (univ_conds : condi
       let skolem_fn_records, notes = List.unzip skolem_fn_records in
       let notes = List.filter_opt notes @ fallback_notes in
 
-      let* skolemized_exprs =
+      let* skolemized_exprs, chosen =
         let resource_views = Set.of_list (module Ident) (Map.keys views) in
         generate_skolem_functions ~resource_views skolem_fn_records
       in
@@ -1252,12 +1262,13 @@ and elim_a1 ?(fallbacks = []) (univ_vars : universal_quants) (univ_conds : condi
         List.map wtns_specs_exprs ~f:(fun wtns_expr ->
             Expr.alpha_renaming wtns_expr renaming_map_sanitized)
       in
-      let* e, wtns_specs, inner_notes = elim_a univ_vars univ_conds e in
+      let* e, wtns_specs, inner_notes, inner_chosen = elim_a univ_vars univ_conds e in
 
-      Rewriter.return (e, wtns_specs_exprs @ wtns_specs, notes @ inner_notes)
+      Rewriter.return
+        (e, wtns_specs_exprs @ wtns_specs, notes @ inner_notes, chosen @ inner_chosen)
   | _ ->
       (* No existentials found *)
-      Rewriter.return (expr, [], [])
+      Rewriter.return (expr, [], [], [])
 
 and elim_a0 ?(resource_fallback = false) (univ_vars : universal_quants)
     (exist_vars : var_decl list) ((univ_conds, exist_conds) : conditions * conditions)
@@ -1847,9 +1858,12 @@ type held = {
   quantified : var_decl list;
   inner : expr list;
   held_loc : Loc.t;
+  origin : Loc.t * Loc.t * int;
 }
 (** A resource inhaled at [held_loc], by a precondition, a call or an unfold, if [guards]
-    hold: for all values of the variables [quantified], [atom] where [inner] holds. *)
+    hold: for all values of the variables [quantified], [atom] where [inner] holds.
+    Entries with the same [origin] name the same resource, such as through a copied
+    variable. *)
 
 (** [h] as one expression, to compare resources up to the names of their variables. *)
 let held_form (h : held) =
@@ -1920,6 +1934,24 @@ let rec quantified_atoms ?(bound = []) ?(guards = []) (expr : expr) : quantified
   | App (Impl, [ c; a ], _) -> quantified_atoms ~bound ~guards:(c :: guards) a
   | App (_, es, _) -> List.concat_map es ~f:(quantified_atoms ~bound ~guards)
 
+(** Whether [value] stays the value of what it names: it reads no resource, which may have
+    changed since, and has no binders, such as comprehensions, whose copies the encoding
+    need not prove equal. *)
+let rec stable = function
+  | Expr.Binder _ | App (ResourceView _, _, _) -> false
+  | App (_, args, _) -> List.for_all args ~f:stable
+
+(** [e] with the variables in [pinned] replaced by their values, which may name other
+    pinned variables, such as a bound argument of an earlier call. *)
+let named_by (pinned : (QualIdent.t * expr) list) (e : expr) : expr =
+  let pinned = List.filter pinned ~f:(fun (_, value) -> stable value) in
+  let values = Map.of_alist_reduce (module QualIdent) pinned ~f:(fun v _ -> v) in
+  let rec named fuel e =
+    let e' = Expr.alpha_renaming e values in
+    if fuel = 0 || Expr.alpha_equal e e' then e' else named (fuel - 1) e'
+  in
+  named (List.length pinned) e
+
 (** The resources held after [stmt], a basic statement, given those [held] before it: a
     cut ends them all, an inhale adds its resources, an assignment ends those that mention
     the assigned variables and copies those that mention a variable it copies. *)
@@ -1927,10 +1959,19 @@ let track_held (stmt : Stmt.t) (held : held list) : held list =
   match stmt.stmt_desc with
   | Basic (Spec (Cut _, _)) -> []
   | Basic (Spec (Inhale, spec)) ->
-      List.filter_map (resource_atoms spec.spec_form) ~f:(fun (atom, guards, bound) ->
+      let atoms = resource_atoms spec.spec_form in
+      let origin atom i = (stmt.stmt_loc, Expr.to_loc atom, i) in
+      List.filter_mapi atoms ~f:(fun i (atom, guards, bound) ->
           Option.some_if (List.is_empty bound)
-            { atom; guards; quantified = []; inner = []; held_loc = stmt.stmt_loc })
-      @ List.filter_map (quantified_atoms spec.spec_form) ~f:(fun q ->
+            {
+              atom;
+              guards;
+              quantified = [];
+              inner = [];
+              held_loc = stmt.stmt_loc;
+              origin = origin atom i;
+            })
+      @ List.filter_mapi (quantified_atoms spec.spec_form) ~f:(fun i q ->
           Option.some_if
             (List.is_empty q.q_bound && List.is_empty q.q_inner_bound)
             {
@@ -1939,6 +1980,7 @@ let track_held (stmt : Stmt.t) (held : held list) : held list =
               quantified = q.q_vars;
               inner = q.q_inner;
               held_loc = stmt.stmt_loc;
+              origin = origin q.q_atom (List.length atoms + i);
             })
       @ held
   | _ ->
@@ -2290,7 +2332,7 @@ let rec rewrite_one ~follows_assert ~held (stmt : Stmt.t) : Stmt.t Rewriter.t =
             substitute exhale_expr
       in
       let fallbacks = fallbacks @ held_fallbacks ~expand ~printers held exhale_expr in
-      let* elim_expr, wtns_specs, notes =
+      let* elim_expr, wtns_specs, notes, _ =
         find_witnesses_elim_exists ~fallbacks exhale_expr
       in
 
@@ -2316,7 +2358,7 @@ let rec rewrite_one ~follows_assert ~held (stmt : Stmt.t) : Stmt.t Rewriter.t =
       Rewriter.return (Stmt.mk_block_stmt ~loc (wtns_specs_stmts @ [ exhale_stmt ]))
   | Basic (Spec (Assert, spec)) ->
       let* spec_form = rename_existentials_apart ~held spec.spec_form in
-      let+ stmt, _, _ = rewrite_assert ~held stmt { spec with spec_form } in
+      let+ stmt, _, _, _ = rewrite_assert ~held stmt { spec with spec_form } in
       stmt
   | Basic (Bind bind_desc) ->
       let+ stmt, _ = rewrite_bind ~held stmt bind_desc in
@@ -2327,14 +2369,16 @@ let rec rewrite_one ~follows_assert ~held (stmt : Stmt.t) : Stmt.t Rewriter.t =
     the resources [held] before it, its assertion with the existentials eliminated, and
     the definitions of the witnesses. *)
 and rewrite_assert ~held (stmt : Stmt.t) (spec : Stmt.spec) :
-    (Stmt.t * expr * expr list) Rewriter.t =
+    (Stmt.t * expr * expr list * QualIdent.t list) Rewriter.t =
   let open Rewriter.Syntax in
   let loc = Stmt.to_loc stmt in
   let assert_expr = spec.spec_form in
   let* printers = Rewriter.current_printers in
   let* expand = Rewriter.current_type_expander in
   let fallbacks = held_fallbacks ~expand ~printers held assert_expr in
-  let+ elim_expr, wtns_specs, notes = find_witnesses_elim_exists ~fallbacks assert_expr in
+  let+ elim_expr, wtns_specs, notes, chosen =
+    find_witnesses_elim_exists ~fallbacks assert_expr
+  in
   let spec = with_witness_notes notes { spec with spec_form = elim_expr } in
   let assert_stmt = { stmt with stmt_desc = Basic (Spec (Assert, spec)) } in
   let wtns_specs_stmts =
@@ -2342,7 +2386,10 @@ and rewrite_assert ~held (stmt : Stmt.t) (spec : Stmt.spec) :
         Stmt.mk_assume_expr ~loc spec_expr
           ~cmnt:"Witness binding `assume`, for existentials during assert.")
   in
-  (Stmt.mk_block_stmt ~loc (wtns_specs_stmts @ [ assert_stmt ]), elim_expr, wtns_specs)
+  ( Stmt.mk_block_stmt ~loc (wtns_specs_stmts @ [ assert_stmt ]),
+    elim_expr,
+    wtns_specs,
+    chosen )
 
 (** The bind [stmt] of [bind_desc] lowered: the assertion that values satisfy its
     right-hand side, with witnesses computed, then the bound variables take the asserted
@@ -2354,7 +2401,7 @@ and rewrite_bind ~held (stmt : Stmt.t) (bind_desc : Stmt.bind_desc) :
   let open Rewriter.Syntax in
   let loc = Stmt.to_loc stmt in
   let* bind = ResourceRewrites.lower_bind stmt bind_desc in
-  let* assert_stmt, elim_expr, definitions =
+  let* assert_stmt, elim_expr, definitions, chosen =
     match bind.bind_assert.stmt_desc with
     | Basic (Spec (Assert, spec)) -> rewrite_assert ~held bind.bind_assert spec
     | _ -> Error.internal_error loc "A bind lowers to an assertion"
@@ -2404,11 +2451,39 @@ and rewrite_bind ~held (stmt : Stmt.t) (bind_desc : Stmt.bind_desc) :
             Map.set defined ~key:placeholder ~data:value
         | _ -> defined)
   in
+  (* For tracking held instances, a value read off the heap is named by the held
+     instance it falls back to, which has the same value. *)
+  let held_values =
+    match bind.bind_assert.stmt_desc with
+    | Basic (Spec (Assert, { spec_form; _ })) ->
+        held_fallbacks ~expand ~printers held spec_form
+    | _ -> []
+  in
+  (* A value is determined if it names no function introduced for a witness that no single
+     candidate determines. *)
+  let chosen = Set.of_list (module QualIdent) chosen in
+  let determined value = Set.is_empty (Set.inter (Expr.symbols value) chosen) in
+  (* Otherwise, or if it reads a resource, the held instance it falls back to names it. *)
+  let tracked_value target value =
+    let value = Expr.alpha_renaming value defined in
+    if determined value && stable value then Some value
+    else
+      List.find_map bind.bind_targets
+        ~f:(fun ResourceRewrites.{ target = t; existential } ->
+          Option.some_if (Expr.alpha_equal t target) existential.var_name)
+      |> Option.bind ~f:(fun name ->
+          List.find held_values ~f:(fun f -> Ident.equal f.existential name))
+      |> Option.bind ~f:(fun f ->
+          match f.value with App (Ite, _, _) -> None | v -> Some v)
+      |> fun fallback ->
+      Option.first_some fallback (Option.some_if (determined value) value)
+  in
   let+ assume_stmt = ResourceRewrites.rewriter_skolemize_assume_stmts bind.bind_assume in
   ( Stmt.mk_block_stmt ~loc
       ((assert_stmt :: bind.bind_havocs) @ pin_stmts @ [ assume_stmt ]),
-    List.map pins ~f:(fun (target, value) ->
-        (Expr.to_qual_ident target, Expr.alpha_renaming value defined)) )
+    List.filter_map pins ~f:(fun (target, value) ->
+        Option.map (tracked_value target value) ~f:(fun value ->
+            (Expr.to_qual_ident target, value))) )
 
 type state = {
   held : held list;  (** The resources held. *)
@@ -2416,24 +2491,34 @@ type state = {
   previous_assert : expr option;  (** The assertion right before, if any. *)
 }
 
+(** Whether [h] and [h'] name the same resource. *)
+let same_origin (h : held) (h' : held) : bool =
+  let loc, atom_loc, i = h.origin and loc', atom_loc', i' = h'.origin in
+  Loc.equal loc loc' && Loc.equal atom_loc atom_loc' && i = i'
+
+(** [held] without the entries that name the same resource as [h]. *)
+let drop_origin (held : held list) (h : held) : held list =
+  List.filter held ~f:(fun h' -> not (same_origin h h'))
+
 (** [held] without one instance of each resource that [stmt] exhales unconditionally,
     named with the values in [pinned]. *)
 let consume_held pinned (stmt : Stmt.t) (held : held list) : held list =
   match stmt.stmt_desc with
   | Basic (Spec (Exhale, spec)) ->
-      let values = Map.of_alist_reduce (module QualIdent) pinned ~f:(fun v _ -> v) in
+      let named = named_by pinned in
+      (* The entry the exhaled [form] names. *)
+      let consume (entries : held list) (form : expr) held =
+        let forms = List.map entries ~f:(fun h -> (h, named (held_form h))) in
+        List.find forms ~f:(fun (_, f) -> Expr.alpha_equal f form)
+        |> Option.value_map ~default:held ~f:(fun (h, _) -> drop_origin held h)
+      in
       List.fold (resource_atoms spec.spec_form) ~init:held
         ~f:(fun held (atom, guards, bound) ->
           if not (List.is_empty guards && List.is_empty bound) then held
           else
-            let atom = Expr.alpha_renaming atom values in
-            let rec drop = function
-              | [] -> []
-              | h :: rest ->
-                  if List.is_empty h.quantified && Expr.alpha_equal h.atom atom then rest
-                  else h :: drop rest
-            in
-            drop held)
+            consume
+              (List.filter held ~f:(fun h -> List.is_empty h.quantified))
+              (named atom) held)
       |> fun held ->
       List.fold (quantified_atoms spec.spec_form) ~init:held ~f:(fun held q ->
           if
@@ -2443,27 +2528,19 @@ let consume_held pinned (stmt : Stmt.t) (held : held list) : held list =
           then held
           else
             let form =
-              Expr.alpha_renaming
-                (held_form
-                   {
-                     atom = q.q_atom;
-                     guards = [];
-                     quantified = q.q_vars;
-                     inner = q.q_inner;
-                     held_loc = stmt.stmt_loc;
-                   })
-                values
+              held_form
+                {
+                  atom = q.q_atom;
+                  guards = [];
+                  quantified = q.q_vars;
+                  inner = q.q_inner;
+                  held_loc = stmt.stmt_loc;
+                  origin = (stmt.stmt_loc, stmt.stmt_loc, -1);
+                }
             in
-            let rec drop = function
-              | [] -> []
-              | h :: rest ->
-                  if
-                    (not (List.is_empty h.quantified))
-                    && Expr.alpha_equal (held_form h) form
-                  then rest
-                  else h :: drop rest
-            in
-            drop held)
+            consume
+              (List.filter held ~f:(fun h -> not (List.is_empty h.quantified)))
+              (named form) held)
   | _ -> held
 
 (** [pinned] without the values that [stmt] changes, and with those it pins. *)
@@ -2483,13 +2560,22 @@ let track_pinned pins (stmt : Stmt.t) pinned =
 let rewrite_stmt (stmt : Stmt.t) : Stmt.t Rewriter.t =
   let open Rewriter.Syntax in
   let basic state stmt =
+    (* Held instances named by the values binds pinned, such as a call's arguments. *)
+    let held =
+      List.map state.held ~f:(fun h ->
+          let named = named_by state.pinned in
+          {
+            h with
+            atom = named h.atom;
+            guards = List.map h.guards ~f:named;
+            inner = List.map h.inner ~f:named;
+          })
+    in
     let+ stmt', pins =
       match stmt.Stmt.stmt_desc with
-      | Basic (Bind bind_desc) -> rewrite_bind ~held:state.held stmt bind_desc
+      | Basic (Bind bind_desc) -> rewrite_bind ~held stmt bind_desc
       | _ ->
-          let+ stmt' =
-            rewrite_one ~follows_assert:state.previous_assert ~held:state.held stmt
-          in
+          let+ stmt' = rewrite_one ~follows_assert:state.previous_assert ~held stmt in
           (stmt', [])
     in
     let previous_assert =
