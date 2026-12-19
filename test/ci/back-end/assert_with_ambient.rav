@@ -1,0 +1,25 @@
+// A fact proved by `assert ... with` holds for the injectivity of a later iterated
+// conjunction's index, as a plain assertion's does.
+
+field f: Int
+
+free func loc(bn: Int) returns (r: Ref)
+free func bn_of(r: Ref) returns (bn: Int)
+
+free auto axiom loc_inj()
+  ensures forall bn: Int :: {loc(bn)} bn_of(loc(bn)) == bn
+
+free lemma disj(lks: Map[Int, Set[Int]])
+  ensures forall o1: Int, o2: Int, b: Int :: {b in lks[o1], b in lks[o2]}
+    b in lks[o1] && b in lks[o2] ==> o1 == o2
+
+proc blocks(aa: Set[Int], lks: Map[Int, Set[Int]])
+{
+  assert forall o1: Int, o2: Int, b: Int :: {b in lks[o1], b in lks[o2]}
+    b in lks[o1] && b in lks[o2] ==> o1 == o2
+    with {
+    disj(lks);
+  }
+  inhale forall p: Int, b: Int :: {loc(b), lks[p]}
+    p in aa && b in lks[p] ==> own(loc(b).f, 1);
+}

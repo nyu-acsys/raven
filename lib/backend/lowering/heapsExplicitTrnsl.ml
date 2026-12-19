@@ -3517,12 +3517,29 @@ module AmbientFacts = struct
         List.filter_opt facts
     | _ -> Rewriter.return []
 
-  (** The facts of [ambient] that still hold after [stmts], and those they establish. *)
-  let after (ambient : expr list) (stmts : Stmt.t list) : expr list Rewriter.t =
+  (* The facts that hold after [stmt], given [ambient] before it, or [None] if no path
+     continues past it. A conditional keeps the facts of both branches, as an
+     [assert ... with] does its assertion with the branch proving it ending in
+     [assume false]. *)
+  let rec after_stmt (ambient : expr list) (stmt : Stmt.t) : expr list option Rewriter.t =
     let open Rewriter.Syntax in
-    Rewriter.List.fold_left stmts ~init:ambient ~f:(fun ambient stmt ->
-        match modified stmt with
-        | None -> Rewriter.return []
+    match stmt.stmt_desc with
+    | Block { block_body; _ } -> after_all ambient block_body
+    | Cond { cond_then; cond_else; _ } -> begin
+        let+ facts_then = after_stmt ambient cond_then
+        and+ facts_else = after_stmt ambient cond_else in
+        match (facts_then, facts_else) with
+        | None, facts | facts, None -> facts
+        | Some facts_then, Some facts_else ->
+            Some
+              (List.filter facts_then ~f:(fun fact ->
+                   List.mem facts_else fact ~equal:Expr.alpha_equal))
+      end
+    | Basic (Spec (Assume, { spec_form = App (Bool false, [], _); _ })) ->
+        Rewriter.return None
+    | _ ->
+        begin match modified stmt with
+        | None -> Rewriter.return (Some [])
         | Some vars ->
             let vars = Set.of_list (module QualIdent) vars in
             let kept =
@@ -3530,7 +3547,20 @@ module AmbientFacts = struct
                   Set.is_empty (Set.inter (Expr.symbols fact) vars))
             in
             let+ facts = established stmt in
-            facts @ kept)
+            Some (facts @ kept)
+        end
+
+  and after_all ambient stmts =
+    Rewriter.List.fold_left stmts ~init:(Some ambient) ~f:(fun facts stmt ->
+        match facts with
+        | Some ambient -> after_stmt ambient stmt
+        | None -> Rewriter.return None)
+
+  (** The facts of [ambient] that still hold after [stmts], and those they establish. *)
+  let after (ambient : expr list) (stmts : Stmt.t list) : expr list Rewriter.t =
+    let open Rewriter.Syntax in
+    let+ facts = after_all ambient stmts in
+    Option.value facts ~default:[]
 end
 
 (* [ambient] holds pure facts established on every path to [s], which the injectivity
