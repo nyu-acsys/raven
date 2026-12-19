@@ -1,0 +1,59 @@
+// An implicit ghost result that the body never assigns is witnessed from the
+// postcondition where it is checked.
+field f: Int
+
+pred cell(x: Ref, v: Int) { own(x.f, v) }
+
+proc bump(x: Ref, implicit ghost v: Int) returns (implicit ghost v1: Int)
+  requires cell(x, v)
+  ensures cell(x, v1) && v1 == v + 1
+{
+  unfold cell(x, v);
+  val n: Int := x.f;
+  x.f := n + 1;
+  fold cell(x, v + 1);
+}
+
+// Callers need not bind it either.
+proc twice(x: Ref, implicit ghost v: Int) returns (implicit ghost v2: Int)
+  requires cell(x, v)
+  ensures cell(x, v2) && v2 == v + 2
+{
+  bump(x);
+  bump(x);
+}
+
+// At an early return too, bare or not.
+proc maybe(x: Ref, b: Bool, implicit ghost v: Int)
+  returns (r: Int, implicit ghost v1: Int)
+  requires cell(x, v)
+  ensures cell(x, v1) && r == v1
+{
+  unfold cell(x, v);
+  r := x.f;
+  fold cell(x, v);
+  if (b) {
+    return;
+  }
+  ghost var w: Int := bump(x);
+  unfold cell(x, w);
+  r := x.f;
+  fold cell(x, w);
+  return r;
+}
+
+// A result a return gives is not witnessed.
+proc given(x: Ref, implicit ghost v: Int) returns (implicit ghost v1: Int)
+  requires cell(x, v)
+  ensures cell(x, v1)
+{
+  return 5;
+}
+
+// No value satisfies this postcondition.
+proc wrong(x: Ref, implicit ghost v: Int) returns (implicit ghost v1: Int)
+  requires cell(x, v)
+  ensures cell(x, v1) && v1 == v + 2
+{
+  bump(x);
+}

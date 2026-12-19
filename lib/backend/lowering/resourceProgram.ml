@@ -52,8 +52,86 @@ let committed ~loc (decl : Callable.call_decl) callable token args rets =
     (Expr.mk_app ~loc ~typ:Type.perm (Expr.AUPredCommit callable)
        [ token; Expr.mk_tuple args; Expr.mk_tuple rets ])
 
-let rec rewrite_ret_stmts (callable_decl : Callable.call_decl) (stmt : Stmt.t) :
-    Stmt.t Rewriter.t =
+(** The expressions that the [return] statements of [stmt] return. *)
+let rec returned (acc : Expr.t list list) (stmt : Stmt.t) : Expr.t list list =
+  match stmt.stmt_desc with
+  | Basic (Return ret_expr) -> Expr.unfold_tuple ret_expr :: acc
+  | Basic _ | StmtExt _ -> acc
+  | Block block -> List.fold block.block_body ~init:acc ~f:returned
+  | Cond cond -> returned (returned acc cond.cond_then) cond.cond_else
+  | Loop loop -> returned (returned acc loop.loop_prebody) loop.loop_postbody
+
+(** The conjunction of [decl]'s postconditions. *)
+let postcondition (decl : Callable.call_decl) : Expr.t =
+  Expr.mk_and (List.map decl.call_decl_postcond ~f:(fun spec -> spec.Stmt.spec_form))
+
+(** The implicit ghost results of the non-atomic [callable] that its body never assigns,
+    neither directly nor by returning another value, and that its impure postcondition
+    mentions. They are witnessed from the postcondition where it is checked. *)
+let witnessed_returns (callable : Callable.t) : Ident.t list Rewriter.t =
+  let open Rewriter.Syntax in
+  let* ext_hooks = Rewriter.current_ext_hooks in
+  let post = postcondition callable.call_decl in
+  let+ pure = ProgUtils.is_expr_pure post in
+  match callable.call_def with
+  | ProcDef { proc_body = Some body }
+    when (not pure) && not (Callable.is_atomic callable.call_decl) ->
+      let mentioned = Expr.local_vars post in
+      let assigned =
+        Stmt.make_stmt_local_vars_modified
+          ~basic_stmt_ext_local_vars_modified:ext_hooks.basic_stmt_ext_local_vars_modified
+          ~stmt_ext_local_vars_modified:ext_hooks.stmt_ext_local_vars_modified body
+        |> Set.of_list (module Ident)
+      in
+      let returns = returned [] body in
+      let returns_other (i : int) (result : Type.var_decl) =
+        List.exists returns ~f:(fun exprs ->
+            match List.nth exprs i with
+            | Some (App (Var name, [], _)) ->
+                not (QualIdent.equal name (QualIdent.from_ident result.var_name))
+            | Some _ -> true
+            | None -> false)
+      in
+      List.filter_mapi callable.call_decl.call_decl_returns ~f:(fun i result ->
+          Option.some_if
+            (result.var_implicit && result.var_ghost
+            && Set.mem mentioned result.var_name
+            && (not (Set.mem assigned result.var_name))
+            && not (returns_other i result))
+            result.var_name)
+  | _ -> []
+
+(** [callable] binding its [witnessed] results from its postcondition at the end of its
+    body. *)
+let bind_witnessed_at_end (witnessed : Ident.t list) (callable : Callable.t) : Callable.t
+    =
+  match (witnessed, callable.call_def) with
+  | [], _ | _, (FuncDef _ | ProcDef { proc_body = None }) -> callable
+  | _, ProcDef { proc_body = Some body } ->
+      let loc = Stmt.to_loc body |> Loc.to_end in
+      let spec_error =
+        [
+          Stmt.mk_const_spec_error
+            ( Error.Verification Error.Postcondition,
+              loc,
+              "A postcondition may not hold at this return point" );
+        ]
+      in
+      let bind =
+        Stmt.mk_bind ~loc
+          (List.map witnessed ~f:QualIdent.from_ident)
+          (Stmt.mk_spec ~cmnt:"bind of witnessed results" ~spec_error
+             (postcondition callable.call_decl))
+      in
+      {
+        callable with
+        call_def =
+          ProcDef
+            { proc_body = Some (Stmt.mk_block_stmt ~loc:body.stmt_loc [ body; bind ]) };
+      }
+
+let rec rewrite_ret_stmts ?(witnessed = []) (callable_decl : Callable.call_decl)
+    (stmt : Stmt.t) : Stmt.t Rewriter.t =
   let open Rewriter.Syntax in
   match stmt.stmt_desc with
   | Basic (Return ret_expr) ->
@@ -81,8 +159,14 @@ let rec rewrite_ret_stmts (callable_decl : Callable.call_decl) (stmt : Stmt.t) :
       in*)
       let dropped_returns_exprs = List.map dropped_returns ~f:Expr.from_var_decl in
 
-      let dropped_returns_vars =
-        List.map dropped_returns ~f:(fun decl -> QualIdent.from_ident decl.var_name)
+      (* The results left out, and those returned unassigned that are witnessed. *)
+      let bound_returns =
+        List.filter truncated_returns ~f:(fun decl ->
+            List.mem witnessed decl.var_name ~equal:Ident.equal)
+        @ dropped_returns
+      in
+      let bound_returns_vars =
+        List.map bound_returns ~f:(fun decl -> QualIdent.from_ident decl.var_name)
       in
 
       (* Need to ensure that call_decl_returns and call_desc.call_lhs line up *)
@@ -157,10 +241,10 @@ let rec rewrite_ret_stmts (callable_decl : Callable.call_decl) (stmt : Stmt.t) :
       in
 
       let bind_stmt =
-        match dropped_returns with
+        match bound_returns with
         | [] -> Stmt.mk_skip ~loc
         | _ ->
-            Stmt.mk_bind ~loc dropped_returns_vars
+            Stmt.mk_bind ~loc bound_returns_vars
               (Stmt.mk_spec ~atomic:false
                  ~cmnt:("bind added for return stmt: " ^ Stmt.to_string stmt)
                  ~spec_error
@@ -184,7 +268,7 @@ let rec rewrite_ret_stmts (callable_decl : Callable.call_decl) (stmt : Stmt.t) :
       in
 
       Rewriter.return new_stmt
-  | _ -> Rewriter.Stmt.descend stmt ~f:(rewrite_ret_stmts callable_decl)
+  | _ -> Rewriter.Stmt.descend stmt ~f:(rewrite_ret_stmts ~witnessed callable_decl)
 
 let rec rewrite_new_stmts (stmt : Stmt.t) : Stmt.t Rewriter.t =
   let open Rewriter.Syntax in
@@ -1671,12 +1755,16 @@ let prepare (m : Module.t) : t Rewriter.t =
   Logs.debug (fun m1 ->
       m1 "Lowering.lower: Starting rewrite_ret_stmts on module %a" Ident.pr
         m.mod_decl.mod_decl_name);
-  let* m =
-    Rewriter.Module.rewrite_callables
-      ~f:(fun callable ->
-        Rewriter.Callable.rewrite_stmts ~f:(rewrite_ret_stmts callable.call_decl) callable)
-      m
+  let rewrite_returns callable =
+    let* witnessed = witnessed_returns callable in
+    let+ callable =
+      Rewriter.Callable.rewrite_stmts
+        ~f:(rewrite_ret_stmts ~witnessed callable.call_decl)
+        callable
+    in
+    bind_witnessed_at_end witnessed callable
   in
+  let* m = Rewriter.Module.rewrite_callables ~f:rewrite_returns m in
 
   Logs.debug (fun m1 ->
       m1 "Lowering.lower: Starting rewrite_frac_field_types on module %a" Ident.pr

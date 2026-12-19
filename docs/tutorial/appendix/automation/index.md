@@ -105,6 +105,27 @@ Raven uses such an instance only when no instance held unconditionally fits, and
 the condition when it picks the argument: the call is checked as usual, so it fails where the
 condition may not hold.
 
+Results can be implicit too. An implicit ghost result behaves like a variable quantified
+existentially across all of the `ensures` clauses. The callee's body can supply the witness by
+assigning the result, or leave it unassigned: where the postcondition is checked, Raven then
+computes the value from it, as for [existentials](#sec:witness-computation). Likewise, a caller
+can skolemize the witness by assigning the result to a variable, or leave it out of the call,
+and the result then stays existentially quantified. Here `m` comes from the `counted` instance
+that the second call gives:
+
+```raven
+proc bumpTwiceCounted(c: Ref, implicit ghost n: Int) returns (implicit ghost m: Int)
+  requires counted(c, n)
+  ensures counted(c, m) && m == n + 2
+{
+  bump(c)
+  bump(c)
+}
+```
+
+A purely logical postcondition, one without resources, gives no such value, so a result it
+alone constrains still has to be assigned.
+
 ## Witness computation {#sec:witness-computation}
 
 When you `fold` a predicate or invariant whose body existentially quantifies over some variables

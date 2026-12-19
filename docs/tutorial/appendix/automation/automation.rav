@@ -111,6 +111,16 @@ proc bumpTwiceBelow(c: Ref, implicit ghost n: Int)
   }
 }
 
+// An implicit ghost result that the body never assigns is witnessed from the
+// postcondition, here from the instance the second call gives.
+proc bumpTwiceCounted(c: Ref, implicit ghost n: Int) returns (implicit ghost m: Int)
+  requires counted(c, n)
+  ensures counted(c, m) && m == n + 2
+{
+  bump(c)
+  bump(c)
+}
+
 // --- Triggers: more than one term, more than one set ------------------------
 //
 // A trigger can list more than one term, separated by commas: `{low(x),
