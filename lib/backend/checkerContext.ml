@@ -296,7 +296,11 @@ let under_path_conditions context expr =
 
 let seed_literals context expr =
   Option.iter context.literals ~f:(fun active ->
-      LiteralUnfolding.seed context.session active expr)
+      LiteralUnfolding.seed
+        ~visible:(fun name ->
+          (not (Map.mem context.opaque_definitions name))
+          || List.mem context.revealed name ~equal:QualIdent.equal)
+        context.session active expr)
 
 (* Only change arguments independent of the quantified variables. A rule
    like f(n) = f(n - 1) would restart unfolding on the limited symbol. *)

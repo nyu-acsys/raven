@@ -189,7 +189,17 @@ let check_callable ~check_procedure ~limited (fully_qual_name : qual_ident)
           in
           let* expr =
             match Map.find limited fully_qual_name with
-            | None -> State.return expr
+            | None ->
+                let+ () =
+                  map_state ~f:(fun ctx ->
+                      {
+                        ctx with
+                        literal_rules =
+                          LiteralUnfolding.register_definition ctx.literal_rules
+                            fully_qual_name call_decl expr;
+                      })
+                in
+                expr
             | Some subst ->
                 let app name =
                   Expr.mk_app ~typ:(Expr.to_type expr) (Var name)

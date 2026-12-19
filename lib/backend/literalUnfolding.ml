@@ -13,10 +13,19 @@ type rule = {
 }
 
 type macros = (Callable.call_decl * expr) qual_ident_map
-type registry = { rules : rule qual_ident_map; constructors : macros }
+
+type registry = {
+  rules : rule qual_ident_map;
+  constructors : macros;
+  definitions : macros;
+}
 
 let empty =
-  { rules = Map.empty (module QualIdent); constructors = Map.empty (module QualIdent) }
+  {
+    rules = Map.empty (module QualIdent);
+    constructors = Map.empty (module QualIdent);
+    definitions = Map.empty (module QualIdent);
+  }
 
 let register registry name decl limited body =
   let measures =
@@ -38,6 +47,12 @@ let register registry name decl limited body =
       let rule = { formals; measured; limited; body } in
       { registry with rules = Map.set registry.rules ~key:name ~data:rule }
 
+let register_definition registry name decl body =
+  {
+    registry with
+    definitions = Map.set registry.definitions ~key:name ~data:(decl, body);
+  }
+
 (* Inline singleton literals are constructor applications after macro expansion. *)
 let register_macro registry name decl = function
   | Expr.App (DataConstr _, _, _) as body ->
@@ -52,6 +67,7 @@ type t = {
   rules : rule qual_ident_map;
   constructors : macros;
   limited_rules : rule qual_ident_map;
+  definitions : macros;
 }
 
 let sort = function Type.App (Data (id, _), _, _) -> Type.mk_var id | tp -> tp
@@ -120,6 +136,60 @@ let assume_equation session active rule =
     (Expr.mk_binder Forall rule.formals ~trigs
        (Expr.mk_eq rule.limited (propagate rule.body)))
 
+(* Visit literal terms without descending into local quantifiers. Definitions are
+   expanded only when inspecting an explicit application in a proof term. *)
+let fold_literals ?(definition = fun _ -> None) active ~f init expr =
+  let literal acc e = if integer ~known:(Fn.const false) e then f acc e else acc in
+  let rec visit acc = function
+    | Expr.Binder _ -> acc
+    | App (Var name, args, _) when Map.mem active.constructors name ->
+        let decl, body = Map.find_exn active.constructors name in
+        Option.value_map
+          (Rewriter.instantiate_func_body decl body args)
+          ~default:acc ~f:(visit acc)
+    | App (op, args, _) as e -> (
+        let acc = List.fold args ~init:acc ~f:visit in
+        match (op, args) with
+        | DataConstr _, _ -> f acc e
+        | Eq, [ App (Var _, [], _); rhs ] -> literal acc rhs
+        | Var name, _ ->
+            let acc =
+              Option.value_map (Map.find active.rules name) ~default:acc ~f:(fun rule ->
+                  List.fold rule.measured ~init:acc ~f:(fun acc (i, _) ->
+                      Option.value_map (List.nth args i) ~default:acc ~f:(literal acc)))
+            in
+            Option.value_map (definition name) ~default:acc ~f:(fun (decl, body) ->
+                Option.value_map
+                  (Rewriter.instantiate_func_body decl body args)
+                  ~default:acc ~f:(visit acc))
+        | _ -> acc)
+  in
+  visit init expr
+
+(* Only expand definitions that can expose a marker, either directly or through a
+   nonrecursive call. This avoids expanding unrelated bodies at every proof step. *)
+let relevant_definitions active definitions =
+  let module Graph = Dependencies.Graph in
+  let roots, callers =
+    Map.fold definitions
+      ~init:(Set.empty (module QualIdent), Graph.empty)
+      ~f:(fun ~key:name ~data:(_, body) (roots, callers) ->
+        let has_literal =
+          fold_literals active
+            ~f:(fun found e -> found || Option.is_some (marker active.markers e))
+            false body
+        in
+        let roots = if has_literal then Set.add roots name else roots in
+        let callers =
+          Set.fold (Expr.symbols body) ~init:callers ~f:(fun graph callee ->
+              if Map.mem definitions callee then Graph.add_edge graph callee name
+              else graph)
+        in
+        (roots, callers))
+  in
+  let relevant = Graph.reachable callers roots in
+  Map.filter_keys definitions ~f:(Set.mem relevant)
+
 (* Install only equations whose symbols the procedure's solver replays. *)
 let start ~opaque session (registry : registry) covered =
   let rules = Map.filter_keys registry.rules ~f:(Set.mem covered) in
@@ -143,36 +213,20 @@ let start ~opaque session (registry : registry) covered =
         (List.map (Map.data rules) ~f:(fun rule ->
              (Expr.to_qual_ident rule.limited, rule)))
     in
+    let definitions = Map.filter_keys registry.definitions ~f:(Set.mem covered) in
     let active =
-      { markers; rules; limited_rules; constructors = registry.constructors }
+      { markers; rules; limited_rules; constructors = registry.constructors; definitions }
     in
     Map.iteri markers ~f:(declare session);
     Map.iteri rules ~f:(fun ~key ~data ->
         if not (opaque key) then assume_equation session active data);
-    Some active
+    Some { active with definitions = relevant_definitions active definitions }
 
 let reveal session active name =
   Option.iter (Map.find active.rules name) ~f:(assume_equation session active)
 
-(* Preserve the original ground terms, including their arithmetic simplifications.
-   Seed constructors, literal arguments and local bindings outside quantifiers. *)
-let seed session active expr =
-  let add = seed_term session active in
-  let literal e = if integer ~known:(Fn.const false) e then add e in
-  let rec visit = function
-    | Expr.Binder _ -> ()
-    | App (Var name, args, _) when Map.mem active.constructors name ->
-        let decl, body = Map.find_exn active.constructors name in
-        Option.iter (Rewriter.instantiate_func_body decl body args) ~f:visit
-    | App (op, args, _) as e -> (
-        List.iter args ~f:visit;
-        match (op, args) with
-        | DataConstr _, _ -> add e
-        | Eq, [ App (Var _, [], _); rhs ] -> literal rhs
-        | Var name, _ ->
-            Option.iter (Map.find active.rules name) ~f:(fun rule ->
-                List.iter rule.measured ~f:(fun (i, _) ->
-                    Option.iter (List.nth args i) ~f:literal))
-        | _ -> ())
-  in
-  visit expr
+(* Inspect literals hidden in explicit nonrecursive calls, without installing a
+   quantified marker axiom that could license solver-generated recursive calls. *)
+let seed ~visible session active expr =
+  let definition name = if visible name then Map.find active.definitions name else None in
+  fold_literals ~definition active ~f:(fun () e -> seed_term session active e) () expr

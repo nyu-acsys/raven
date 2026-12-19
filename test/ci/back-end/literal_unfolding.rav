@@ -40,6 +40,19 @@ lemma positive_cons(x: Int, xs: L.T)
   ensures L.len(x :: xs) > 0
 {}
 
+func reverse(xs: L.T) returns (r: L.T)
+  decreases xs
+{
+  match xs {
+    case nil => L.nil
+    case ::(h, t) => L.++(reverse(t), L.::(h, L.nil))
+  }
+}
+
+func reverse_pair(x: Int) returns (r: L.T)
+  ensures r == L.::(2, L.::(x, L.nil))
+{ reverse(L.::(x, L.::(2, L.nil))) }
+
 func distance(n: Int, lo: Int) returns (r: Int)
   decreases n - lo
 { n <= lo ? 0 : 1 + distance(n - 1, lo) }
