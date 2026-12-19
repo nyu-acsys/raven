@@ -311,10 +311,7 @@ module InodeFs[C: InodeClient] {
     requires forall i: Int :: {inos[i]}
       0 <= i && i < Seq.length(inos) ==> Machine.is_u64(inos[i])
     ensures txn_rep(tx, l, sh, s1, mc1, mm1, mg1)
-    ensures forall k: Int :: {k in s1} k in s ==> k in s1
     ensures forall k: Int :: {mm1[k]} k in s ==> mm1[k] == mm[k]
-    ensures forall k: Int :: {mc1[k]} k in s ==> mc1[k] == mc[k]
-    ensures forall k: Int :: {mg1[k]} k in s ==> mg1[k] == mg[k]
     lends forall k: Int :: k in s1 && !(k in s) ==>
       J.T.Locks.shard_inv(sh[k % J.T.Locks.nshards], k % J.T.Locks.nshards)[k]
     crashes forall k: Int :: k in s ==> J.T.B.crash(k)

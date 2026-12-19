@@ -1949,9 +1949,6 @@ module IndFs {
     ensures own(b.Bytes.bytes, zl(tb(mg, ino), to_blkno(iv, tb(mg, ino), x)))
     ensures is_block(zl(tb(mg, ino), to_blkno(iv, tb(mg, ino), x)))
     ensures tb(mg1, ino) == tb(mg, ino) && tset(mg1, ino) == tset(mg, ino)
-    ensures forall k: Int :: {k in s1} k in s ==> k in s1
-    ensures forall k: Int :: {mc1[k]} k in s ==> mc1[k] == mc[k]
-    ensures forall k: Int :: {mg1[k]} k in s ==> mg1[k] == mg[k]
     lends forall k: Int :: k in s1 && !(k in s) ==>
       J.T.Locks.shard_inv(sh[k % J.T.Locks.nshards], k % J.T.Locks.nshards)[k]
     crashes forall k: Int :: k in s ==> J.T.B.crash(k)
@@ -2011,9 +2008,6 @@ module IndFs {
     ensures mem_inode(i, iv) && valid_ino(ino, iv, s1, mc1, mm1, mg1)
     ensures own(b.Bytes.bytes, zl(tb(mg, ino), to_blkno(iv, tb(mg, ino), x)))
     ensures tb(mg1, ino) == tb(mg, ino) && tset(mg1, ino) == tset(mg, ino)
-    ensures forall k: Int :: {k in s1} k in s ==> k in s1
-    ensures forall k: Int :: {mc1[k]} k in s ==> mc1[k] == mc[k]
-    ensures forall k: Int :: {mg1[k]} k in s ==> mg1[k] == mg[k]
     lends forall k: Int :: k in s1 && !(k in s) ==>
       J.T.Locks.shard_inv(sh[k % J.T.Locks.nshards], k % J.T.Locks.nshards)[k]
     crashes forall k: Int :: k in s ==> J.T.B.crash(k)
@@ -2021,15 +2015,6 @@ module IndFs {
     b, s1, mc1, mm1, mg1 :=
       read_(fs, tx, x, i, ino);
     crash with { J.txn_crash(tx, l, sh, s1, mc1, mm1, mg1); }
-  }
-  // The transaction keeps what it held, at the commit.
-  func grows(s: Set[Int], mc: Map[Int, Int], mg: Map[Int, FsClient.G],
-             s1: Set[Int], mc1: Map[Int, Int], mg1: Map[Int, FsClient.G])
-    returns (r: Bool)
-  {
-    (forall k: Int :: {k in s1} k in s ==> k in s1) &&
-    (forall k: Int :: {mc1[k]} k in s ==> mc1[k] == mc[k]) &&
-    (forall k: Int :: {mg1[k]} k in s ==> mg1[k] == mg[k])
   }
 
   // Dafny's ValidCache: a cached lookup is of the current inode at the level above the
@@ -2084,7 +2069,6 @@ module IndFs {
       idx_valid(y) ==>
         cur_blkno(ino, s1, mm1, mg1, st, y) == cur_blkno(ino, s, mm, mg, st, y)
     ensures unchanged(s, s, mm, mg, st, s1, mm1, mg1, st)
-    ensures grows(s, mc, mg, s1, mc1, mg1)
     lends forall k: Int :: k in s1 && !(k in s) ==>
       J.T.Locks.shard_inv(sh[k % J.T.Locks.nshards], k % J.T.Locks.nshards)[k]
     crashes forall k: Int :: k in s ==> J.T.B.crash(k)
@@ -2135,7 +2119,6 @@ module IndFs {
         to_blkno(st.ci[o], FsState.view(s1, mm1, mg1), y) ==
         to_blkno(st.ci[o], FsState.view(s, mm, mg), y)
     ensures unchanged(s, s, mm, mg, st, s1, mm1, mg1, st)
-    ensures grows(s, mc, mg, s1, mc1, mg1)
     lends forall k: Int :: k in s1 && !(k in s) ==>
       J.T.Locks.shard_inv(sh[k % J.T.Locks.nshards], k % J.T.Locks.nshards)[k]
     crashes forall k: Int :: k in s ==> J.T.B.crash(k)
@@ -2196,7 +2179,6 @@ module IndFs {
     ensures ok == (bn != 0) && (ok ==> blkno_ok(bn))
     ensures bn == cur_blkno(ino, s1, mm1, mg1, st1, from_inode(k))
     ensures unchanged(s, s, mm, mg, st, s1, mm1, mg1, st1)
-    ensures grows(s, mc, mg, s1, mc1, mg1)
     lends forall k: Int :: k in s1 && !(k in s) ==>
       J.T.Locks.shard_inv(sh[k % J.T.Locks.nshards], k % J.T.Locks.nshards)[k]
     crashes forall k: Int :: k in s ==> J.T.B.crash(k)
@@ -2265,7 +2247,6 @@ module IndFs {
     ensures bn == cur_blkno(ino, s1, mm1, mg1, st1, x)
     ensures ok ? own(pb.Bytes.bytes, []) : Bytes.valid(pb, pd)
     ensures unchanged(s, s, mm, mg, st, s1, mm1, mg1, st1)
-    ensures grows(s, mc, mg, s1, mc1, mg1)
     lends forall k: Int :: k in s1 && !(k in s) ==>
       J.T.Locks.shard_inv(sh[k % J.T.Locks.nshards], k % J.T.Locks.nshards)[k]
     crashes forall k: Int :: k in s ==> J.T.B.crash(k)
@@ -2341,7 +2322,6 @@ module IndFs {
     ensures BlknoCache.cache(c, v1) && cache_ok(ino, s1, mm1, mg1, st1, v1)
     ensures ok == (bn != 0) && bn == cur_blkno(ino, s1, mm1, mg1, st1, x)
     ensures unchanged(s, s, mm, mg, st, s1, mm1, mg1, st1)
-    ensures grows(s, mc, mg, s1, mc1, mg1)
     lends forall k: Int :: k in s1 && !(k in s) ==>
       J.T.Locks.shard_inv(sh[k % J.T.Locks.nshards], k % J.T.Locks.nshards)[k]
     crashes forall k: Int :: k in s ==> J.T.B.crash(k)
@@ -2485,7 +2465,6 @@ module IndFs {
     ensures ok ==> changed_at(s, s, mm, mg, st, s1, mm1, mg1, st1, inode_id(ino), x, d)
     ensures !ok ==> unchanged(s, s, mm, mg, st, s1, mm1, mg1, st1)
     ensures ok ? own(blk.Bytes.bytes, []) : Bytes.valid(blk, d)
-    ensures grows(s, mc, mg, s1, mc1, mg1)
     lends forall k: Int :: k in s1 && !(k in s) ==>
       J.T.Locks.shard_inv(sh[k % J.T.Locks.nshards], k % J.T.Locks.nshards)[k]
     crashes forall k: Int :: k in s ==> J.T.B.crash(k)
@@ -2539,7 +2518,6 @@ module IndFs {
     ensures changed_at(s, s, mm, mg, st, s1, mm1, mg1, st1, inode_id(ino),
                        from_inode(off), FsTree.zero_block())
     ensures st1.ci[inode_id(ino)].meta == st.ci[inode_id(ino)].meta
-    ensures grows(s, mc, mg, s1, mc1, mg1)
     lends forall k: Int :: k in s1 && !(k in s) ==>
       J.T.Locks.shard_inv(sh[k % J.T.Locks.nshards], k % J.T.Locks.nshards)[k]
     crashes forall k: Int :: k in s ==> J.T.B.crash(k)
@@ -2603,7 +2581,6 @@ module IndFs {
       idx_valid(z) ==>
         cur_blkno(ino, s1, virt(mm1, ibn, pd1), mg1, st1, z) ==
         (z == x ? 0 : cur_blkno(ino, s, virt(mm, ibn, pd), mg, st, z))
-    ensures grows(s, mc, mg, s1, mc1, mg1)
     lends forall k: Int :: k in s1 && !(k in s) ==>
       J.T.Locks.shard_inv(sh[k % J.T.Locks.nshards], k % J.T.Locks.nshards)[k]
     crashes forall k: Int :: k in s ==> J.T.B.crash(k)
@@ -2682,7 +2659,6 @@ module IndFs {
       st.uo[ibn] == inode_id(ino) && is_block(FsView.data_at(mm1, ibn)) &&
       Bytes.is_bytes(FsView.data_at(mm1, ibn))
     ensures unchanged(s, s, mm, mg, st, s1, mm1, mg1, st)
-    ensures grows(s, mc, mg, s1, mc1, mg1)
     lends forall k: Int :: k in s1 && !(k in s) ==>
       J.T.Locks.shard_inv(sh[k % J.T.Locks.nshards], k % J.T.Locks.nshards)[k]
     crashes forall k: Int :: k in s ==> J.T.B.crash(k)
@@ -2731,7 +2707,6 @@ module IndFs {
     ensures changed_at(s, s, mm, mg, st, s1, mm1, mg1, st1, inode_id(ino), x,
                        FsTree.zero_block())
     ensures st1.ci == st.ci
-    ensures grows(s, mc, mg, s1, mc1, mg1)
     lends forall k: Int :: k in s1 && !(k in s) ==>
       J.T.Locks.shard_inv(sh[k % J.T.Locks.nshards], k % J.T.Locks.nshards)[k]
     crashes forall k: Int :: k in s ==> J.T.B.crash(k)
@@ -2793,7 +2768,6 @@ module IndFs {
     ensures mem_inode(i, st1.ci[inode_id(ino)]) && valid_tx(ino, s1, mc1, mm1, mg1, st1)
     ensures changed_at(s, s, mm, mg, st, s1, mm1, mg1, st1, inode_id(ino),
                        idx_from_flat(off), FsTree.zero_block())
-    ensures grows(s, mc, mg, s1, mc1, mg1)
     lends forall k: Int :: k in s1 && !(k in s) ==>
       J.T.Locks.shard_inv(sh[k % J.T.Locks.nshards], k % J.T.Locks.nshards)[k]
     crashes forall k: Int :: k in s ==> J.T.B.crash(k)
@@ -2826,7 +2800,6 @@ module IndFs {
     ensures mem_inode(i, st1.ci[inode_id(ino)]) && valid_tx(ino, s1, mc1, mm1, mg1, st1)
     ensures unchanged(s, s, mm, mg, st, s1, mm1, mg1, st1)
     ensures cleared(ino, s, mm, mg, st, s1, mm1, mg1, st1, x)
-    ensures grows(s, mc, mg, s1, mc1, mg1)
     lends forall k: Int :: k in s1 && !(k in s) ==>
       J.T.Locks.shard_inv(sh[k % J.T.Locks.nshards], k % J.T.Locks.nshards)[k]
     crashes forall k: Int :: k in s ==> J.T.B.crash(k)
@@ -2903,7 +2876,6 @@ module IndFs {
     ensures valid_tx(ino, s1, mc1, mm1, mg1, st1) && st1.ci == st.ci
     ensures unchanged(s, s, mm, mg, st, s1, mm1, mg1, st1)
     ensures cleared(ino, s, mm, mg, st, s1, mm1, mg1, st1, x)
-    ensures grows(s, mc, mg, s1, mc1, mg1)
     lends forall k: Int :: k in s1 && !(k in s) ==>
       J.T.Locks.shard_inv(sh[k % J.T.Locks.nshards], k % J.T.Locks.nshards)[k]
     crashes forall k: Int :: k in s ==> J.T.B.crash(k)
@@ -2980,7 +2952,6 @@ module IndFs {
     ensures mem_inode(i, st1.ci[inode_id(ino)]) && valid_tx(ino, s1, mc1, mm1, mg1, st1)
     ensures unchanged(s, s, mm, mg, st, s1, mm1, mg1, st1)
     ensures cleared(ino, s, mm, mg, st, s1, mm1, mg1, st1, x)
-    ensures grows(s, mc, mg, s1, mc1, mg1)
     lends forall k: Int :: k in s1 && !(k in s) ==>
       J.T.Locks.shard_inv(sh[k % J.T.Locks.nshards], k % J.T.Locks.nshards)[k]
     crashes forall k: Int :: k in s ==> J.T.B.crash(k)
@@ -3025,7 +2996,6 @@ module IndFs {
     ensures txn_rep(tx, l, sh, s1, mc1, mm1, mg1)
     ensures mem_inode(i, st1.ci[inode_id(ino)]) && valid_tx(ino, s1, mc1, mm1, mg1, st1)
     ensures unchanged(s, s, mm, mg, st, s1, mm1, mg1, st1)
-    ensures grows(s, mc, mg, s1, mc1, mg1)
     lends forall k: Int :: k in s1 && !(k in s) ==>
       J.T.Locks.shard_inv(sh[k % J.T.Locks.nshards], k % J.T.Locks.nshards)[k]
     crashes forall k: Int :: k in s ==> J.T.B.crash(k)
@@ -3101,7 +3071,6 @@ module IndFs {
     ensures txn_rep(tx, l, sh, s1, mc1, mm1, mg1)
     ensures mem_inode(i, st1.ci[inode_id(ino)]) && valid_tx(ino, s1, mc1, mm1, mg1, st1)
     ensures kept_below(s, s, mm, mg, st, s1, mm1, mg1, st1, inode_id(ino), flat(x0))
-    ensures grows(s, mc, mg, s1, mc1, mg1)
     lends forall k: Int :: k in s1 && !(k in s) ==>
       J.T.Locks.shard_inv(sh[k % J.T.Locks.nshards], k % J.T.Locks.nshards)[k]
     crashes forall k: Int :: k in s ==> J.T.B.crash(k)
@@ -3138,7 +3107,7 @@ module IndFs {
       ghost var mg2: Map[Int, FsClient.G] := mgr;
       while (jj < 512)
         invariant Fs.is_fs(fs, j, l, sh, w, a, max)
-        invariant txn_rep(tx, l, sh, s2, mc2, mm2, mg2)
+        invariant txn_rep(tx, l, sh, s2, mc2, mm2, mg2) && subseteq(s, s2)
         invariant mem_inode(i, st.ci[cur]) && st2.ci == st.ci
         invariant valid_tx(ino, s2, mc2, virt(mm2, ibn, pd), mg2, st2)
         invariant Bytes.valid(ib, pd) && is_block(pd) && Bytes.is_bytes(pd)
@@ -3152,7 +3121,6 @@ module IndFs {
         invariant forall y: Idx :: {cur_blkno(ino, s2, virt(mm2, ibn, pd), mg2, st2, y)}
           idx_valid(y) && y.k == k && y.off.ilevel == lvl && j0 <= y.off.j &&
           y.off.j < j0 + jj ==> cur_blkno(ino, s2, virt(mm2, ibn, pd), mg2, st2, y) == 0
-        invariant grows(s, mc, mg, s2, mc2, mg2)
         lends forall kk: Int :: kk in s2 && !(kk in s) ==>
           J.T.Locks.shard_inv(sh[kk % J.T.Locks.nshards], kk % J.T.Locks.nshards)[kk]
         crashes forall kk: Int :: kk in s ==> J.T.B.crash(kk)
@@ -3218,7 +3186,6 @@ module IndFs {
       off <= n && n < end ==>
         data_idx(s1, mm1, mg1, st, inode_id(ino), idx_from_flat(n)) == FsTree.zero_block()
     ensures unchanged(s, s, mm, mg, st, s1, mm1, mg1, st)
-    ensures grows(s, mc, mg, s1, mc1, mg1)
     lends forall k: Int :: k in s1 && !(k in s) ==>
       J.T.Locks.shard_inv(sh[k % J.T.Locks.nshards], k % J.T.Locks.nshards)[k]
     crashes forall k: Int :: k in s ==> J.T.B.crash(k)
@@ -3296,7 +3263,6 @@ module IndFs {
            data_idx(s1, mm1, mg1, st, inode_id(ino), idx_from_flat(n)) ==
            FsTree.zero_block())
     ensures unchanged(s, s, mm, mg, st, s1, mm1, mg1, st)
-    ensures grows(s, mc, mg, s1, mc1, mg1)
     lends forall k: Int :: k in s1 && !(k in s) ==>
       J.T.Locks.shard_inv(sh[k % J.T.Locks.nshards], k % J.T.Locks.nshards)[k]
     crashes forall k: Int :: k in s ==> J.T.B.crash(k)
@@ -3310,7 +3276,7 @@ module IndFs {
     ok := true;
     while (ok && end < off + len)
       invariant Fs.is_fs(fs, j, l, sh, w, a, max)
-      invariant txn_rep(tx, l, sh, s1, mc1, mm1, mg1)
+      invariant txn_rep(tx, l, sh, s1, mc1, mm1, mg1) && subseteq(s, s1)
       invariant mem_inode(i, st.ci[cur]) && valid_tx(ino, s1, mc1, mm1, mg1, st)
       invariant cur == inode_id(ino) && FsState.held(s1, cur)
       invariant off <= end && end <= config_total && off + len <= config_total
@@ -3319,7 +3285,6 @@ module IndFs {
            off <= n && n < end ==>
              data_idx(s1, mm1, mg1, st, cur, idx_from_flat(n)) == FsTree.zero_block())
       invariant unchanged(s, s, mm, mg, st, s1, mm1, mg1, st)
-      invariant grows(s, mc, mg, s1, mc1, mg1)
       lends forall k: Int :: k in s1 && !(k in s) ==>
         J.T.Locks.shard_inv(sh[k % J.T.Locks.nshards], k % J.T.Locks.nshards)[k]
       crashes forall k: Int :: k in s ==> J.T.B.crash(k)
@@ -3369,7 +3334,6 @@ module IndFs {
     ensures txn_rep(tx, l, sh, s1, mc1, mm1, mg1)
     ensures mem_inode(i, st1.ci[inode_id(ino)]) && valid_tx(ino, s1, mc1, mm1, mg1, st1)
     ensures kept_below(s, s, mm, mg, st, s1, mm1, mg1, st1, inode_id(ino), off)
-    ensures grows(s, mc, mg, s1, mc1, mg1)
     lends forall k: Int :: k in s1 && !(k in s) ==>
       J.T.Locks.shard_inv(sh[k % J.T.Locks.nshards], k % J.T.Locks.nshards)[k]
     crashes forall k: Int :: k in s ==> J.T.B.crash(k)
@@ -3386,12 +3350,11 @@ module IndFs {
     var stop: Bool := false;
     while (!stop && off1 < off + len)
       invariant Fs.is_fs(fs, j, l, sh, w, a, max)
-      invariant txn_rep(tx, l, sh, s1, mc1, mm1, mg1)
+      invariant txn_rep(tx, l, sh, s1, mc1, mm1, mg1) && subseteq(s, s1)
       invariant mem_inode(i, st1.ci[cur]) && valid_tx(ino, s1, mc1, mm1, mg1, st1)
       invariant cur == inode_id(ino) && FsState.held(s1, cur)
       invariant off <= off1 && off1 <= config_total && 0 <= space
       invariant kept_below(s, s, mm, mg, st, s1, mm1, mg1, st1, cur, off)
-      invariant grows(s, mc, mg, s1, mc1, mg1)
       lends forall k: Int :: k in s1 && !(k in s) ==>
         J.T.Locks.shard_inv(sh[k % J.T.Locks.nshards], k % J.T.Locks.nshards)[k]
       crashes forall k: Int :: k in s ==> J.T.B.crash(k)

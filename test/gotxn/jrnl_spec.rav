@@ -116,6 +116,12 @@ module JrnlSpec[K: KindSchema, C: TxnClient] {
   field log: Ref
   field txn: Ref
 
+  // The objects a transaction has locked, which only grow: a caller keeps a lower bound
+  // across the calls it passes the transaction to.
+  module LockSet = Library.SetRA[Int]
+  module Locked = Library.Auth[LockSet]
+  ghost field locked: Locked.T
+
   inv jrnl_inv(j: Ref, l: Ref, sh: Map[Int, Ref]) {
     exists p: Ref :: own(j.log, p) && T.log_inv(p, l, sh)
   }
@@ -132,7 +138,8 @@ module JrnlSpec[K: KindSchema, C: TxnClient] {
   // A transaction, with the client's parts it holds lent.
   inline pred txn_rep(tx: Ref, l: Ref, sh: Map[Int, Ref], s: Set[Int], mc: Map[Int, Int],
                       mm: Map[Int, Int], mg: Map[Int, C.G]) {
-    txn_core(tx, l, sh, s, mc, mm) && T.lents(s, mc, mg)
+    txn_core(tx, l, sh, s, mc, mm) && T.lents(s, mc, mg) &&
+    own(tx.locked, Locked.full(LockSet.set(s)))
   }
 
   lemma txn_crash(tx: Ref, l: Ref, sh: Map[Int, Ref], s: Set[Int], mc: Map[Int, Int],
@@ -186,7 +193,7 @@ module JrnlSpec[K: KindSchema, C: TxnClient] {
     fold jrnl_inv(j, l, sh);
     var t: Ref;
     t, mg := T.begin(p, l, sh);
-    tx := new(txn: t);
+    tx := new(txn: t, locked: Locked.full(LockSet.set({})));
     fold txn_core(tx, l, sh, {}, { a: Int :: 0 }, { a: Int :: 0 });
   }
 
@@ -222,6 +229,7 @@ module JrnlSpec[K: KindSchema, C: TxnClient] {
     var r: Int;
     r, mc1, mg1 := T.read_buf(t, a.blkno, a.off, sz, l, sh, s, mc, mm, mg, w);
     v := r;
+    fpu(tx, locked, Locked.full(LockSet.set(s)), Locked.full(LockSet.set(s ++ {id(a)})));
     fold txn_core(tx, l, sh, s ++ {id(a)}, mc1, mm[id(a) := v]);
     crash with { txn_crash(tx, l, sh, s ++ {id(a)}, mc1, mm[id(a) := v], mg1); }
     buf := new(Bytes.bytes: obj_bytes(r, flat(a.blkno, a.off)));
@@ -246,6 +254,7 @@ module JrnlSpec[K: KindSchema, C: TxnClient] {
     unfold txn_core(tx, l, sh, s, mc, mm);
     val t: Ref := tx.txn;
     b, v, mc1, mg1 := T.read_buf_bit(t, a.blkno, a.off, l, sh, s, mc, mm, mg, w);
+    fpu(tx, locked, Locked.full(LockSet.set(s)), Locked.full(LockSet.set(s ++ {id(a)})));
     fold txn_core(tx, l, sh, s ++ {id(a)}, mc1, mm[id(a) := v]);
     crash with { txn_crash(tx, l, sh, s ++ {id(a)}, mc1, mm[id(a) := v], mg1); }
   }
@@ -274,6 +283,7 @@ module JrnlSpec[K: KindSchema, C: TxnClient] {
     unfold txn_core(tx, l, sh, s, mc, mm);
     val t: Ref := tx.txn;
     mc1, mg1 := T.overwrite(t, a.blkno, a.off, n * 8, of_bytes(bd), l, sh, s, mc, mm, mg);
+    fpu(tx, locked, Locked.full(LockSet.set(s)), Locked.full(LockSet.set(s ++ {id(a)})));
     fold txn_core(tx, l, sh, s ++ {id(a)}, mc1, mm[id(a) := of_bytes(d)]);
     crash with { txn_crash(tx, l, sh, s ++ {id(a)}, mc1, mm[id(a) := of_bytes(d)], mg1); }
     bs.Bytes.bytes := [];
@@ -298,6 +308,7 @@ module JrnlSpec[K: KindSchema, C: TxnClient] {
     unfold txn_core(tx, l, sh, s, mc, mm);
     val t: Ref := tx.txn;
     v, mc1, mg1 := T.overwrite_bit(t, a.blkno, a.off, b, l, sh, s, mc, mm, mg);
+    fpu(tx, locked, Locked.full(LockSet.set(s)), Locked.full(LockSet.set(s ++ {id(a)})));
     fold txn_core(tx, l, sh, s ++ {id(a)}, mc1, mm[id(a) := v]);
     crash with { txn_crash(tx, l, sh, s ++ {id(a)}, mc1, mm[id(a) := v], mg1); }
   }
