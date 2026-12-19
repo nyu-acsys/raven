@@ -1,0 +1,15 @@
+// An index that omits a bound variable, here the set p of the block b, without disjoint
+// sets: it is not injective.
+
+field f: Int
+
+free func loc(bn: Int) returns (r: Ref)
+free func bn_of(r: Ref) returns (bn: Int)
+
+free auto axiom loc_inj()
+  ensures forall bn: Int :: {loc(bn)} bn_of(loc(bn)) == bn
+
+proc read_block(aa: Set[Int], lks: Map[Int, Set[Int]], o: Int, bn: Int)
+  requires forall p: Int, b: Int :: {loc(b), lks[p]}
+    p in aa && b in lks[p] ==> own(loc(b).f, 1)
+{}

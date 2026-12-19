@@ -99,6 +99,38 @@ let triggers_for vars term =
       [ [ term ] ]
   | _ -> []
 
+(** The smallest subterms of [e] that can be triggers and mention all [vars]. *)
+let rec covering_terms vars e =
+  match e with
+  | App (_, args, _) ->
+      begin match List.concat_map args ~f:(covering_terms vars) with
+      | [] -> List.concat (triggers_for vars e)
+      | inner -> inner
+      end
+  | Binder _ -> []
+
+(** Triggers of [term] mentioning all [vars]: [term], with terms of [guard] for the
+    variables it misses, which only the guard may determine. *)
+let triggers_with_guard vars ~guard term =
+  let symbols = Expr.symbols term in
+  let missing =
+    List.filter vars ~f:(fun vd ->
+        not (Set.mem symbols (QualIdent.from_ident vd.Type.var_name)))
+  in
+  let dedup terms = List.dedup_and_sort terms ~compare:Expr.compare in
+  if List.is_empty missing then [ [ term ] ]
+  else
+    match dedup (covering_terms missing guard) with
+    | _ :: _ as covering -> List.map covering ~f:(fun t -> [ term; t ])
+    | [] ->
+        (* One term for each missing variable. *)
+        let per_var =
+          List.map missing ~f:(fun vd -> List.hd (covering_terms [ vd ] guard))
+        in
+        if List.for_all per_var ~f:Option.is_some then
+          [ term :: dedup (List.filter_opt per_var) ]
+        else []
+
 let injectivity_spec ~loc (universal_quants : universal_quants) (conditions : expr list)
     ~env_local_var_decls (expr : expr) : Stmt.spec =
   (* Running example :

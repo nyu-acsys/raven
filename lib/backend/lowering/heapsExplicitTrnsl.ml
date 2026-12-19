@@ -300,7 +300,8 @@ let generate_inv_function ~loc (universal_quants : universal_quants) (conds : co
                     Expr.mk_ite ~loc guard none rets;
                   ]))
         in
-        (* kinv(key(x, env), env) == x, whenever inv(l(x), env) arises *)
+        (* kinv(key(x, env), env) == x, whenever inv(l(x), env) arises, with terms of the
+           guard for the variables that l misses *)
         let left_inverse =
           let inv_l =
             Expr.mk_app ~loc ~typ:ret_type (Var inv_fn_qual_ident)
@@ -308,7 +309,7 @@ let generate_inv_function ~loc (universal_quants : universal_quants) (conds : co
           in
           Expr.mk_binder Forall ~loc
             (ret_var_decls @ env_local_var_decls)
-            ~trigs:[ [ inv_l ] ]
+            ~trigs:(triggers_with_guard ret_var_decls ~guard inv_l)
             (Expr.mk_eq ~loc
                (kinv_of
                   (key_of (List.map ret_var_decls ~f:Expr.from_var_decl @ env_exprs)))
