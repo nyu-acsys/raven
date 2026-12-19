@@ -12,10 +12,10 @@ let rec simplify (expr : expr) : expr Rewriter.t =
   let* expr =
     match expr with
     | Binder (binder, vars, triggers, body, attr) ->
-        let* _ = Rewriter.add_locals vars in
-        let+ body = simplify body in
-        (* Trigger terms must retain their application structure. *)
-        Expr.Binder (binder, vars, triggers, body, attr)
+        Rewriter.with_bound_vars vars
+          (let+ body = simplify body in
+           (* Trigger terms must retain their application structure. *)
+           Expr.Binder (binder, vars, triggers, body, attr))
     | _ -> Rewriter.Expr.descend ~f:simplify expr
   in
   let loc = Expr.to_loc expr in

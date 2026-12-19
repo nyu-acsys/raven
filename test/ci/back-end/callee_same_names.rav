@@ -89,3 +89,26 @@ proc unfold_out(x: Ref, w: Int)
   fold r(x, w);
   assert false;
 }
+
+inline pred all_pos(s: Set[Int]) { forall a: Int :: a in s ==> a > 0 }
+
+proc positive(s: Set[Int], t: Set[Int], u: Set[Int])
+  requires all_pos(s) && all_pos(t) && all_pos(u)
+  ensures all_pos(s) && all_pos(t) && all_pos(u)
+{}
+
+// The callee's contract binds integers named like the loop procedure's copies of
+// the reference `a`.
+proc loop_names(s: Set[Int], t: Set[Int], u: Set[Int], x: Ref, n: Int)
+  requires all_pos(s) && all_pos(t) && all_pos(u)
+{
+  var a: Ref := x;
+  var i: Int := 0;
+  while (i < n)
+    invariant all_pos(s) && all_pos(t) && all_pos(u)
+  {
+    positive(s, t, u);
+    a := x;
+    i := i + 1;
+  }
+}

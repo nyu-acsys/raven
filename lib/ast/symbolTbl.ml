@@ -1609,3 +1609,22 @@ let add_local_vars ~diagnostics var_decls tbl =
           let tbl_symbols = Map.set tbl.tbl_symbols ~key:qual_ident ~data:var_def in
           { tbl with tbl_symbols }
       | _ -> tbl (* a local variable can't be an alias *))
+
+(** The definitions of the current scope's variables that declaring [var_decls] with
+    [add_local_vars] replaces. *)
+let shadowed_locals var_decls tbl =
+  let entries = get_scope_entries tbl.tbl_curr in
+  List.filter_map var_decls ~f:(fun (var_decl : Type.var_decl) ->
+      match Hashtbl.find entries var_decl.var_name with
+      | Some (Symbol qual_ident) ->
+          Map.find tbl.tbl_symbols qual_ident
+          |> Option.map ~f:(fun symbol -> (qual_ident, symbol))
+      | _ -> None)
+
+(** Restores the definitions [symbols], as [shadowed_locals] gives them. *)
+let restore_symbols symbols tbl =
+  let tbl_symbols =
+    List.fold symbols ~init:tbl.tbl_symbols ~f:(fun map (key, data) ->
+        Map.set map ~key ~data)
+  in
+  { tbl with tbl_symbols }

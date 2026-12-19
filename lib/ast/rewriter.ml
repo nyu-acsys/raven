@@ -1411,6 +1411,18 @@ let add_locals var_decls s =
     update_table_reporting (SymbolTbl.add_local_vars var_decls) s
   else (s, ())
 
+(** Runs [m] with the variables [var_decls] of a binder declared, restoring the local
+    variables of the same names afterwards: a binder copied from another callable may
+    reuse the name of a variable of this one. *)
+let with_bound_vars var_decls m =
+  let open Syntax in
+  let* tbl = get_table in
+  let shadowed = SymbolTbl.shadowed_locals var_decls tbl in
+  let* () = add_locals var_decls in
+  let* result = m in
+  let+ () = update_table (SymbolTbl.restore_symbols shadowed) in
+  result
+
 let add_call_decl_locals (call_decl : Callable.call_decl) =
   let open Syntax in
   let+ _ = add_locals call_decl.call_decl_formals
@@ -1495,10 +1507,9 @@ module Expr = struct
         let+ expr_list = List.map expr_list ~f in
         Expr.App (constr, expr_list, expr_attr)
     | Binder (b, v_l, trgs, inner_expr, expr_attr) ->
-        let+ _ = add_locals v_l
-        and+ inner_expr = f inner_expr
-        and+ trgs = List.map trgs ~f:(List.map ~f) in
-        Expr.Binder (b, v_l, trgs, inner_expr, expr_attr)
+        with_bound_vars v_l
+          (let+ inner_expr = f inner_expr and+ trgs = List.map trgs ~f:(List.map ~f) in
+           Expr.Binder (b, v_l, trgs, inner_expr, expr_attr))
 
   let rec rewrite_types ~(f : AstDef.Type.t -> (AstDef.Type.t, 'a) t_ext) (expr : Expr.t)
       : (Expr.t, 'a) t_ext =
@@ -1521,15 +1532,19 @@ module Expr = struct
         Expr.App (constr, expr_list, expr_attr)
     | Binder (b, var_decls, trgs, inner_expr, expr_attr) ->
         let* var_decls = List.map var_decls ~f:(VarDecl.rewrite_types ~f) in
-        let+ _ = add_locals var_decls
-        and+ expr_type = f expr_attr.expr_type
-        and+ expr_type_annot = Option.map expr_attr.expr_type_annot ~f
-        and+ inner_expr = rewrite_types ~f inner_expr
-        and+ trgs =
-          List.map trgs ~f:(fun exprs -> List.map exprs ~f:(rewrite_types ~f))
-        in
-        Expr.Binder
-          (b, var_decls, trgs, inner_expr, { expr_attr with expr_type; expr_type_annot })
+        with_bound_vars var_decls
+          (let+ expr_type = f expr_attr.expr_type
+           and+ expr_type_annot = Option.map expr_attr.expr_type_annot ~f
+           and+ inner_expr = rewrite_types ~f inner_expr
+           and+ trgs =
+             List.map trgs ~f:(fun exprs -> List.map exprs ~f:(rewrite_types ~f))
+           in
+           Expr.Binder
+             ( b,
+               var_decls,
+               trgs,
+               inner_expr,
+               { expr_attr with expr_type; expr_type_annot } ))
 
   (** [rewrite_qual_idents], but with [f] in the monad, so it can consult the symbol
       table. Type positions are left alone: only the constructor names are rewritten,
@@ -1572,12 +1587,12 @@ module Expr = struct
         in
         Expr.App (constr, expr_list, expr_attr)
     | Binder (b, var_decls, trgs, inner_expr, expr_attr) ->
-        let* _ = add_locals var_decls in
-        let+ inner_expr = rewrite_qual_idents_m ~f inner_expr
-        and+ trgs =
-          List.map trgs ~f:(fun exprs -> List.map exprs ~f:(rewrite_qual_idents_m ~f))
-        in
-        Expr.Binder (b, var_decls, trgs, inner_expr, expr_attr)
+        with_bound_vars var_decls
+          (let+ inner_expr = rewrite_qual_idents_m ~f inner_expr
+           and+ trgs =
+             List.map trgs ~f:(fun exprs -> List.map exprs ~f:(rewrite_qual_idents_m ~f))
+           in
+           Expr.Binder (b, var_decls, trgs, inner_expr, expr_attr))
 
   let rec rewrite_qual_idents ~f (expr : Expr.t) : (Expr.t, 'a) t_ext =
     let open Syntax in
@@ -1605,17 +1620,20 @@ module Expr = struct
         let* var_decls =
           List.map var_decls ~f:(VarDecl.rewrite_types ~f:(Type.rewrite_qual_idents ~f))
         in
-        let+ _ = add_locals var_decls
-        and+ expr_type = Type.rewrite_qual_idents ~f expr_attr.expr_type
-        and+ expr_type_annot =
-          Option.map expr_attr.expr_type_annot ~f:(Type.rewrite_qual_idents ~f)
-        and+ inner_expr = rewrite_qual_idents ~f inner_expr
-        and+ trgs =
-          List.map trgs ~f:(fun exprs -> List.map exprs ~f:(rewrite_qual_idents ~f))
-        in
-
-        Expr.Binder
-          (b, var_decls, trgs, inner_expr, { expr_attr with expr_type; expr_type_annot })
+        with_bound_vars var_decls
+          (let+ expr_type = Type.rewrite_qual_idents ~f expr_attr.expr_type
+           and+ expr_type_annot =
+             Option.map expr_attr.expr_type_annot ~f:(Type.rewrite_qual_idents ~f)
+           and+ inner_expr = rewrite_qual_idents ~f inner_expr
+           and+ trgs =
+             List.map trgs ~f:(fun exprs -> List.map exprs ~f:(rewrite_qual_idents ~f))
+           in
+           Expr.Binder
+             ( b,
+               var_decls,
+               trgs,
+               inner_expr,
+               { expr_attr with expr_type; expr_type_annot } ))
 end
 
 module Stmt = struct
