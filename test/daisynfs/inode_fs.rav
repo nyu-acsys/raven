@@ -202,7 +202,7 @@ module InodeFs[C: InodeClient] {
     mm1 := mm;
     mg1 := mg;
     if (bn == 0) {
-      crash with { J.txn_crash(tx, l, sh, s, mc, mm, mg); }
+      crash with { J.txn_crash(tx); }
       bs := Bytes.new_bytes(4096);
     } else {
       ghost var v: Int;
@@ -210,7 +210,7 @@ module InodeFs[C: InodeClient] {
       s1 := s ++ {id(data_blk(bn))};
       mm1 := mm[id(data_blk(bn)) := v];
     }
-    crash with { J.txn_crash(tx, l, sh, s1, mc1, mm1, mg1); }
+    crash with { J.txn_crash(tx); }
   }
 
   // writeDataBlock
@@ -234,10 +234,7 @@ module InodeFs[C: InodeClient] {
     crashes forall k: Int :: k in s ==> J.T.B.crash(k)
   {
     mc1, mg1 := J.write(tx, data_blk(bn), blk, d, l, sh, s, mc, mm, mg);
-    crash with {
-      J.txn_crash(tx, l, sh, s ++ {id(data_blk(bn))}, mc1,
-                  mm[id(data_blk(bn)) := J.ObjBytes.of_bytes(d)], mg1);
-    }
+    crash with { J.txn_crash(tx); }
   }
 
   // getInode, and lockInode, which discards it. The inode is valid if the transaction
@@ -270,9 +267,9 @@ module InodeFs[C: InodeClient] {
         C.lent_inode(mc1, mg1, ino);
       }
     !}
-    crash with { J.txn_crash(tx, l, sh, s1, mc1, mm1, mg1); }
+    crash with { J.txn_crash(tx); }
     i := MemInodes.mk_mem_inode(buf, inode_at(mm1, ino));
-    crash with { J.txn_crash(tx, l, sh, s1, mc1, mm1, mg1); }
+    crash with { J.txn_crash(tx); }
   }
 
   proc lock_inode(fs: Ref, tx: Ref, ino: Int,
@@ -296,7 +293,7 @@ module InodeFs[C: InodeClient] {
     buf, v, mc1, mg1 := J.read(tx, inode_addr(ino), 128 * 8, l, sh, s, mc, mm, mg, w);
     s1 := s ++ {id(inode_addr(ino))};
     mm1 := mm[id(inode_addr(ino)) := v];
-    crash with { J.txn_crash(tx, l, sh, s1, mc1, mm1, mg1); }
+    crash with { J.txn_crash(tx); }
   }
 
   // lockInodes: locks the inodes of inos that are valid inode numbers, in order.
@@ -322,7 +319,7 @@ module InodeFs[C: InodeClient] {
     mg1 := mg;
     if (Seq.length(inos) > 0) {
       val ino: Int := inos[0];
-      crash with { J.txn_crash(tx, l, sh, s, mc, mm, mg); }
+      crash with { J.txn_crash(tx); }
       val ok: Bool := is_ino_ok(ino);
       ghost var s2: Set[Int] := s;
       ghost var mc2: Map[Int, Int] := mc;
@@ -334,7 +331,7 @@ module InodeFs[C: InodeClient] {
       s1, mc1, mm1, mg1 :=
         lock_inodes(fs, tx, inos[1..], j, l, sh, w, a, max, s2, mc2, mm2, mg2);
     }
-    crash with { J.txn_crash(tx, l, sh, s1, mc1, mm1, mg1); }
+    crash with { J.txn_crash(tx); }
   }
 
   // finishInode: writes the inode back.
@@ -358,17 +355,14 @@ module InodeFs[C: InodeClient] {
       J.T.Locks.shard_inv(sh[k % J.T.Locks.nshards], k % J.T.Locks.nshards)[k]
     crashes forall k: Int :: k in s ==> J.T.B.crash(k)
   {
-    crash with { J.txn_crash(tx, l, sh, s, mc, mm, mg); }
+    crash with { J.txn_crash(tx); }
     unfold mem_inode(i, v);
     fold mem_inode(i, v);
     val buf: Ref := MemInodes.encode(i);
     Inodes.enc_bytes(v);
     Inodes.dec_enc(v);
     mc1, mg1 := J.write(tx, inode_addr(ino), buf, Inodes.enc(v), l, sh, s, mc, mm, mg);
-    crash with {
-      J.txn_crash(tx, l, sh, s ++ {id(inode_addr(ino))}, mc1,
-                  mm[id(inode_addr(ino)) := J.ObjBytes.of_bytes(Inodes.enc(v))], mg1);
-    }
+    crash with { J.txn_crash(tx); }
   }
 
   // allocBlkno: a number from the allocator, whose bit the transaction then holds; ok
@@ -391,11 +385,11 @@ module InodeFs[C: InodeClient] {
       J.T.Locks.shard_inv(sh[k % J.T.Locks.nshards], k % J.T.Locks.nshards)[k]
     crashes forall k: Int :: k in s ==> J.T.B.crash(k)
   {
-    crash with { J.txn_crash(tx, l, sh, s, mc, mm, mg); }
+    crash with { J.txn_crash(tx); }
     val ba: Ref := get_balloc(fs);
-    crash with { J.txn_crash(tx, l, sh, s, mc, mm, mg); }
+    crash with { J.txn_crash(tx); }
     val mx: Int := get_max(fs);
-    crash with { J.txn_crash(tx, l, sh, s, mc, mm, mg); }
+    crash with { J.txn_crash(tx); }
     bn := A.alloc_num(ba, mx / 8);
     s1 := s;
     mc1 := mc;
@@ -410,13 +404,13 @@ module InodeFs[C: InodeClient] {
       mm1 := mm[id(data_bit_addr(bn)) := v];
       if (used) {
         fold AnyNum.p(bn);
-        crash with { J.txn_crash(tx, l, sh, s1, mc1, mm1, mg1); }
+        crash with { J.txn_crash(tx); }
         A.free_num(ba, bn, mx / 8);
       } else {
         ok := true;
       }
     }
-    crash with { J.txn_crash(tx, l, sh, s1, mc1, mm1, mg1); }
+    crash with { J.txn_crash(tx); }
   }
 
   // allocateTo: a clear bit, which the transaction sets.
@@ -453,7 +447,7 @@ module InodeFs[C: InodeClient] {
       x, mc1, mg1 := J.write_bit(tx, data_bit_addr(bn), true);
       mm1 := mm2[id(data_bit_addr(bn)) := x];
     }
-    crash with { J.txn_crash(tx, l, sh, s1, mc1, mm1, mg1); }
+    crash with { J.txn_crash(tx); }
   }
 
   // free (a keyword here): clears the bit, and gives the number back to the allocator.
@@ -477,16 +471,16 @@ module InodeFs[C: InodeClient] {
     v, mc1, mg1 := J.write_bit(tx, data_bit_addr(bn), false);
     ghost val s1: Set[Int] := s ++ {id(data_bit_addr(bn))};
     ghost val mm1: Map[Int, Int] := mm[id(data_bit_addr(bn)) := 0];
-    crash with { J.txn_crash(tx, l, sh, s1, mc1, mm1, mg1); }
+    crash with { J.txn_crash(tx); }
     val mx: Int := get_max(fs);
     if (0 < bn && bn < mx) {
-      crash with { J.txn_crash(tx, l, sh, s1, mc1, mm1, mg1); }
+      crash with { J.txn_crash(tx); }
       val ba: Ref := get_balloc(fs);
       fold AnyNum.p(bn);
-      crash with { J.txn_crash(tx, l, sh, s1, mc1, mm1, mg1); }
+      crash with { J.txn_crash(tx); }
       A.free_num(ba, bn, mx / 8);
     }
-    crash with { J.txn_crash(tx, l, sh, s1, mc1, mm1, mg1); }
+    crash with { J.txn_crash(tx); }
   }
 
   // Size: the inode's size, read in a transaction of its own.
@@ -508,7 +502,7 @@ module InodeFs[C: InodeClient] {
     ghost var mc1: Map[Int, Int];
     ghost var g1: Map[Int, C.G];
     i, s1, mc1, m, g1 := get_inode(fs, tx, ino);
-    crash with { J.txn_crash(tx, l, sh, s1, mc1, m, g1); }
+    crash with { J.txn_crash(tx); }
     val md: Inodes.Meta := MemInodes.meta(i);
     sz := md.sz;
     C.read_only(s1, mc1, g1);

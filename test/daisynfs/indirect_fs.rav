@@ -1842,7 +1842,7 @@ module IndFs {
       }
       focus(ino, s1, mc1, mm1, mg1, st1);
     !}
-    crash with { J.txn_crash(tx, l, sh, s1, mc1, mm1, mg1); }
+    crash with { J.txn_crash(tx); }
   }
 
   // finishInode: writes the current inode back.
@@ -1871,7 +1871,7 @@ module IndFs {
     {!
       unfocus(ino, s, mc, mm, mg, st, mm1);
     !}
-    crash with { J.txn_crash(tx, l, sh, s, mc, mm1, mg); }
+    crash with { J.txn_crash(tx); }
   }
 
   // finishInodeReadonly: the current inode, unchanged, is no longer current.
@@ -1930,7 +1930,7 @@ module IndFs {
     !}
     i, s1, mc1, mm1, mg1 := Fs.get_inode(fs, tx, ino);
     inode_tree(s1, mc1, mg1, ino);
-    crash with { J.txn_crash(tx, l, sh, s1, mc1, mm1, mg1); }
+    crash with { J.txn_crash(tx); }
   }
 
   // read_: the block at the index x of the inode ino, of value iv.
@@ -1960,7 +1960,7 @@ module IndFs {
     ghost var mm2: Map[Int, Int] := mm;
     ghost var mg2: Map[Int, FsClient.G] := mg;
     if (x.off.ilevel == 0) {
-      crash with { J.txn_crash(tx, l, sh, s, mc, mm, mg); }
+      crash with { J.txn_crash(tx); }
       bn := MemInodes.get_blk(i, x.k);
       assert bn == to_blkno(iv, tb(mg, ino), x);
     } else {
@@ -1968,7 +1968,7 @@ module IndFs {
       var ib: Ref;
       ib, s2, mc2, mm2, mg2 :=
         read_(fs, tx, idx_parent(x), i, ino);
-      crash with { J.txn_crash(tx, l, sh, s2, mc2, mm2, mg2); }
+      crash with { J.txn_crash(tx); }
       bn := IndBlocks.decode_one(ib, off_child(x.off).j);
       {!
         if (to_blkno(iv, tb(mg, ino), idx_parent(x)) == 0) {
@@ -1989,7 +1989,7 @@ module IndFs {
         agree_block(s1, mc1, mg1, ino, bn);
       }
     !}
-    crash with { J.txn_crash(tx, l, sh, s1, mc1, mm1, mg1); }
+    crash with { J.txn_crash(tx); }
   }
 
   // read: the data block at the data index x.
@@ -2014,7 +2014,7 @@ module IndFs {
   {
     b, s1, mc1, mm1, mg1 :=
       read_(fs, tx, x, i, ino);
-    crash with { J.txn_crash(tx, l, sh, s1, mc1, mm1, mg1); }
+    crash with { J.txn_crash(tx); }
   }
 
   // Dafny's ValidCache: a cached lookup is of the current inode at the level above the
@@ -2130,7 +2130,7 @@ module IndFs {
     mg1 := mg;
     tree_blk(ino, s, mc, mm, mg, st, x);
     if (x.off.ilevel == 0) {
-      crash with { J.txn_crash(tx, l, sh, s, mc, mm, mg); }
+      crash with { J.txn_crash(tx); }
       bn := MemInodes.get_blk(i, x.k);
     } else {
       IndirectPos.parent_valid(mk_pos(ino, x));
@@ -2153,11 +2153,11 @@ module IndFs {
           Fs.get_data_block(fs, tx, ib, j, l, sh, w, a, max, s2, mc2, mm2, mg2);
         lock_data(ino, s2, mc2, mm2, mg2, st, ib, s1, mc1, mm1, mg1);
         unchanged_trans(s, s, mm, mg, st, s2, mm2, mg2, st, s1, mm1, mg1, st);
-        crash with { J.txn_crash(tx, l, sh, s1, mc1, mm1, mg1); }
+        crash with { J.txn_crash(tx); }
         bn := IndBlocks.decode_one(pb, off_child(x.off).j);
       }
     }
-    crash with { J.txn_crash(tx, l, sh, s1, mc1, mm1, mg1); }
+    crash with { J.txn_crash(tx); }
   }
   // allocateRootMetadata: a zero block as the k-th block of the current inode, in place
   // of 0; ok if there was a free one.
@@ -2204,7 +2204,7 @@ module IndFs {
         set_bit(ino, s2, mc2, mm3, mg2, st, b0, mm2);
         unchanged_trans(s, s, mm, mg, st, s2, mm3, mg2, st, s2, mm2, mg2, st);
         ghost val d: Int := FsState.da(b0);
-        crash with { J.txn_crash(tx, l, sh, s2, mc2, mm2, mg2); }
+        crash with { J.txn_crash(tx); }
         val zb: Ref := Bytes.new_bytes(4096);
         mc1, mg1 := Fs.write_data_block(fs, tx, b0, zb, FsTree.zero_block(), j, l, sh, w,
                                         a, max, s2, mc2, mm2, mg2);
@@ -2212,7 +2212,7 @@ module IndFs {
         mm1 := mm2[d := J.ObjBytes.of_bytes(FsTree.zero_block())];
         write_unused(ino, s2, mc2, mm2, mg2, st, b0, s1, mc1, mm1, mg1);
         unchanged_trans(s, s, mm, mg, st, s2, mm2, mg2, st, s1, mm1, mg1, st);
-        crash with { J.txn_crash(tx, l, sh, s1, mc1, mm1, mg1); }
+        crash with { J.txn_crash(tx); }
         MemInodes.set_blk(i, k, b0);
         link_root(ino, s1, mc1, mm1, mg1, st, k, b0);
         st1 := set_root(st, inode_id(ino), k, b0);
@@ -2220,7 +2220,7 @@ module IndFs {
         bn := b0;
       }
     }
-    crash with { J.txn_crash(tx, l, sh, s1, mc1, mm1, mg1); }
+    crash with { J.txn_crash(tx); }
   }
   // allocateIndirectMetadata: a zero block at the index x of the current inode, in
   // place of 0, written in the block ib at the parent index, whose contents pb holds; ok
@@ -2274,7 +2274,7 @@ module IndFs {
         set_bit(ino, s2, mc2, mm3, mg2, st, b0, mm2);
         unchanged_trans(s, s, mm, mg, st, s2, mm3, mg2, st, s2, mm2, mg2, st);
         ghost val d: Int := FsState.da(b0);
-        crash with { J.txn_crash(tx, l, sh, s2, mc2, mm2, mg2); }
+        crash with { J.txn_crash(tx); }
         val zb: Ref := Bytes.new_bytes(4096);
         ghost var s3: Set[Int] := s2 ++ {d};
         ghost var mc3: Map[Int, Int];
@@ -2285,7 +2285,7 @@ module IndFs {
           mm2[d := J.ObjBytes.of_bytes(FsTree.zero_block())];
         write_unused(ino, s2, mc2, mm2, mg2, st, b0, s3, mc3, mm4, mg3);
         unchanged_trans(s, s, mm, mg, st, s2, mm2, mg2, st, s3, mm4, mg3, st);
-        crash with { J.txn_crash(tx, l, sh, s3, mc3, mm4, mg3); }
+        crash with { J.txn_crash(tx); }
         IndBlocks.modify_one(pb, off_child(x.off).j, b0);
         ghost val pd1: Seq[Int] :=
           Collections.splice(pd, off_child(x.off).j * 8, IntEncoding.le_enc64(b0));
@@ -2345,7 +2345,7 @@ module IndFs {
       bn := cbn;
       ok := bn != 0;
     } else if (x.off.ilevel == 0) {
-      crash with { J.txn_crash(tx, l, sh, s, mc, mm, mg); }
+      crash with { J.txn_crash(tx); }
       bn := MemInodes.get_blk(i, x.k);
       if (bn != 0) {
         ok := true;
@@ -2353,7 +2353,7 @@ module IndFs {
         ok, bn, st1, s1, mc1, mm1, mg1 :=
           allocate_root(fs, tx, x.k, i, ino);
         unfold BlknoCache.cache(c, v);
-        crash with { J.txn_crash(tx, l, sh, s1, mc1, mm1, mg1); }
+        crash with { J.txn_crash(tx); }
         c.BlknoCache.ok := false;
         v1 := BlknoCache.mk_val(v.at, v.num, v.buf, false, v.d);
         fold BlknoCache.cache(c, v1);
@@ -2428,18 +2428,18 @@ module IndFs {
           ok, bn, st1, s1, mc1, mm1, mg1 := allocate_indirect(fs, tx, x, ib, pb, ino,
             zero_lookup(mm4, ib), st2, j, l, sh, w, a, max, s4, mc4, mm4, mg4);
           unchanged_trans(s, s, mm, mg, st, s4, mm4, mg4, st2, s1, mm1, mg1, st1);
-          crash with { J.txn_crash(tx, l, sh, s1, mc1, mm1, mg1); }
+          crash with { J.txn_crash(tx); }
           c.BlknoCache.ok := false;
-          crash with { J.txn_crash(tx, l, sh, s1, mc1, mm1, mg1); }
+          crash with { J.txn_crash(tx); }
           val bs0: Ref := Bytes.new_bytes(0);
-          crash with { J.txn_crash(tx, l, sh, s1, mc1, mm1, mg1); }
+          crash with { J.txn_crash(tx); }
           c.BlknoCache.bs := bs0;
           v1 := BlknoCache.mk_val(v4.at, v4.num, bs0, false, Bytes.repeat(0, 0));
           fold BlknoCache.cache(c, v1);
         }
       }
     }
-    crash with { J.txn_crash(tx, l, sh, s1, mc1, mm1, mg1); }
+    crash with { J.txn_crash(tx); }
   }
   // write, without the cache: d at the data index x of the current inode; ok if there
   // were blocks for it.
@@ -2497,7 +2497,7 @@ module IndFs {
       changed_trans(s, s, mm, mg, st, s2, mm2, mg2, st1, s1, mm1, mg1, st1,
                     inode_id(ino), x, d);
     }
-    crash with { J.txn_crash(tx, l, sh, s1, mc1, mm1, mg1); }
+    crash with { J.txn_crash(tx); }
   }
 
   // zeroOutDirect: the off-th direct block of the current inode becomes zero.
@@ -2529,7 +2529,7 @@ module IndFs {
     mg1 := mg;
     ghost val cur: Int := inode_id(ino);
     tree_blk(ino, s, mc, mm, mg, st, from_inode(off));
-    crash with { J.txn_crash(tx, l, sh, s, mc, mm, mg); }
+    crash with { J.txn_crash(tx); }
     val bn: Int := MemInodes.get_blk(i, off);
     if (bn == 0) {
     } else {
@@ -2539,7 +2539,7 @@ module IndFs {
       mm1 := mm[t := 0];
       ghost val mm2: Map[Int, Int] := t in s ? mm : mm[t := mc1[t]];
       lock_bit(ino, s, mc, mm, mg, st, bn, s1, mc1, mm2, mg1);
-      crash with { J.txn_crash(tx, l, sh, s1, mc1, mm1, mg1); }
+      crash with { J.txn_crash(tx); }
       MemInodes.set_blk(i, off, 0);
       ghost val st2: FsState.St := unset_root(st, cur, off);
       unlink_root(ino, s1, mc1, mm2, mg1, st, off);
@@ -2550,7 +2550,7 @@ module IndFs {
       changed_then(s, s, mm, mg, st, s1, mm2, mg1, st2, s1, mm1, mg1, st1, cur,
                    from_inode(off), FsTree.zero_block());
     }
-    crash with { J.txn_crash(tx, l, sh, s1, mc1, mm1, mg1); }
+    crash with { J.txn_crash(tx); }
   }
 
   // zeroOutIndirectWithParent: the block at the data index x of the current inode
@@ -2599,7 +2599,7 @@ module IndFs {
     IndirectPos.parent_valid(mk_pos(ino, x));
     tree_blk(ino, s, mc, mv, mg, st, x);
     virt_block(mm, ibn, pd);
-    crash with { J.txn_crash(tx, l, sh, s, mc, mm, mg); }
+    crash with { J.txn_crash(tx); }
     val child: Int := IndBlocks.decode_one(ib, jx);
     if (child == 0) {
     } else {
@@ -2610,7 +2610,7 @@ module IndFs {
       ghost val mm2: Map[Int, Int] := t in s ? mm : mm[t := mc1[t]];
       ghost val mv2: Map[Int, Int] := virt(mm2, ibn, pd);
       lock_bit(ino, s, mc, mv, mg, st, child, s1, mc1, mv2, mg1);
-      crash with { J.txn_crash(tx, l, sh, s1, mc1, mm1, mg1); }
+      crash with { J.txn_crash(tx); }
       IndBlocks.modify_one(ib, jx, 0);
       pd1 := ib.Bytes.bytes;
       ghost val mv3: Map[Int, Int] := virt(mm2, ibn, pd1);
@@ -2632,7 +2632,7 @@ module IndFs {
           cur_blkno(ino, s1, mv3, mg1, st, z);
       }
     }
-    crash with { J.txn_crash(tx, l, sh, s1, mc1, mm1, mg1); }
+    crash with { J.txn_crash(tx); }
   }
 
   // readParent: the block number at the parent of the index x of the current inode,
@@ -2675,7 +2675,7 @@ module IndFs {
     mm1 := mm2;
     mg1 := mg2;
     if (ibn == 0) {
-      crash with { J.txn_crash(tx, l, sh, s2, mc2, mm2, mg2); }
+      crash with { J.txn_crash(tx); }
       ib := Bytes.new_bytes(0);
     } else {
       tree_blk(ino, s2, mc2, mm2, mg2, st, idx_parent(x));
@@ -2685,7 +2685,7 @@ module IndFs {
       unchanged_trans(s, s, mm, mg, st, s2, mm2, mg2, st, s1, mm1, mg1, st);
       used_blk(ino, s1, mc1, mm1, mg1, st, ibn);
     }
-    crash with { J.txn_crash(tx, l, sh, s1, mc1, mm1, mg1); }
+    crash with { J.txn_crash(tx); }
   }
 
   // zeroOutIndirect: the block at the data index x of the current inode, below the
@@ -2747,7 +2747,7 @@ module IndFs {
       s1 := s3;
       mm1 := virt(mm3, ibn, pd1);
     }
-    crash with { J.txn_crash(tx, l, sh, s1, mc1, mm1, mg1); }
+    crash with { J.txn_crash(tx); }
   }
 
   // zeroOut: the block at the logical block address off of the current inode becomes
@@ -2812,7 +2812,7 @@ module IndFs {
     ghost val cur: Int := inode_id(ino);
     val k: Int := x.k;
     tree_blk(ino, s, mc, mm, mg, st, x);
-    crash with { J.txn_crash(tx, l, sh, s, mc, mm, mg); }
+    crash with { J.txn_crash(tx); }
     val bn: Int := MemInodes.get_blk(i, k);
     if (bn != 0) {
       ghost val t: Int := FsState.ba(bn);
@@ -2821,7 +2821,7 @@ module IndFs {
       mm1 := mm[t := 0];
       ghost val mm2: Map[Int, Int] := t in s ? mm : mm[t := mc1[t]];
       lock_bit(ino, s, mc, mm, mg, st, bn, s1, mc1, mm2, mg1);
-      crash with { J.txn_crash(tx, l, sh, s1, mc1, mm1, mg1); }
+      crash with { J.txn_crash(tx); }
       MemInodes.set_blk(i, k, 0);
       assert forall z: Idx :: {cur_blkno(ino, s1, mm2, mg1, st, z)}
         idx_valid(z) && z.k == k && z.off.ilevel == 1 ==>
@@ -2849,7 +2849,7 @@ module IndFs {
           cur_blkno(ino, s1, mm2, mg1, st2, z);
       }
     }
-    crash with { J.txn_crash(tx, l, sh, s1, mc1, mm1, mg1); }
+    crash with { J.txn_crash(tx); }
   }
 
   // zeroOutIntermediateIndirectWithParent: the block at the index x of the current
@@ -2891,7 +2891,7 @@ module IndFs {
     FsState.objs_apart(FsState.da(ibn));
     IndirectPos.parent_valid(mk_pos(ino, x));
     tree_blk(ino, s, mc, mm, mg, st, x);
-    crash with { J.txn_crash(tx, l, sh, s, mc, mm, mg); }
+    crash with { J.txn_crash(tx); }
     val child: Int := IndBlocks.decode_one(ib, jx);
     if (child != 0) {
       ghost val t: Int := FsState.ba(child);
@@ -2902,7 +2902,7 @@ module IndFs {
       ghost val mmf: Map[Int, Int] := mm[t := 0];
       ghost val mm2: Map[Int, Int] := t in s ? mm : mm[t := mc2[t]];
       lock_bit(ino, s, mc, mm, mg, st, child, s1, mc2, mm2, mg2);
-      crash with { J.txn_crash(tx, l, sh, s1, mc2, mmf, mg2); }
+      crash with { J.txn_crash(tx); }
       IndBlocks.modify_one(ib, jx, 0);
       ghost val pd1: Seq[Int] := ib.Bytes.bytes;
       mc1, mg1 :=
@@ -2930,7 +2930,7 @@ module IndFs {
           cur_blkno(ino, s1, mm3, mg2, st, z);
       }
     }
-    crash with { J.txn_crash(tx, l, sh, s1, mc1, mm1, mg1); }
+    crash with { J.txn_crash(tx); }
   }
 
   // zeroOutIndirectPointer: the block at the index x of the current inode, not a data
@@ -2976,7 +2976,7 @@ module IndFs {
         unchanged_trans(s, s, mm, mg, st, s2, mm2, mg2, st, s1, mm1, mg1, st1);
       }
     }
-    crash with { J.txn_crash(tx, l, sh, s1, mc1, mm1, mg1); }
+    crash with { J.txn_crash(tx); }
   }
 
   // zeroIndirectIfPossible: the block at the index x of the current inode, not a data
@@ -3027,7 +3027,7 @@ module IndFs {
       mc1 := mc3;
       mm1 := mm3;
       mg1 := mg3;
-      crash with { J.txn_crash(tx, l, sh, s3, mc3, mm3, mg3); }
+      crash with { J.txn_crash(tx); }
       val is_zero: Bool := ByteHelpers.is_zero(bs);
       if (is_zero) {
         ghost val d: Seq[Int] := FsView.data_at(mm3, bn);
@@ -3050,7 +3050,7 @@ module IndFs {
         unchanged_trans(s, s, mm, mg, st, s3, mm3, mg3, st, s1, mm1, mg1, st1);
       }
     }
-    crash with { J.txn_crash(tx, l, sh, s1, mc1, mm1, mg1); }
+    crash with { J.txn_crash(tx); }
   }
 
   // zeroIndirectBlockRange (and its primed version): the data blocks of the current
@@ -3162,7 +3162,7 @@ module IndFs {
       unchanged_kept(s2, s2, mm3, mg2, st2, s1, mm1, mg1, st1, cur, flat(x0));
       kept_trans(s, s, mm, mg, st, s2, mm3, mg2, st2, s1, mm1, mg1, st1, cur, flat(x0));
     }
-    crash with { J.txn_crash(tx, l, sh, s1, mc1, mm1, mg1); }
+    crash with { J.txn_crash(tx); }
   }
 
   // checkZeroAt: how far the data of the current inode are zero from the logical block
@@ -3238,7 +3238,7 @@ module IndFs {
         }
       }
     }
-    crash with { J.txn_crash(tx, l, sh, s1, mc1, mm1, mg1); }
+    crash with { J.txn_crash(tx); }
   }
 
   // checkZero: whether the data of the current inode are zero from the logical block
@@ -3312,7 +3312,7 @@ module IndFs {
         end := new_end;
       }
     }
-    crash with { J.txn_crash(tx, l, sh, s1, mc1, mm1, mg1); }
+    crash with { J.txn_crash(tx); }
   }
 
   // zeroFrom: the data of the current inode from the logical block address off to
@@ -3409,6 +3409,6 @@ module IndFs {
       }
     }
     done := !stop;
-    crash with { J.txn_crash(tx, l, sh, s1, mc1, mm1, mg1); }
+    crash with { J.txn_crash(tx); }
   }
 }

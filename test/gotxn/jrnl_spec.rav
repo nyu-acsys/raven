@@ -142,8 +142,9 @@ module JrnlSpec[K: KindSchema, C: TxnClient] {
     own(tx.locked, Locked.full(LockSet.set(s)))
   }
 
-  lemma txn_crash(tx: Ref, l: Ref, sh: Map[Int, Ref], s: Set[Int], mc: Map[Int, Int],
-                  mm: Map[Int, Int], mg: Map[Int, C.G])
+  lemma txn_crash(tx: Ref, implicit ghost l: Ref, implicit ghost sh: Map[Int, Ref],
+                  implicit ghost s: Set[Int], implicit ghost mc: Map[Int, Int],
+                  implicit ghost mm: Map[Int, Int], implicit ghost mg: Map[Int, C.G])
     requires txn_rep(tx, l, sh, s, mc, mm, mg)
     ensures forall k: Int :: k in s ==> crash(k)
   {
@@ -231,9 +232,9 @@ module JrnlSpec[K: KindSchema, C: TxnClient] {
     v := r;
     fpu(tx, locked, Locked.full(LockSet.set(s)), Locked.full(LockSet.set(s ++ {id(a)})));
     fold txn_core(tx, l, sh, s ++ {id(a)}, mc1, mm[id(a) := v]);
-    crash with { txn_crash(tx, l, sh, s ++ {id(a)}, mc1, mm[id(a) := v], mg1); }
+    crash with { txn_crash(tx); }
     buf := new(Bytes.bytes: obj_bytes(r, flat(a.blkno, a.off)));
-    crash with { txn_crash(tx, l, sh, s ++ {id(a)}, mc1, mm[id(a) := v], mg1); }
+    crash with { txn_crash(tx); }
   }
 
   proc read_bit(tx: Ref, a: Addr, implicit ghost l: Ref, implicit ghost sh: Map[Int, Ref],
@@ -256,7 +257,7 @@ module JrnlSpec[K: KindSchema, C: TxnClient] {
     b, v, mc1, mg1 := T.read_buf_bit(t, a.blkno, a.off, l, sh, s, mc, mm, mg, w);
     fpu(tx, locked, Locked.full(LockSet.set(s)), Locked.full(LockSet.set(s ++ {id(a)})));
     fold txn_core(tx, l, sh, s ++ {id(a)}, mc1, mm[id(a) := v]);
-    crash with { txn_crash(tx, l, sh, s ++ {id(a)}, mc1, mm[id(a) := v], mg1); }
+    crash with { txn_crash(tx); }
   }
 
   // Write: the bytes d to the object at a, which takes them from bs.
@@ -277,7 +278,7 @@ module JrnlSpec[K: KindSchema, C: TxnClient] {
       T.Locks.shard_inv(sh[k % T.Locks.nshards], k % T.Locks.nshards)[k]
     crashes forall k: Int :: k in s ==> crash(k)
   {
-    crash with { txn_crash(tx, l, sh, s, mc, mm, mg); }
+    crash with { txn_crash(tx); }
     val n: Int := Bytes.len(bs);
     val bd: Seq[Int] := bs.Bytes.bytes;
     unfold txn_core(tx, l, sh, s, mc, mm);
@@ -285,9 +286,9 @@ module JrnlSpec[K: KindSchema, C: TxnClient] {
     mc1, mg1 := T.overwrite(t, a.blkno, a.off, n * 8, of_bytes(bd), l, sh, s, mc, mm, mg);
     fpu(tx, locked, Locked.full(LockSet.set(s)), Locked.full(LockSet.set(s ++ {id(a)})));
     fold txn_core(tx, l, sh, s ++ {id(a)}, mc1, mm[id(a) := of_bytes(d)]);
-    crash with { txn_crash(tx, l, sh, s ++ {id(a)}, mc1, mm[id(a) := of_bytes(d)], mg1); }
+    crash with { txn_crash(tx); }
     bs.Bytes.bytes := [];
-    crash with { txn_crash(tx, l, sh, s ++ {id(a)}, mc1, mm[id(a) := of_bytes(d)], mg1); }
+    crash with { txn_crash(tx); }
   }
 
   proc write_bit(tx: Ref, a: Addr, b: Bool, implicit ghost l: Ref,
@@ -310,7 +311,7 @@ module JrnlSpec[K: KindSchema, C: TxnClient] {
     v, mc1, mg1 := T.overwrite_bit(t, a.blkno, a.off, b, l, sh, s, mc, mm, mg);
     fpu(tx, locked, Locked.full(LockSet.set(s)), Locked.full(LockSet.set(s ++ {id(a)})));
     fold txn_core(tx, l, sh, s ++ {id(a)}, mc1, mm[id(a) := v]);
-    crash with { txn_crash(tx, l, sh, s ++ {id(a)}, mc1, mm[id(a) := v], mg1); }
+    crash with { txn_crash(tx); }
   }
 
   // Commit: the client's step from mc to mm if ok, and the locks released.
