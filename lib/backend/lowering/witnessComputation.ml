@@ -631,6 +631,11 @@ let push_map_existential (map_var : var_decl) (e : expr) : expr option =
         match body with
         | Expr.App (Impl, [ c; b ], attr) when not (occurs c) ->
             Expr.App (Impl, [ c; under_guards key b ], attr)
+        (* Another map's entries, moved here before: this one's join them. *)
+        | Expr.Binder (Exists, entries, trgs, b, attr)
+          when not (List.exists (List.concat trgs) ~f:occurs) ->
+            let b, _ = read_entries ~map_var ~key ~entry b in
+            Expr.Binder (Exists, entries @ [ entry ], trgs, b, attr)
         | _ ->
             let body, _ = read_entries ~map_var ~key ~entry body in
             Expr.mk_binder ~loc:(Expr.to_loc body) Exists [ entry ] body

@@ -29,3 +29,29 @@ proc written(n: Int, m: Map[Int, Int])
 {
   loc(0).f := 7;
 }
+
+field g: Int
+
+// Two maps read under the same quantifier.
+pred pairs(n: Int) {
+  exists r: Map[Int, Int], q: Map[Int, Int] ::
+    (forall i: Int :: 0 <= i < n ==> own(loc(i).f, r[i]) && own(loc(i).g, q[i]))
+}
+
+proc fold_pairs(n: Int, m: Map[Int, Int], k: Map[Int, Int])
+  requires forall i: Int :: 0 <= i < n ==> own(loc(i).f, m[i]) && own(loc(i).g, k[i])
+  ensures pairs(n)
+{
+  fold pairs(n);
+}
+
+proc take_pairs(n: Int, implicit ghost r: Map[Int, Int], implicit ghost q: Map[Int, Int])
+  requires forall i: Int :: 0 <= i < n ==> own(loc(i).f, r[i]) && own(loc(i).g, q[i])
+  ensures forall i: Int :: 0 <= i < n ==> own(loc(i).f, r[i]) && own(loc(i).g, q[i])
+{}
+
+proc call_pairs(n: Int, m: Map[Int, Int], k: Map[Int, Int])
+  requires forall i: Int :: 0 <= i < n ==> own(loc(i).f, m[i]) && own(loc(i).g, k[i])
+{
+  take_pairs(n);
+}
