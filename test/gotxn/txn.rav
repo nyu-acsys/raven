@@ -2,21 +2,25 @@
 // locks each object it touches, by its flat id, in the lock map of lockmap.rav, lifts the
 // object into its journal operation, and releases all locks after the commit.
 //
-// The specification follows Perennial's: a lock protects its object's durable points-to
-// together with the client's predicate `ex(a, v)` of the object's value, and so does
-// its crash part. A transaction keeps both for the objects it holds, with their committed
-// values mc and its modified values mm. Perennial's commit takes the client's update from
-// the predicates at mc to those at mm; here it is the client's lemma `commit_step`, which
-// a permission `step(s, mc, mm, mg)` licenses and which may open the invariants `step`
-// depends on. The client may also lend a part `lent(a, v, g)` of its resources to the
-// code holding the lock, which keeps it at the committed value and gives it back at the
-// commit; the transaction tracks the client's ghost values g of the objects it holds, so
-// that what the code learns from them stays known. A client lending nothing has
+// The specification follows Perennial's: each object's durable points-to, with the
+// client's predicate `ex(a, v)` of its value and the part `lent(a, v, g)` with the
+// client's ghost value g, is in a crash borrow, whose crash part the borrow's creator
+// keeps; a lock protects exclusive access to its object's borrow, Perennial's
+// modify_token, which fixes the committed value v and the ghost value g. A transaction
+// keeps the access of the objects it holds, with their committed values mc and ghost
+// values mg, its modified values mm, and the client's facts `facts(s, mc, mg)` about
+// the held objects' parts. It opens the borrows only around a read that misses and around
+// the commit, whose crash conditions cover them. Perennial's commit takes the client's
+// update from the predicates at mc to those at mm; here it is the client's lemma
+// `commit_step`, which a permission `step(s, mc, mm, mg)` licenses and which may open
+// the invariants `step` depends on. A client with trivial `lent` parts and facts has
 // Perennial's specification.
 //
-// Init is a recovery procedure from the log's crash state and the locks' crash parts.
-// Flush and NDirty, which Perennial leaves unspecified, are only safe. A bit object's data
-// is its bit rather than a byte holding it.
+// Init is a recovery procedure from the log's crash state and the objects' crash parts.
+// Flush and NDirty, which Perennial leaves unspecified, are only safe. A bit object's
+// data is its bit rather than a byte holding it.
+//
+// Assumed, besides the models of jrnl.rav: the allocation of a borrow's ghost state.
 
 include "jrnl.rav"
 include "lockmap.rav"
@@ -25,8 +29,7 @@ interface TxnClient {
   // The client's ghost values of objects.
   type G
 
-  // The resources of an object with value v that the transaction keeps, and those with
-  // the ghost value g that it lends.
+  // The resources of an object with value v, and those with the ghost value g.
   durable pred ex(a: Int, v: Int)
   durable pred lent(a: Int, v: Int, g: G)
 
@@ -42,9 +45,19 @@ interface TxnClient {
     ensures done(s, mc, mm, mg)
     ensures forall a: Int :: a in s ==> ex(a, mm[a]) && lent(a, mm[a], mg1[a])
     opens step(s, mc, mm, mg)
+
+  // What the resources of the objects s at the values mc and ghost values mg tell: a
+  // transaction knows it of the objects it holds.
+  func facts(s: Set[Int], mc: Map[Int, Int], mg: Map[Int, G]) returns (r: Bool)
+
+  lemma learn(s: Set[Int], mc: Map[Int, Int], mg: Map[Int, G])
+    requires forall a: Int :: a in s ==> ex(a, mc[a]) && lent(a, mc[a], mg[a])
+    ensures forall a: Int :: a in s ==> ex(a, mc[a]) && lent(a, mc[a], mg[a])
+    ensures facts(s, mc, mg)
 }
 
-// The locks' resources: Perennial's twophase_linv.
+// The objects' crash borrows, and the locks' resources: Perennial's twophase_crash_inv
+// and twophase_linv.
 module Blocks[K: KindSchema, C: TxnClient] : AddrResource {
   module Objs = Objs[K]
   module Jrnl = Jrnl[K]
@@ -54,28 +67,263 @@ module Blocks[K: KindSchema, C: TxnClient] : AddrResource {
     Objs.obj(a)
   }
 
-  pred res(a: Int) {
-    exists v: Int, g: C.G :: dpt(a, v) && C.ex(a, v) && C.lent(a, v, g)
+  // The ghost state of the borrows e: by object, the committed value, the client's ghost
+  // value, and whether the borrow is lent; the lent flags, and the creator's token.
+  module Slots = Library.Cells[Ref]
+
+  inline func slot(e: Ref, a: Int) returns (r: Ref) {
+    Slots.loc(e, a)
+  }
+
+  ghost field av: Int
+  ghost field ag: C.G
+  ghost field ln: Bool
+  ghost field out: Map[Int, Bool]
+  ghost field tok: Bool
+
+  free proc alloc()
+    returns (e: Ref)
+    ensures own(e.out, { a: Int :: false }) && own(e.tok, true)
+    ensures forall a: Int :: {slot(e, a)}
+      own(slot(e, a).av, 0) && (exists g: C.G :: own(slot(e, a).ag, g)) &&
+      own(slot(e, a).ln, false)
+
+  // An object's borrowed resources at value v and ghost value g, and its crash part.
+  durable pred contents(a: Int, v: Int, g: C.G) {
+    dpt(a, v) && C.ex(a, v) && C.lent(a, v, g)
   }
 
   durable pred crash(a: Int) {
-    exists v: Int, g: C.G :: dpt(a, v) && C.ex(a, v) && C.lent(a, v, g)
+    exists v: Int, g: C.G :: contents(a, v, g)
   }
 
-  lemma res_crash(a: Int)
-    requires covered(a) && res(a)
-    ensures crash(a)
-  {
-    unfold res(a);
-    fold crash(a);
+  inline pred tokens(e: Ref, a: Int, v: Int, g: C.G) {
+    own(slot(e, a).av, v, 0.5) && own(slot(e, a).ag, g, 0.5) &&
+    own(slot(e, a).ln, false, 0.5)
   }
 
-  lemma crash_res(a: Int)
-    requires crash(a)
-    ensures res(a)
+  // Exclusive access to object a's borrow, at v and g: Perennial's modify_token.
+  pred access(e: Ref, a: Int; v: Int, g: C.G) {
+    tokens(e, a, v, g)
+  }
+
+  pred res(e: Ref, a: Int) {
+    exists v: Int, g: C.G :: access(e, a, v, g)
+  }
+
+  // Object a's ghost state while its holder borrows it.
+  inline pred held(e: Ref, a: Int, v: Int, g: C.G) {
+    own(slot(e, a).av, v) && own(slot(e, a).ag, g) && own(slot(e, a).ln, true, 0.5)
+  }
+
+  inv bor(e: Ref)
+    crashes forall a: Int :: covered(a) ==> crash(a) with e.tok lent e.out
+    with {
+      ghost var o: Map[Int, Bool];
+      o :| own(e.out, o);
+      ghost var vm: Map[Int, Int];
+      ghost var gm: Map[Int, C.G];
+      vm, gm :| forall a: Int :: {slot(e, a)} covered(a) && !o[a] ==>
+        own(slot(e, a).av, vm[a], 0.5) && own(slot(e, a).ag, gm[a], 0.5);
+      crash_from(o, vm, gm);
+    }
   {
-    unfold crash(a);
-    fold res(a);
+    exists o: Map[Int, Bool], vm: Map[Int, Int], gm: Map[Int, C.G] ::
+      own(e.out, o) &&
+      (forall a: Int :: {slot(e, a)} covered(a) ==> own(slot(e, a).ln, o[a], 0.5)) &&
+      (forall a: Int :: {slot(e, a)} covered(a) && !o[a] ==>
+         contents(a, vm[a], gm[a]) &&
+         own(slot(e, a).av, vm[a], 0.5) && own(slot(e, a).ag, gm[a], 0.5))
+  }
+
+  // The crash parts of the covered objects that are not lent, at values vm and gm.
+  lemma crash_from(o: Map[Int, Bool], vm: Map[Int, Int], gm: Map[Int, C.G])
+    requires forall a: Int :: covered(a) && !o[a] ==> contents(a, vm[a], gm[a])
+    ensures forall a: Int :: covered(a) && !o[a] ==> crash(a)
+  {
+    assert forall a: Int :: covered(a) && !o[a] ==> crash(a)
+      requires contents(a, vm[a], gm[a])
+      with {
+      fold crash(a)[v := vm[a], g := gm[a]];
+    }
+  }
+
+  // The crash parts of the objects ks at values vm and gm.
+  lemma crash_at(ks: Set[Int], vm: Map[Int, Int], gm: Map[Int, C.G])
+    requires forall a: Int :: a in ks ==> contents(a, vm[a], gm[a])
+    ensures forall a: Int :: a in ks ==> crash(a)
+  {
+    assert forall a: Int :: a in ks ==> crash(a)
+      requires contents(a, vm[a], gm[a])
+      with {
+      fold crash(a)[v := vm[a], g := gm[a]];
+    }
+  }
+
+  // The client's facts about the objects ks, from their borrows.
+  lemma learn_facts(e: Ref, ks: Set[Int], mc: Map[Int, Int], mg: Map[Int, C.G])
+    requires bor(e)
+    requires forall a: Int :: {covered(a)} a in ks ==> covered(a)
+    requires forall a: Int :: {slot(e, a)} a in ks ==> access(e, a, mc[a], mg[a])
+    ensures bor(e)
+    ensures forall a: Int :: {slot(e, a)} a in ks ==> access(e, a, mc[a], mg[a])
+    ensures C.facts(ks, mc, mg)
+  {
+    assert forall a: Int :: {slot(e, a)} a in ks ==> tokens(e, a, mc[a], mg[a])
+      requires access(e, a, mc[a], mg[a])
+      with {
+      unfold access(e, a, mc[a], mg[a]);
+    }
+    unfold bor(e)[ghost val o := o, ghost val vm := vm, ghost val gm := gm];
+    assert forall a: Int :: {slot(e, a)} {o[a]} a in ks ==>
+      !o[a] && vm[a] == mc[a] && gm[a] == mg[a]
+      with {
+      assert tokens(e, a, mc[a], mg[a]);
+    }
+    assert forall a: Int :: a in ks ==>
+      dpt(a, mc[a]) && C.ex(a, mc[a]) && C.lent(a, mc[a], mg[a])
+      requires contents(a, vm[a], gm[a])
+      with {
+      unfold contents(a, vm[a], gm[a]);
+    }
+    C.learn(ks, mc, mg);
+    assert forall a: Int :: a in ks ==> contents(a, mc[a], mg[a])
+      requires dpt(a, mc[a]) && C.ex(a, mc[a]) && C.lent(a, mc[a], mg[a])
+      with {
+      fold contents(a, mc[a], mg[a]);
+    }
+    fold bor(e)[o := o, vm := { a: Int :: a in ks ? mc[a] : vm[a] },
+                gm := { a: Int :: a in ks ? mg[a] : gm[a] }];
+    assert forall a: Int :: {slot(e, a)} a in ks ==> access(e, a, mc[a], mg[a])
+      requires tokens(e, a, mc[a], mg[a])
+      with {
+      fold access(e, a, mc[a], mg[a]);
+    }
+  }
+
+  // Lends the borrows of the objects ks to the caller.
+  proc lend_set(ghost e: Ref, ghost ks: Set[Int], ghost mc: Map[Int, Int],
+                ghost mg: Map[Int, C.G])
+    requires bor(e)
+    requires forall a: Int :: {covered(a)} a in ks ==> covered(a)
+    requires forall a: Int :: {slot(e, a)} a in ks ==> access(e, a, mc[a], mg[a])
+    ensures bor(e)
+    ensures forall a: Int :: {slot(e, a)} a in ks ==>
+      contents(a, mc[a], mg[a]) && held(e, a, mc[a], mg[a])
+    lends forall a: Int :: a in ks ==> bor(e)[a]
+  {
+    assert forall a: Int :: {slot(e, a)} a in ks ==> tokens(e, a, mc[a], mg[a])
+      requires access(e, a, mc[a], mg[a])
+      with {
+      unfold access(e, a, mc[a], mg[a]);
+    }
+    unfold bor(e)[ghost val o := o, ghost val vm := vm, ghost val gm := gm];
+    assert forall a: Int :: {slot(e, a)} {o[a]} a in ks ==>
+      !o[a] && vm[a] == mc[a] && gm[a] == mg[a]
+      with {
+      assert tokens(e, a, mc[a], mg[a]);
+    }
+    lend forall a: Int :: a in ks ==> bor(e)[a];
+    {!
+      assert forall a: Int :: {slot(e, a)} a in ks ==> own(slot(e, a).ln, true)
+        requires own(slot(e, a).ln, false)
+        with {
+        slot(e, a).ln := true;
+      }
+    !}
+    fold bor(e)[o := { a: Int :: a in ks || o[a] }, vm := vm, gm := gm];
+    assert forall a: Int :: a in ks ==> contents(a, mc[a], mg[a])
+      requires contents(a, vm[a], gm[a])
+      with {
+    }
+    crash with {
+      crash_at(ks, mc, mg);
+    }
+  }
+
+  // Repays the loans of the borrows of the objects ks, at values mc and ghost values mg.
+  proc repay_set(ghost e: Ref, ghost ks: Set[Int], ghost mc: Map[Int, Int],
+                 ghost mg: Map[Int, C.G])
+    requires bor(e)
+    requires forall a: Int :: {covered(a)} a in ks ==> covered(a)
+    requires forall a: Int :: {slot(e, a)} a in ks ==>
+      contents(a, mc[a], mg[a]) && held(e, a, mc[a], mg[a])
+    ensures bor(e)
+    ensures forall a: Int :: {slot(e, a)} a in ks ==> access(e, a, mc[a], mg[a])
+    repays forall a: Int :: a in ks ==> bor(e)[a]
+  {
+    crash with {
+      crash_at(ks, mc, mg);
+    }
+    unfold bor(e)[ghost val o := o, ghost val vm := vm, ghost val gm := gm];
+    assert forall a: Int :: {slot(e, a)} {o[a]} a in ks ==> o[a] with {
+      assert own(slot(e, a).ln, true, 0.5);
+    }
+    repay forall a: Int :: a in ks ==> bor(e)[a];
+    {!
+      assert forall a: Int :: {slot(e, a)} a in ks ==> own(slot(e, a).ln, false)
+        requires own(slot(e, a).ln, true)
+        with {
+        slot(e, a).ln := false;
+      }
+    !}
+    fold bor(e)[vm := { a: Int :: a in ks ? mc[a] : vm[a] },
+                gm := { a: Int :: a in ks ? mg[a] : gm[a] }];
+    assert forall a: Int :: {slot(e, a)} a in ks ==> access(e, a, mc[a], mg[a])
+      requires tokens(e, a, mc[a], mg[a])
+      with {
+      fold access(e, a, mc[a], mg[a]);
+    }
+  }
+
+  // The new values of the objects ks while their holder borrows them.
+  lemma set_held(e: Ref, ks: Set[Int], mc: Map[Int, Int], mg: Map[Int, C.G],
+                 mc1: Map[Int, Int], mg1: Map[Int, C.G])
+    requires forall a: Int :: {slot(e, a)} a in ks ==> held(e, a, mc[a], mg[a])
+    ensures forall a: Int :: {slot(e, a)} a in ks ==> held(e, a, mc1[a], mg1[a])
+  {
+    assert forall a: Int :: {slot(e, a)} a in ks ==> held(e, a, mc1[a], mg1[a])
+      requires held(e, a, mc[a], mg[a])
+      with {
+      slot(e, a).av := mc1[a];
+      slot(e, a).ag := mg1[a];
+    }
+  }
+
+  // The borrows of all objects, from their crash parts, with the access to each.
+  lemma make(e: Ref)
+    requires forall a: Int :: covered(a) ==> crash(a)
+    requires forall a: Int :: {slot(e, a)}
+      own(slot(e, a).av, 0) && (exists g: C.G :: own(slot(e, a).ag, g)) &&
+      own(slot(e, a).ln, false)
+    requires own(e.out, { a: Int :: false })
+    ensures bor(e) && (forall a: Int :: {slot(e, a)} covered(a) ==> res(e, a))
+  {
+    assert forall a: Int :: {slot(e, a)} covered(a) ==>
+      (exists v: Int, g: C.G :: contents(a, v, g) && own(slot(e, a).av, v) &&
+         own(slot(e, a).ag, g)) &&
+      own(slot(e, a).ln, false)
+      requires crash(a) && own(slot(e, a).av, 0) &&
+        (exists u: C.G :: own(slot(e, a).ag, u)) && own(slot(e, a).ln, false)
+      with {
+      unfold crash(a)[ghost val v := v, ghost val g := g];
+      slot(e, a).av := v;
+      slot(e, a).ag := g;
+    }
+    ghost var vm: Map[Int, Int];
+    ghost var gm: Map[Int, C.G];
+    vm, gm :| forall a: Int :: {slot(e, a)} covered(a) ==>
+      own(slot(e, a).av, vm[a]) && own(slot(e, a).ag, gm[a]);
+    assert forall a: Int :: {slot(e, a)} covered(a) ==>
+      res(e, a) && own(slot(e, a).av, vm[a], 0.5) && own(slot(e, a).ag, gm[a], 0.5) &&
+      own(slot(e, a).ln, false, 0.5)
+      requires own(slot(e, a).av, vm[a]) && own(slot(e, a).ag, gm[a]) &&
+        own(slot(e, a).ln, false)
+      with {
+      fold access(e, a, vm[a], gm[a]);
+      fold res(e, a);
+    }
+    fold bor(e)[o := { a: Int :: false }, vm := vm, gm := gm];
   }
 }
 
@@ -93,130 +341,114 @@ module Txn[K: KindSchema, C: TxnClient] {
 
   module B = Blocks[K, C]
   import B.covered
-  import B.res
-  import B.crash
+  import B.access
+  import B.contents
+  import B.held
 
   module Locks = LockMap[B]
   import Locks.is_lockmap
 
-  // txn.Log, whose fields its clients only read.
+  // txn.Log, whose fields its clients only read, and the borrows its locks protect.
   field log: Ref
   field locks: Map[Int, Ref]
+  ghost field borrows: Ref
 
   inv log_inv(p: Ref, l: Ref, sh: Map[Int, Ref]) {
-    own(p.log, l) && own(p.locks, sh)
+    exists e: Ref ::
+      own(p.log, l) && own(p.locks, sh) && own(p.borrows, e) && is_lockmap(sh, e) &&
+      B.bor(e)
   }
 
-  // txn.Txn: its journal operation, the lock map, and the acquired objects.
+  // txn.Txn: its journal operation, the lock map, the borrows, and the acquired objects.
   field buftxn: Ref
   field acquired: Map[Int, Bool]
+  ghost field tborrows: Ref
 
-  // The held locks of the objects s: Perennial's is_twophase_locks.
-  pred locks_rep(t: Ref, sh: Map[Int, Ref], s: Set[Int]) {
-    exists h: Map[Int, Bool] ::
-      own(t.locks, sh) && own(t.acquired, h) &&
+  // The held locks of the objects s, and the access to their borrows at the committed
+  // values mc and ghost values mg: Perennial's is_twophase_locks.
+  pred locks_rep(t: Ref, sh: Map[Int, Ref], s: Set[Int], mc: Map[Int, Int],
+                 mg: Map[Int, C.G]) {
+    exists h: Map[Int, Bool], e: Ref ::
+      own(t.locks, sh) && own(t.acquired, h) && own(t.tborrows, e) &&
+      is_lockmap(sh, e) && B.bor(e) &&
       (forall a: Int :: {h[a]} h[a] == (a in s)) &&
-      (forall a: Int :: {covered(a)} a in s ==> covered(a))
+      (forall a: Int :: {covered(a)} a in s ==> covered(a)) &&
+      (forall a: Int :: {B.slot(e, a)} a in s ==> access(e, a, mc[a], mg[a]))
   }
 
-  // The operation over the objects s, with committed values mc and modified values mm,
-  // and the client's predicates at mc: Perennial's is_twophase_jrnl and crash borrows.
+  // The operation over the objects s, with committed values mc and modified values mm:
+  // Perennial's is_twophase_jrnl.
   pred jrnl_rep(t: Ref, l: Ref, s: Set[Int], mc: Map[Int, Int], mm: Map[Int, Int]) {
     exists op: Ref, vs: Views.T ::
-      own(t.buftxn, op) && durable_pred(op, l, vs, s, mc) &&
-      (forall a: Int :: {Views.cell(vs, a)} a in s ==> view(vs, a, mm[a])) &&
-      (forall a: Int :: a in s ==> C.ex(a, mc[a]))
-  }
-
-  // The client's parts lent to the code holding the objects s, at their committed values.
-  inline pred lents(s: Set[Int], mc: Map[Int, Int], mg: Map[Int, C.G]) {
-    forall a: Int :: a in s ==> C.lent(a, mc[a], mg[a])
+      own(t.buftxn, op) && op_rep(op, l, vs, s, mc) &&
+      (forall a: Int :: {Views.cell(vs, a)} a in s ==> view(vs, a, mm[a]))
   }
 
   inline pred txn(t: Ref, l: Ref, sh: Map[Int, Ref], s: Set[Int], mc: Map[Int, Int],
                   mm: Map[Int, Int], mg: Map[Int, C.G]) {
-    locks_rep(t, sh, s) && jrnl_rep(t, l, s, mc, mm) && lents(s, mc, mg)
+    locks_rep(t, sh, s, mc, mg) && jrnl_rep(t, l, s, mc, mm) && C.facts(s, mc, mg)
   }
 
-  // The crash parts, and the locks' resources, of the objects s with durable values m.
-  lemma durables_crash(s: Set[Int], m: Map[Int, Int], mg: Map[Int, C.G])
-    requires durables(s, m) && (forall a: Int :: a in s ==> C.ex(a, m[a]))
-    requires lents(s, m, mg)
-    ensures forall a: Int :: a in s ==> crash(a)
+  // The durable points-to of the objects s with values m, one by one and as a footprint.
+  lemma dpts_durables(s: Set[Int], m: Map[Int, Int])
+    requires forall a: Int :: a in s ==> dpt(a, m[a])
+    ensures durables(s, m)
+  {
+    fold durables(s, m);
+  }
+
+  lemma durables_dpts(s: Set[Int], m: Map[Int, Int])
+    requires durables(s, m)
+    ensures forall a: Int :: a in s ==> dpt(a, m[a])
   {
     unfold durables(s, m)[ghost val fm := fm];
-    assert forall a: Int :: a in s ==> crash(a)
-      requires JrnlRes.halves(a, m[a], fm[a]) && C.ex(a, m[a]) && C.lent(a, m[a], mg[a])
+    assert forall a: Int :: a in s ==> dpt(a, m[a])
+      requires JrnlRes.halves(a, m[a], fm[a])
       with {
-      fold crash(a);
     }
   }
 
-  lemma durables_res(s: Set[Int], m: Map[Int, Int], mg: Map[Int, C.G])
-    requires durables(s, m) && (forall a: Int :: a in s ==> C.ex(a, m[a]))
-    requires lents(s, m, mg)
-    ensures forall a: Int :: a in s ==> res(a)
-  {
-    unfold durables(s, m)[ghost val fm := fm];
-    assert forall a: Int :: a in s ==> res(a)
-      requires JrnlRes.halves(a, m[a], fm[a]) && C.ex(a, m[a]) && C.lent(a, m[a], mg[a])
-      with {
-      fold res(a);
-    }
-  }
-
-  lemma jrnl_crash(t: Ref, l: Ref, s: Set[Int], mc: Map[Int, Int], mm: Map[Int, Int],
-                   mg: Map[Int, C.G])
-    requires jrnl_rep(t, l, s, mc, mm) && lents(s, mc, mg)
-    ensures forall a: Int :: a in s ==> crash(a)
-  {
-    unfold jrnl_rep(t, l, s, mc, mm);
-    durables_crash(s, mc, mg);
-  }
-
-  lemma res_crashes(t: Ref, sh: Map[Int, Ref], s: Set[Int])
-    requires locks_rep(t, sh, s) && (forall a: Int :: a in s ==> res(a))
-    ensures forall a: Int :: a in s ==> crash(a)
-  {
-    unfold locks_rep(t, sh, s);
-    assert forall a: Int :: a in s ==> crash(a) requires res(a) with {
-      B.res_crash(a);
-    }
-  }
-
-  // Init: the object log's recovery, and a lock map whose locks hold every object.
+  // Init: the object log's recovery, the borrows of every object, and a lock map whose
+  // locks hold the access to them. The caller keeps the borrows' token.
   recovery proc init()
-    returns (p: Ref, ghost l: Ref, ghost sh: Map[Int, Ref], ghost w: Ref, ghost c: Ref)
-    requires JWal.wal_crash() && Circ.circ_crash() && (forall a: Int :: covered(a) ==> crash(a))
-    ensures log_inv(p, l, sh) && Obj.is_obj(l, w) && is_lockmap(sh)
+    returns (p: Ref, ghost l: Ref, ghost sh: Map[Int, Ref], ghost w: Ref, ghost c: Ref,
+             ghost e: Ref)
+    requires JWal.wal_crash() && Circ.circ_crash()
+    requires forall a: Int :: covered(a) ==> B.crash(a)
+    ensures log_inv(p, l, sh) && Obj.is_obj(l, w)
     ensures own(w.WalSpec.ctoks, WalSpec.Keys.set({WalSpec.wkey}))
     ensures Circ.circ_inv(c) && own(c.Circ.ctok, true)
+    ensures B.bor(e) && own(e.B.tok, true)
     ensures forall i: Int, k: Int :: {sh[i], sh[k]}
       0 <= i && i < k && k < Locks.nshards ==> sh[i] != sh[k]
-    ensures forall i: Int :: 0 <= i && i < Locks.nshards ==> own(sh[i].Locks.tok, true)
-    crashes JWal.wal_crash() && Circ.circ_crash() && (forall a: Int :: covered(a) ==> crash(a))
-    opens Circ.circ_inv(_), JWal.wal_inv(_), JWal.lock_inv(_), Locks.shard_inv(_, _)
+    crashes JWal.wal_crash() && Circ.circ_crash() &&
+      (forall a: Int :: covered(a) ==> B.crash(a))
+    opens Circ.circ_inv(_), JWal.wal_inv(_), JWal.lock_inv(_), B.bor(_)
   {
     var ol: Ref;
     ol, w, c := Obj.mk_log();
     l := ol;
-    assert forall a: Int :: covered(a) ==> res(a) requires crash(a) with {
-      B.crash_res(a);
-    }
     crash with {
       crash from JWal.wal_inv(w)[WalSpec.wkey];
       crash from Circ.circ_inv(c);
     }
-    val shs: Map[Int, Ref] := Locks.create();
+    e := B.alloc();
+    B.make(e);
+    crash with {
+      crash from JWal.wal_inv(w)[WalSpec.wkey];
+      crash from Circ.circ_inv(c);
+      crash from B.bor(e);
+    }
+    val shs: Map[Int, Ref] := Locks.create(e);
     sh := shs;
     assert forall i: Int, j: Int :: {sh[i], sh[j]}
       0 <= i && i < j && j < Locks.nshards ==> sh[i] != sh[j];
-    p := new(log: ol, locks: shs);
+    p := new(log: ol, locks: shs, borrows: e);
     fold log_inv(p, l, sh);
     crash with {
       crash from JWal.wal_inv(w)[WalSpec.wkey];
       crash from Circ.circ_inv(c);
-      crash from forall i: Int :: 0 <= i && i < Locks.nshards ==> Locks.shard_inv(sh[i], i);
+      crash from B.bor(e);
     }
   }
 
@@ -230,12 +462,14 @@ module Txn[K: KindSchema, C: TxnClient] {
     fold log_inv(p, l, sh);
     unfold log_inv(p, l, sh);
     val shs: Map[Int, Ref] := p.locks;
+    ghost val e: Ref := p.borrows;
     fold log_inv(p, l, sh);
     var op: Ref;
     var vs: Views.T;
     op, vs := Jrnl.begin(lo);
-    t := new(buftxn: op, locks: shs, acquired: { a: Int :: false });
-    fold locks_rep(t, sh, {});
+    t := new(buftxn: op, locks: shs, acquired: { a: Int :: false }, tborrows: e);
+    fold locks_rep(t, sh, {}, { a: Int :: 0 }, mg);
+    C.learn({}, { a: Int :: 0 }, mg);
     fold jrnl_rep(t, l, {}, { a: Int :: 0 }, { a: Int :: 0 });
   }
 
@@ -268,17 +502,13 @@ module Txn[K: KindSchema, C: TxnClient] {
                implicit ghost s: Set[Int], implicit ghost mc: Map[Int, Int],
                implicit ghost mm: Map[Int, Int], implicit ghost mg: Map[Int, C.G])
     returns (ghost v: Int, ghost mc1: Map[Int, Int], ghost mg1: Map[Int, C.G])
-    requires is_lockmap(sh) && covered(a) && txn(t, l, sh, s, mc, mm, mg)
+    requires covered(a) && txn(t, l, sh, s, mc, mm, mg)
     ensures txn(t, l, sh, s ++ {a}, mc1, mm[a := v], mg1)
     ensures a in s
       ? v == mm[a] && mc1 == mc && mg1 == mg
       : mc1 == mc[a := v] && mg1 == mg[a := mg1[a]]
-    lends forall k: Int :: k == a && !(k in s) ==>
-      Locks.shard_inv(sh[k % Locks.nshards], k % Locks.nshards)[k]
-    crashes forall k: Int :: k in s ==> crash(k)
-    crashes with { jrnl_crash(t, l, s, mc, mm, mg); }
   {
-    unfold locks_rep(t, sh, s);
+    unfold locks_rep(t, sh, s, mc, mg)[ghost val e := e];
     val h: Map[Int, Bool] := t.acquired;
     if (h[a]) {
       v := mm[a];
@@ -286,47 +516,49 @@ module Txn[K: KindSchema, C: TxnClient] {
       mg1 := mg;
       assert s ++ {a} == s;
       assert mm[a := v] == mm;
-      fold locks_rep(t, sh, s ++ {a});
+      fold locks_rep(t, sh, s ++ {a}, mc1, mg1);
     } else {
       val shs: Map[Int, Ref] := t.locks;
-      Locks.acquire(shs, a);
-      crash with {
-        B.res_crash(a);
-        jrnl_crash(t, l, s, mc, mm, mg);
-      }
+      Locks.acquire(shs, a, e);
       t.acquired := h[a := true];
-      fold locks_rep(t, sh, s ++ {a});
-      unfold res(a)[v := v, ghost val g := g];
-      unfold jrnl_rep(t, l, s, mc, mm)[ghost val op := op, ghost val vs := vs];
-      val o: Ref := t.buftxn;
-      crash with {
-        fold crash(a);
-        durables_crash(s, mc, mg);
-      }
-      lift(o, a);
+      unfold B.res(e, a)[v := v, ghost val g := g];
       mc1 := mc[a := v];
       mg1 := mg[a := g];
+      B.learn_facts(e, s ++ {a}, mc1, mg1);
+      fold locks_rep(t, sh, s ++ {a}, mc1, mg1);
+      unfold jrnl_rep(t, l, s, mc, mm)[ghost val op := op, ghost val vs := vs];
+      val o: Ref := t.buftxn;
+      lift(o, a, v);
       fold jrnl_rep(t, l, s ++ {a}, mc1, mm[a := v]);
     }
-    crash with { jrnl_crash(t, l, s ++ {a}, mc1, mm[a := v], mg1); }
   }
 
+  // ReadBuf of an object the transaction holds: a miss reads it under its borrow.
   proc read_buf_no_acquire(t: Ref, blkno: Int, off: Int, sz: Int, implicit ghost l: Ref,
-                           implicit ghost s: Set[Int], implicit ghost mc: Map[Int, Int],
+                           implicit ghost sh: Map[Int, Ref], implicit ghost s: Set[Int],
+                           implicit ghost mc: Map[Int, Int],
                            implicit ghost mm: Map[Int, Int],
                            implicit ghost mg: Map[Int, C.G], implicit ghost w: Ref)
     returns (r: Int)
-    requires Obj.is_obj(l, w) && jrnl_rep(t, l, s, mc, mm) && lents(s, mc, mg)
+    requires Obj.is_obj(l, w) && txn(t, l, sh, s, mc, mm, mg)
     requires 0 <= off && off < nbits && sz == kind(blkno) && flat(blkno, off) in s
-    ensures jrnl_rep(t, l, s, mc, mm) && lents(s, mc, mg) && r == mm[flat(blkno, off)]
-    crashes forall k: Int :: k in s ==> crash(k)
-    crashes with { jrnl_crash(t, l, s, mc, mm, mg); }
+    ensures txn(t, l, sh, s, mc, mm, mg) && r == mm[flat(blkno, off)]
   {
+    ghost val a: Int := flat(blkno, off);
+    unfold locks_rep(t, sh, s, mc, mg)[ghost val e := e];
+    B.lend_set(e, {a}, mc, mg);
+    unfold B.contents(a, mc[a], mg[a]);
     unfold jrnl_rep(t, l, s, mc, mm)[ghost val op := op, ghost val vs := vs];
     val o: Ref := t.buftxn;
-    crash with { durables_crash(s, mc, mg); }
-    r := Jrnl.read_buf(o, blkno, off, sz, l, vs, s, mc, mm[flat(blkno, off)], w);
+    crash with {
+      fold B.contents(a, mc[a], mg[a]);
+      fold B.crash(a)[v := mc[a], g := mg[a]];
+    }
+    r := Jrnl.read_buf(o, blkno, off, sz, l, vs, s, mc, mm[a], w);
     fold jrnl_rep(t, l, s, mc, mm);
+    fold B.contents(a, mc[a], mg[a]);
+    B.repay_set(e, {a}, mc, mg);
+    fold locks_rep(t, sh, s, mc, mg);
   }
 
   // ReadBuf of the object at blkno, off: its value in the transaction.
@@ -335,22 +567,18 @@ module Txn[K: KindSchema, C: TxnClient] {
                 implicit ghost mc: Map[Int, Int], implicit ghost mm: Map[Int, Int],
                 implicit ghost mg: Map[Int, C.G], implicit ghost w: Ref)
     returns (r: Int, ghost mc1: Map[Int, Int], ghost mg1: Map[Int, C.G])
-    requires Obj.is_obj(l, w) && is_lockmap(sh) && txn(t, l, sh, s, mc, mm, mg)
+    requires Obj.is_obj(l, w) && txn(t, l, sh, s, mc, mm, mg)
     requires 0 <= off && off < nbits && sz == kind(blkno) && covered(flat(blkno, off))
     ensures txn(t, l, sh, s ++ {flat(blkno, off)}, mc1, mm[flat(blkno, off) := r], mg1)
     ensures flat(blkno, off) in s
       ? r == mm[flat(blkno, off)] && mc1 == mc && mg1 == mg
       : mc1 == mc[flat(blkno, off) := r] &&
         mg1 == mg[flat(blkno, off) := mg1[flat(blkno, off)]]
-    lends forall k: Int :: k == flat(blkno, off) && !(k in s) ==>
-      Locks.shard_inv(sh[k % Locks.nshards], k % Locks.nshards)[k]
-    crashes forall k: Int :: k in s ==> crash(k)
   {
     val a: Int := flat(blkno, off);
     ghost var v: Int;
     v, mc1, mg1 := acquire(t, a, l, sh, s, mc, mm, mg);
-    r := read_buf_no_acquire(t, blkno, off, sz, l, s ++ {a}, mc1, mm[a := v], mg1, w);
-    crash with { jrnl_crash(t, l, s ++ {a}, mc1, mm[a := r], mg1); }
+    r := read_buf_no_acquire(t, blkno, off, sz, l, sh, s ++ {a}, mc1, mm[a := v], mg1, w);
   }
 
   // OverWrite of the object at blkno, off with the data x.
@@ -359,7 +587,7 @@ module Txn[K: KindSchema, C: TxnClient] {
                  implicit ghost mc: Map[Int, Int], implicit ghost mm: Map[Int, Int],
                  implicit ghost mg: Map[Int, C.G])
     returns (ghost mc1: Map[Int, Int], ghost mg1: Map[Int, C.G])
-    requires is_lockmap(sh) && txn(t, l, sh, s, mc, mm, mg)
+    requires txn(t, l, sh, s, mc, mm, mg)
     requires 0 <= off && off < nbits && sz == kind(blkno) && covered(flat(blkno, off))
     requires fits(x, flat(blkno, off))
     ensures txn(t, l, sh, s ++ {flat(blkno, off)}, mc1, mm[flat(blkno, off) := x], mg1)
@@ -367,9 +595,6 @@ module Txn[K: KindSchema, C: TxnClient] {
       ? mc1 == mc && mg1 == mg
       : mc1 == mc[flat(blkno, off) := mc1[flat(blkno, off)]] &&
         mg1 == mg[flat(blkno, off) := mg1[flat(blkno, off)]]
-    lends forall k: Int :: k == flat(blkno, off) && !(k in s) ==>
-      Locks.shard_inv(sh[k % Locks.nshards], k % Locks.nshards)[k]
-    crashes forall k: Int :: k in s ==> crash(k)
   {
     val a: Int := flat(blkno, off);
     ghost var v: Int;
@@ -377,10 +602,8 @@ module Txn[K: KindSchema, C: TxnClient] {
     ghost val s1: Set[Int] := s ++ {a};
     unfold jrnl_rep(t, l, s1, mc1, mm[a := v])[ghost val op := op, ghost val vs := vs];
     val o: Ref := t.buftxn;
-    crash with { durables_crash(s1, mc1, mg1); }
     Jrnl.overwrite(o, blkno, off, sz, x, l, vs, s1, mc1, v);
     fold jrnl_rep(t, l, s1, mc1, mm[a := x]);
-    crash with { jrnl_crash(t, l, s1, mc1, mm[a := x], mg1); }
   }
 
   // ReadBufBit: a bit object's value r as a Bool.
@@ -389,7 +612,7 @@ module Txn[K: KindSchema, C: TxnClient] {
                     implicit ghost mc: Map[Int, Int], implicit ghost mm: Map[Int, Int],
                     implicit ghost mg: Map[Int, C.G], implicit ghost w: Ref)
     returns (b: Bool, ghost r: Int, ghost mc1: Map[Int, Int], ghost mg1: Map[Int, C.G])
-    requires Obj.is_obj(l, w) && is_lockmap(sh) && txn(t, l, sh, s, mc, mm, mg)
+    requires Obj.is_obj(l, w) && txn(t, l, sh, s, mc, mm, mg)
     requires 0 <= off && off < nbits && kind(blkno) == 1 && covered(flat(blkno, off))
     ensures txn(t, l, sh, s ++ {flat(blkno, off)}, mc1, mm[flat(blkno, off) := r], mg1)
     ensures b == (r == 1)
@@ -397,17 +620,11 @@ module Txn[K: KindSchema, C: TxnClient] {
       ? r == mm[flat(blkno, off)] && mc1 == mc && mg1 == mg
       : mc1 == mc[flat(blkno, off) := r] &&
         mg1 == mg[flat(blkno, off) := mg1[flat(blkno, off)]]
-    lends forall k: Int :: k == flat(blkno, off) && !(k in s) ==>
-      Locks.shard_inv(sh[k % Locks.nshards], k % Locks.nshards)[k]
-    crashes forall k: Int :: k in s ==> crash(k)
   {
     var d: Int;
     d, mc1, mg1 := read_buf(t, blkno, off, 1, l, sh, s, mc, mm, mg, w);
     r := d;
     b := d == 1;
-    crash with {
-      jrnl_crash(t, l, s ++ {flat(blkno, off)}, mc1, mm[flat(blkno, off) := r], mg1);
-    }
   }
 
   // OverWriteBit: a bit object's value x from a Bool.
@@ -416,7 +633,7 @@ module Txn[K: KindSchema, C: TxnClient] {
                      implicit ghost mc: Map[Int, Int], implicit ghost mm: Map[Int, Int],
                      implicit ghost mg: Map[Int, C.G])
     returns (ghost x: Int, ghost mc1: Map[Int, Int], ghost mg1: Map[Int, C.G])
-    requires is_lockmap(sh) && txn(t, l, sh, s, mc, mm, mg)
+    requires txn(t, l, sh, s, mc, mm, mg)
     requires 0 <= off && off < nbits && kind(blkno) == 1 && covered(flat(blkno, off))
     ensures txn(t, l, sh, s ++ {flat(blkno, off)}, mc1, mm[flat(blkno, off) := x], mg1)
     ensures x == (bit ? 1 : 0)
@@ -424,16 +641,10 @@ module Txn[K: KindSchema, C: TxnClient] {
       ? mc1 == mc && mg1 == mg
       : mc1 == mc[flat(blkno, off) := mc1[flat(blkno, off)]] &&
         mg1 == mg[flat(blkno, off) := mg1[flat(blkno, off)]]
-    lends forall k: Int :: k == flat(blkno, off) && !(k in s) ==>
-      Locks.shard_inv(sh[k % Locks.nshards], k % Locks.nshards)[k]
-    crashes forall k: Int :: k in s ==> crash(k)
   {
     val d: Int := bit ? 1 : 0;
     x := d;
     mc1, mg1 := overwrite(t, blkno, off, 1, d, l, sh, s, mc, mm, mg);
-    crash with {
-      jrnl_crash(t, l, s ++ {flat(blkno, off)}, mc1, mm[flat(blkno, off) := x], mg1);
-    }
   }
 
   // Go's range over a map: whether keys of m remain to visit among rest, and one of them;
@@ -443,77 +654,106 @@ module Txn[K: KindSchema, C: TxnClient] {
     ensures more == !(rest == {}) && (more ==> k in rest)
 
   // ReleaseAll: releases each acquired object.
-  proc release_all(t: Ref, implicit ghost sh: Map[Int, Ref], implicit ghost s: Set[Int])
-    requires is_lockmap(sh) && locks_rep(t, sh, s) && (forall a: Int :: a in s ==> res(a))
-    repays forall k: Int :: k in s ==>
-      Locks.shard_inv(sh[k % Locks.nshards], k % Locks.nshards)[k]
+  proc release_all(t: Ref, implicit ghost sh: Map[Int, Ref], implicit ghost s: Set[Int],
+                   implicit ghost mc: Map[Int, Int], implicit ghost mg: Map[Int, C.G])
+    requires locks_rep(t, sh, s, mc, mg)
   {
-    unfold locks_rep(t, sh, s);
+    unfold locks_rep(t, sh, s, mc, mg)[ghost val e := e];
     val shs: Map[Int, Ref] := t.locks;
     val h: Map[Int, Bool] := t.acquired;
     ghost var rest: Set[Int] := s;
     var more: Bool;
     var k: Int;
-    crash with {
-      assert forall a: Int :: a in rest ==> crash(a) requires res(a) with { B.res_crash(a); }
-    }
     more, k := map_next(h, rest);
     while (more)
-      invariant is_lockmap(sh) && shs == sh
+      invariant is_lockmap(sh, e) && shs == sh
       invariant more == !(rest == {}) && (more ==> k in rest)
       invariant forall a: Int :: {covered(a)} a in rest ==> covered(a)
-      invariant forall a: Int :: a in rest ==> res(a)
-      lends forall j: Int :: j in rest ==>
-        Locks.shard_inv(sh[j % Locks.nshards], j % Locks.nshards)[j]
+      invariant forall a: Int :: {B.slot(e, a)} a in rest ==> access(e, a, mc[a], mg[a])
     {
-      crash with {
-        assert forall a: Int :: a in rest && a != k ==> crash(a) requires res(a) with {
-          B.res_crash(a);
-        }
-      }
-      Locks.release(shs, k);
+      fold B.res(e, k);
+      Locks.release(shs, k, e);
       rest := rest -- {k};
-      crash with {
-        assert forall a: Int :: a in rest ==> crash(a) requires res(a) with { B.res_crash(a); }
-      }
       more, k := map_next(h, rest);
     }
   }
 
-  // A ghost step: an aborted transaction gives back the locks' resources unchanged.
+  // A ghost step: an aborted transaction keeps its locks with their committed values.
   lemma abort(t: Ref, l: Ref, sh: Map[Int, Ref], s: Set[Int], mc: Map[Int, Int],
               mm: Map[Int, Int], mg: Map[Int, C.G])
     requires txn(t, l, sh, s, mc, mm, mg)
-    ensures locks_rep(t, sh, s) && (forall a: Int :: a in s ==> res(a))
+    ensures locks_rep(t, sh, s, mc, mg)
   {
-    unfold jrnl_rep(t, l, s, mc, mm)[ghost val op := op, ghost val vs := vs];
-    unfold op_rep(op, l, vs, s, mc);
-    durables_res(s, mc, mg);
   }
 
-  // commitNoRelease, for wait = true: the journal's CommitWait, with the client's step at
-  // the commit.
+  // The objects s with durable values m and the client's resources at m: their crash
+  // parts.
+  lemma durables_crash(s: Set[Int], m: Map[Int, Int], mg: Map[Int, C.G])
+    requires durables(s, m)
+    requires forall a: Int :: a in s ==> C.ex(a, m[a]) && C.lent(a, m[a], mg[a])
+    ensures forall a: Int :: a in s ==> B.crash(a)
+  {
+    durables_dpts(s, m);
+    assert forall a: Int :: a in s ==> B.crash(a)
+      requires dpt(a, m[a]) && C.ex(a, m[a]) && C.lent(a, m[a], mg[a])
+      with {
+      fold B.contents(a, m[a], mg[a]);
+      fold B.crash(a)[v := m[a], g := mg[a]];
+    }
+  }
+
+  // The borrowed resources of the objects s, opened and closed.
+  lemma open_contents(s: Set[Int], m: Map[Int, Int], mg: Map[Int, C.G])
+    requires forall a: Int :: a in s ==> B.contents(a, m[a], mg[a])
+    ensures forall a: Int :: a in s ==> dpt(a, m[a])
+    ensures forall a: Int :: a in s ==> C.ex(a, m[a]) && C.lent(a, m[a], mg[a])
+  {
+    assert forall a: Int :: a in s ==>
+      dpt(a, m[a]) && C.ex(a, m[a]) && C.lent(a, m[a], mg[a])
+      requires B.contents(a, m[a], mg[a])
+      with {
+      unfold B.contents(a, m[a], mg[a]);
+    }
+  }
+
+  lemma close_contents(s: Set[Int], m: Map[Int, Int], mg: Map[Int, C.G])
+    requires forall a: Int :: a in s ==> dpt(a, m[a])
+    requires forall a: Int :: a in s ==> C.ex(a, m[a]) && C.lent(a, m[a], mg[a])
+    ensures forall a: Int :: a in s ==> B.contents(a, m[a], mg[a])
+  {
+    assert forall a: Int :: a in s ==> B.contents(a, m[a], mg[a])
+      requires dpt(a, m[a]) && C.ex(a, m[a]) && C.lent(a, m[a], mg[a])
+      with {
+      fold B.contents(a, m[a], mg[a]);
+    }
+  }
+
+  // commitNoRelease, for wait = true: the journal's CommitWait under the borrows of the
+  // held objects, with the client's step at the commit.
   proc commit_no_release(t: Ref, wait: Bool, implicit ghost l: Ref,
                          implicit ghost sh: Map[Int, Ref], implicit ghost s: Set[Int],
                          implicit ghost mc: Map[Int, Int], implicit ghost mm: Map[Int, Int],
                          implicit ghost mg: Map[Int, C.G], implicit ghost w: Ref)
-    returns (ok: Bool)
+    returns (ok: Bool, ghost mc1: Map[Int, Int], ghost mg1: Map[Int, C.G])
     requires Obj.is_obj(l, w) && txn(t, l, sh, s, mc, mm, mg) && wait
     requires C.step(s, mc, mm, mg)
-    ensures locks_rep(t, sh, s) && (forall a: Int :: a in s ==> res(a))
+    ensures locks_rep(t, sh, s, mc1, mg1)
     ensures ok ? C.done(s, mc, mm, mg) : C.step(s, mc, mm, mg)
-    crashes forall k: Int :: k in s ==> crash(k)
-    opens Obj.is_obj(l, w), C.step(s, mc, mm, mg)
+    opens Obj.is_obj(l, w), C.step(s, mc, mm, mg), B.bor(_)
   {
+    unfold locks_rep(t, sh, s, mc, mg)[ghost val e := e];
+    B.lend_set(e, s, mc, mg);
+    open_contents(s, mc, mg);
     unfold jrnl_rep(t, l, s, mc, mm)[ghost val op := op, ghost val vs := vs];
     val o: Ref := t.buftxn;
+    dpts_durables(s, mc);
     crash with {
       unfold durables_either(s, mc, mm)[ghost val cc := c];
       if (cc) {
         fold durables(s, mm);
-        ghost var mg1: Map[Int, C.G];
-        mg1 := C.commit_step(s, mc, mm, mg);
-        durables_crash(s, mm, mg1);
+        ghost var mg2: Map[Int, C.G];
+        mg2 := C.commit_step(s, mc, mm, mg);
+        durables_crash(s, mm, mg2);
       } else {
         fold durables(s, mc);
         durables_crash(s, mc, mg);
@@ -521,13 +761,18 @@ module Txn[K: KindSchema, C: TxnClient] {
     }
     ok := Jrnl.commit_wait(o, wait, l, vs, s, mc, mm, w);
     if (ok) {
-      ghost var mg1: Map[Int, C.G];
+      mc1 := mm;
       mg1 := C.commit_step(s, mc, mm, mg);
-      durables_res(s, mm, mg1);
+      durables_dpts(s, mm);
     } else {
-      durables_res(s, mc, mg);
+      mc1 := mc;
+      mg1 := mg;
+      durables_dpts(s, mc);
     }
-    crash with { res_crashes(t, sh, s); }
+    close_contents(s, mc1, mg1);
+    B.set_held(e, s, mc, mg, mc1, mg1);
+    B.repay_set(e, s, mc1, mg1);
+    fold locks_rep(t, sh, s, mc1, mg1);
   }
 
   // Commit: commitNoRelease, then ReleaseAll.
@@ -536,15 +781,15 @@ module Txn[K: KindSchema, C: TxnClient] {
               implicit ghost mm: Map[Int, Int], implicit ghost mg: Map[Int, C.G],
               implicit ghost w: Ref)
     returns (ok: Bool)
-    requires Obj.is_obj(l, w) && is_lockmap(sh) && txn(t, l, sh, s, mc, mm, mg) && wait
+    requires Obj.is_obj(l, w) && txn(t, l, sh, s, mc, mm, mg) && wait
     requires C.step(s, mc, mm, mg)
     ensures ok ? C.done(s, mc, mm, mg) : C.step(s, mc, mm, mg)
-    repays forall k: Int :: k in s ==>
-      Locks.shard_inv(sh[k % Locks.nshards], k % Locks.nshards)[k]
-    opens Obj.is_obj(l, w), is_lockmap(sh), C.step(s, mc, mm, mg)
+    opens Obj.is_obj(l, w), C.step(s, mc, mm, mg), B.bor(_), Locks.shard_inv(_, _, _)
   {
-    ok := commit_no_release(t, wait);
-    release_all(t, sh, s);
+    ghost var mc1: Map[Int, Int];
+    ghost var mg1: Map[Int, C.G];
+    ok, mc1, mg1 := commit_no_release(t, wait);
+    release_all(t, sh, s, mc1, mg1);
   }
 }
 
@@ -584,6 +829,19 @@ module Nats : TxnClient {
     }
     fold done(s, mc, mm, mg);
   }
+
+  func facts(s: Set[Int], mc: Map[Int, Int], mg: Map[Int, G]) returns (r: Bool) {
+    forall a: Int :: {mc[a]} a in s ==> 0 <= mc[a]
+  }
+
+  lemma learn(s: Set[Int], mc: Map[Int, Int], mg: Map[Int, G]) {
+    assert forall a: Int :: {mc[a]} a in s ==> lent(a, mc[a], mg[a]) && 0 <= mc[a]
+      requires lent(a, mc[a], mg[a])
+      with {
+      unfold lent(a, mc[a], mg[a]);
+      fold lent(a, mc[a], mg[a]);
+    }
+  }
 }
 
 // Moves x from the object at ab, ao to the one at bb, bo if both stay naturals and fit
@@ -592,7 +850,6 @@ module Bank[K: KindSchema] {
   module Objs = Objs[K]
   module Obj = Obj[K]
   module T = Txn[K, Nats]
-  import T.Locks.is_lockmap
   import T.B.covered
   import Objs.fits
   import Objs.kind
@@ -602,7 +859,7 @@ module Bank[K: KindSchema] {
   proc transfer(p: Ref, ab: Int, ao: Int, bb: Int, bo: Int, x: Int, implicit ghost l: Ref,
                 implicit ghost sh: Map[Int, Ref], implicit ghost w: Ref)
     returns (ok: Bool)
-    requires T.log_inv(p, l, sh) && Obj.is_obj(l, w) && is_lockmap(sh) && 0 <= x
+    requires T.log_inv(p, l, sh) && Obj.is_obj(l, w) && 0 <= x
     requires 0 <= ao && ao < nbits && 0 <= bo && bo < nbits
     requires covered(flat(ab, ao)) && covered(flat(bb, bo)) && flat(ab, ao) != flat(bb, bo)
   {
@@ -624,11 +881,9 @@ module Bank[K: KindSchema] {
     rb, mc2, g2 := T.read_buf(t, bb, bo, kind(bb), l, sh, s1, mc1, m[a := ra], g1, w);
     ghost val s2: Set[Int] := s1 ++ {b};
     ghost val m2: Map[Int, Int] := m[a := ra][b := rb];
-    unfold Nats.lent(b, rb, g2[b]);
-    fold Nats.lent(b, rb, g2[b]);
     if (ra < x || !fits(ra - x, a) || !fits(rb + x, b)) {
       T.abort(t, l, sh, s2, mc2, m2, g2);
-      T.release_all(t, sh, s2);
+      T.release_all(t, sh, s2, mc2, g2);
       ok := false;
     } else {
       ghost var mc3: Map[Int, Int];

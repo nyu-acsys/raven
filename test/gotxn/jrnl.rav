@@ -4,11 +4,12 @@
 // specification. A durable points-to `dpt(o, v)` is the holder's half of object o's
 // value and of the transaction from which it holds, Perennial's durable_pointsto; the
 // log's invariant holds the other halves. Obj's commit lock installs the objects into
-// blocks it reads under its pin of the latest disk. An operation `op` lifts durable
-// points-to into its views `view(vs, o, v)`; `durable_pred` is its volatile state
-// `op_rep` together with the lifted durable points-to. CommitWait installs the views
-// atomically: its crash condition is the footprint with either the old or the new
-// values. Abort hands the footprint back. All are functors over the kind schema.
+// blocks it reads under its pin of the latest disk. An operation `op` lifts objects at
+// their durable values into its views `view(vs, o, v)`, in its volatile state `op_rep`;
+// the caller keeps their durable points-to and passes them to ReadBuf, for a miss, and
+// to CommitWait, which installs the views atomically: its crash condition is the
+// footprint with either the old or the new values. Abort drops the operation. All are
+// functors over the kind schema.
 //
 // Assumed, besides the disk and log models and the objects' laws: the allocation of view
 // cells.
@@ -1298,20 +1299,7 @@ module Jrnl[K: KindSchema] {
       (forall a: Int :: {cell(vs, a)} obj(a) && !(a in ds) ==> own(cell(vs, a).ov, 0))
   }
 
-  // The operation and its durable footprint, which is visible to crash conditions.
-  inline pred durable_pred(op: Ref, l: Ref, vs: Views.T, ds: Set[Int], m0: Map[Int, Int]) {
-    op_rep(op, l, vs, ds, m0) && durables(ds, m0)
-  }
-
-  // Durable points-to back from a footprint of one or two objects.
-  lemma one_dpt(ds: Set[Int], m: Map[Int, Int], a: Int)
-    requires durables(ds, m) && ds == {} ++ {a}
-    ensures dpt(a, m[a])
-  {
-    unfold durables(ds, m)[ghost val fm := fm];
-    assert halves(a, m[a], fm[a]);
-  }
-
+  // Durable points-to back from a footprint of two objects.
   lemma two_dpts(ds: Set[Int], m: Map[Int, Int], a: Int, b: Int)
     requires durables(ds, m) && ds == ({} ++ {a}) ++ {b} && a != b
     ensures dpt(a, m[a]) && dpt(b, m[b])
@@ -1322,13 +1310,12 @@ module Jrnl[K: KindSchema] {
 
   proc begin(l: Ref)
     returns (op: Ref, vs: Views.T)
-    ensures durable_pred(op, l, vs, {}, { a: Int :: 0 })
+    ensures op_rep(op, l, vs, {}, { a: Int :: 0 })
   {
     vs := Views.alloc();
     op := new(olog: l, views: vs, bufs: { a: Int :: 0 }, pres: {}, dirty: {}, dk: 0,
               dxa: { i: Int :: 0 }, ddi: { a: Int :: -1 });
     fold op_rep(op, l, vs, {}, { a: Int :: 0 });
-    fold durables({}, { a: Int :: 0 });
   }
 
   // NDirty: the number of dirty buffers, on which callers cannot rely.
@@ -1353,30 +1340,37 @@ module Jrnl[K: KindSchema] {
     fold durables(ds1, m[a := v]);
   }
 
-  lemma split_one(ds: Set[Int], ds1: Set[Int], m: Map[Int, Int], a: Int, v: Int)
-    requires durables(ds1, m[a := v]) && !(a in ds) && ds1 == ds ++ {a}
-    ensures durables(ds, m) && dpt(a, v)
+  // The durable points-to of an object of a footprint, out of it and back.
+  lemma take_dpt(ds: Set[Int], m: Map[Int, Int], a: Int)
+    requires durables(ds, m) && a in ds
+    ensures durables(ds -- {a}, m) && dpt(a, m[a])
   {
-    unfold durables(ds1, m[a := v])[ghost val fm := fm];
-    assert halves(a, v, fm[a]);
-    fold durables(ds, m);
+    unfold durables(ds, m)[ghost val fm := fm];
+    assert halves(a, m[a], fm[a]);
+    fold durables(ds -- {a}, m);
   }
-  // Lifting: a ghost step from a durable points-to to a view.
-  proc lift(op: Ref, a: Int, implicit ghost l: Ref, implicit ghost vs: Views.T,
-            implicit ghost ds: Set[Int], implicit ghost m0: Map[Int, Int],
-            implicit ghost v: Int)
-    requires durable_pred(op, l, vs, ds, m0) && dpt(a, v) && !(a in ds)
-    ensures durable_pred(op, l, vs, ds ++ {a}, m0[a := v]) && view(vs, a, v)
-    crashes durables(ds, m0) && dpt(a, v)
+
+  lemma put_dpt(ds: Set[Int], m: Map[Int, Int], a: Int)
+    requires durables(ds -- {a}, m) && dpt(a, m[a]) && a in ds
+    ensures durables(ds, m)
+  {
+    unfold durables(ds -- {a}, m)[ghost val fm := fm];
+    ghost var f: Int;
+    f :| halves(a, m[a], f);
+    fold durables(ds, m)[fm := fm[a := f]];
+  }
+
+  // Lifting: a ghost step that adds a view of object a at its durable value v.
+  proc lift(op: Ref, a: Int, ghost v: Int, implicit ghost l: Ref,
+            implicit ghost vs: Views.T, implicit ghost ds: Set[Int],
+            implicit ghost m0: Map[Int, Int])
+    requires op_rep(op, l, vs, ds, m0) && obj(a) && !(a in ds)
+    ensures op_rep(op, l, vs, ds ++ {a}, m0[a := v]) && view(vs, a, v)
   {
     unfold op_rep(op, l, vs, ds, m0);
     val c: Views.T := op.views;
     cell(c, a).ov := v;
     fold op_rep(op, l, vs, ds ++ {a}, m0[a := v]);
-    join_one(ds, ds ++ {a}, m0, a, v);
-    crash with {
-      split_one(ds, ds ++ {a}, m0, a, v);
-    }
   }
 
   // ReadBuf of the object at blkno, off of size sz: the buffer, or the object loaded and
@@ -1385,10 +1379,12 @@ module Jrnl[K: KindSchema] {
                 implicit ghost vs: Views.T, implicit ghost ds: Set[Int],
                 implicit ghost m0: Map[Int, Int], implicit ghost v: Int, implicit ghost w: Ref)
     returns (r: Int)
-    requires is_obj(l, w) && durable_pred(op, l, vs, ds, m0) && 0 <= off && off < nbits
+    requires is_obj(l, w) && op_rep(op, l, vs, ds, m0) && 0 <= off && off < nbits
     requires sz == kind(blkno) && flat(blkno, off) in ds && view(vs, flat(blkno, off), v)
-    ensures durable_pred(op, l, vs, ds, m0) && view(vs, flat(blkno, off), v) && r == v
-    crashes durables(ds, m0)
+    requires dpt(flat(blkno, off), m0[flat(blkno, off)])
+    ensures op_rep(op, l, vs, ds, m0) && view(vs, flat(blkno, off), v) && r == v
+    ensures dpt(flat(blkno, off), m0[flat(blkno, off)])
+    crashes dpt(flat(blkno, off), m0[flat(blkno, off)])
   {
     val a: Int := flat(blkno, off);
     unfold op_rep(op, l, vs, ds, m0);
@@ -1398,16 +1394,9 @@ module Jrnl[K: KindSchema] {
       r := b[a];
     } else {
       val lo: Ref := op.olog;
-      unfold durables(ds, m0)[ghost val fm := fm];
-      crash with {
-        ghost var f1: Int;
-        f1 :| halves(a, m0[a], f1);
-        fold durables(ds, m0)[fm := fm[a := f1]];
-      }
-      r := Obj.load(lo, blkno, off, sz, m0[a], fm[a]);
-      ghost var f2: Int;
-      f2 :| halves(a, m0[a], f2);
-      fold durables(ds, m0)[fm := fm[a := f2]];
+      ghost var f: Int;
+      f :| halves(a, m0[a], f);
+      r := Obj.load(lo, blkno, off, sz, m0[a], f);
       op.bufs := b[a := r];
       op.pres := pr ++ {a};
     }
@@ -1440,11 +1429,10 @@ module Jrnl[K: KindSchema] {
   proc overwrite(op: Ref, blkno: Int, off: Int, sz: Int, x: Int, implicit ghost l: Ref,
                  implicit ghost vs: Views.T, implicit ghost ds: Set[Int],
                  implicit ghost m0: Map[Int, Int], implicit ghost v: Int)
-    requires durable_pred(op, l, vs, ds, m0) && 0 <= off && off < nbits
+    requires op_rep(op, l, vs, ds, m0) && 0 <= off && off < nbits
     requires sz == kind(blkno) && fits(x, flat(blkno, off))
     requires flat(blkno, off) in ds && view(vs, flat(blkno, off), v)
-    ensures durable_pred(op, l, vs, ds, m0) && view(vs, flat(blkno, off), x)
-    crashes durables(ds, m0)
+    ensures op_rep(op, l, vs, ds, m0) && view(vs, flat(blkno, off), x)
   {
     val a: Int := flat(blkno, off);
     unfold op_rep(op, l, vs, ds, m0);
@@ -1490,7 +1478,7 @@ module Jrnl[K: KindSchema] {
                    implicit ghost ds: Set[Int], implicit ghost m0: Map[Int, Int],
                    implicit ghost m1: Map[Int, Int], implicit ghost w: Ref)
     returns (ok: Bool)
-    requires is_obj(l, w) && durable_pred(op, l, vs, ds, m0) && wait
+    requires is_obj(l, w) && op_rep(op, l, vs, ds, m0) && durables(ds, m0) && wait
     requires forall a: Int :: {cell(vs, a)} a in ds ==> view(vs, a, m1[a])
     ensures ok ? durables(ds, m1) : durables(ds, m0)
     crashes durables_either(ds, m0, m1)
@@ -1540,12 +1528,10 @@ module Jrnl[K: KindSchema] {
     }
   }
 
-  // A ghost step: the durable footprint goes back unchanged.
+  // A ghost step: the operation is dropped.
   proc abort(op: Ref, implicit ghost l: Ref, implicit ghost vs: Views.T,
              implicit ghost ds: Set[Int], implicit ghost m0: Map[Int, Int])
-    requires durable_pred(op, l, vs, ds, m0)
-    ensures durables(ds, m0)
-    crashes durables(ds, m0)
+    requires op_rep(op, l, vs, ds, m0)
   {
     unfold op_rep(op, l, vs, ds, m0);
   }
@@ -1589,45 +1575,26 @@ module Transfer[K: KindSchema] {
     var vs: Views.T;
     op, vs := begin(l);
     ghost val m: Map[Int, Int] := { k: Int :: 0 };
-    lift(op, a);
-    ghost val da: Set[Int] := {} ++ {a};
-    ghost val ds: Set[Int] := da ++ {b};
+    lift(op, a, va);
+    lift(op, b, vb);
+    ghost val ds: Set[Int] := ({} ++ {a}) ++ {b};
     ghost val m0: Map[Int, Int] := m[a := va][b := vb];
-    crash with {
-      one_dpt(da, m[a := va], a);
-      fold moved(a, b, va, vb, x);
-    }
-    lift(op, b);
-    crash with {
-      two_dpts(ds, m0, a, b);
-      fold moved(a, b, va, vb, x);
-    }
     val ra: Int := read_buf(op, ab, ao, kind(ab), l, vs, ds, m0, va, w);
     if (ra < x) {
-      crash with {
-        two_dpts(ds, m0, a, b);
-        fold moved(a, b, va, vb, x);
-      }
       abort(op, l, vs, ds, m0);
-      two_dpts(ds, m0, a, b);
       ok := false;
     } else {
-      crash with {
-        two_dpts(ds, m0, a, b);
-        fold moved(a, b, va, vb, x);
-      }
       val rb: Int := read_buf(op, bb, bo, kind(bb), l, vs, ds, m0, vb, w);
-      crash with {
-        two_dpts(ds, m0, a, b);
-        fold moved(a, b, va, vb, x);
-      }
       overwrite(op, ab, ao, kind(ab), ra - x, l, vs, ds, m0, va);
-      crash with {
-        two_dpts(ds, m0, a, b);
-        fold moved(a, b, va, vb, x);
-      }
       overwrite(op, bb, bo, kind(bb), rb + x, l, vs, ds, m0, vb);
       ghost val m1: Map[Int, Int] := m0[a := va - x][b := vb + x];
+      {!
+        ghost var fa: Int;
+        ghost var fb: Int;
+        fa :| JrnlRes.halves(a, va, fa);
+        fb :| JrnlRes.halves(b, vb, fb);
+        fold durables(ds, m0)[fm := m[a := fa][b := fb]];
+      !}
       crash with {
         unfold durables_either(ds, m0, m1)[ghost val cc := c];
         fold durables(ds, cc ? m1 : m0);

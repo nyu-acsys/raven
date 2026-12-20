@@ -1,13 +1,13 @@
-// A mirrored disk behind the lock map of ../lockmap.rav: each covered address has a
-// primary and a backup block, and logically atomic writes and reads. The lock's resource
-// is two equal copies; its crash invariant lets the backup lag behind. Inside a critical
-// section, the lock's crash part `crash(a)` is lent to the holder, which covers it at
-// every crash point.
+// A mirrored disk behind the crash-aware lock map of crash_lockmap.rav: each covered
+// address has a primary and a backup block, and logically atomic writes and reads. The
+// lock's resource is two equal copies; its crash invariant lets the backup lag behind.
+// Inside a critical section, the lock's crash part `crash(a)` is lent to the holder,
+// which covers it at every crash point.
 
 include "../disk.rav"
-include "../lockmap.rav"
+include "crash_lockmap.rav"
 
-module Mirror : AddrResource {
+module Mirror : CrashAddrResource {
   import Disk._
 
   val size: Int = 1024
@@ -60,7 +60,7 @@ module Mirrored {
   import Disk._
   import Mirror._
 
-  module Locks = LockMap[Mirror]
+  module Locks = CrashLockMap[Mirror]
   import Locks.is_lockmap
 
   proc write(shards: Map[Int, Ref], a: Int, v: Int, implicit ghost s: Int)
