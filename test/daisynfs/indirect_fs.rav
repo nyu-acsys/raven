@@ -1058,10 +1058,8 @@ module IndFs {
     ensures same_used(t.s, st, view(t), FsState.view(t.s, mm1, t.mg))
   {
     reveal FsState.valid;
-    ghost val t1: TS := with_mm(t, mm1);
-    assert t1.s == t.s && t1.mc == t.mc && t1.mm == mm1 && t1.mg == t.mg;
     ghost val b: Map[Int, Seq[Int]] := view(t);
-    ghost val b1: Map[Int, Seq[Int]] := view(t1);
+    ghost val b1: Map[Int, Seq[Int]] := view(with_mm(t, mm1));
   }
 
   // Writing the block bn, of the pool and of no tree, keeps the transaction valid.
@@ -1420,12 +1418,12 @@ module IndFs {
   }
 
   // t with the block bn's value d.
-  func virt_ts(t: TS, bn: Int, d: Seq[Int]) returns (t1: TS) {
+  inline func virt_ts(t: TS, bn: Int, d: Seq[Int]) returns (t1: TS) {
     ts(t.s, t.mc, virt(t.mm, bn, d), t.mg)
   }
 
   // t with the current values mm.
-  func with_mm(t: TS, mm: Map[Int, Int]) returns (t1: TS) {
+  inline func with_mm(t: TS, mm: Map[Int, Int]) returns (t1: TS) {
     ts(t.s, t.mc, mm, t.mg)
   }
 
