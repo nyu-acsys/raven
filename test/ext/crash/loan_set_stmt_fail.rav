@@ -1,0 +1,72 @@
+// A lend statement over keys needs none of them lent already, a repay statement over keys
+// their loans, and the code covers the lent parts at every crash point.
+include "disk.rav"
+
+module Blocks {
+  import Disk._
+
+  ghost field out: Map[Int, Bool]
+  ghost field tok: Bool
+
+  inline pred block(a: Int) {
+    exists v: Int :: own(loc(a).blk, v)
+  }
+
+  inv blocks_inv(m: Ref)
+    crashes forall a: Int :: {loc(a)} block(a) with m.tok lent m.out
+  {
+    exists h: Map[Int, Bool] ::
+      own(m.out, h) && (forall a: Int :: {loc(a)} !h[a] ==> block(a))
+  }
+
+  free atomic proc write_set(ks: Set[Int], x: Int)
+    requires forall a: Int :: {loc(a)} a in ks ==> block(a)
+    ensures forall a: Int :: {loc(a)} a in ks ==> own(loc(a).blk, x)
+
+  free atomic proc drop(a: Int)
+    requires block(a)
+
+  // Key 0 may be lent already.
+  proc lend_twice(m: Ref)
+    requires blocks_inv(m)
+  {
+    unfold blocks_inv(m)[ghost val h := h];
+    assume !h[0] && !h[1];
+    lend forall a: Int :: a == 0 || a == 1 ==> blocks_inv(m)[a];
+    lend forall a: Int :: a == 0 ==> blocks_inv(m)[a];
+    repay forall a: Int :: a == 0 || a == 1 ==> blocks_inv(m)[a];
+    fold blocks_inv(m);
+  }
+
+  // Key 1 is not lent.
+  proc repay_unlent(m: Ref)
+    requires blocks_inv(m)
+  {
+    unfold blocks_inv(m)[ghost val h := h];
+    assume !h[0];
+    lend forall a: Int :: a == 0 ==> blocks_inv(m)[a];
+    repay forall a: Int :: a == 0 || a == 1 ==> blocks_inv(m)[a];
+    fold blocks_inv(m);
+  }
+
+  proc lend_both(m: Ref)
+    requires blocks_inv(m)
+    ensures blocks_inv(m) && block(0) && block(1)
+    lends forall a: Int :: a == 0 || a == 1 ==> blocks_inv(m)[a]
+  {
+    unfold blocks_inv(m)[ghost val h := h];
+    assume !h[0] && !h[1];
+    lend forall a: Int :: a == 0 || a == 1 ==> blocks_inv(m)[a];
+    fold blocks_inv(m);
+  }
+
+  // Block 1 is gone while it is lent.
+  proc drop_lent(m: Ref)
+    requires blocks_inv(m)
+    lends forall a: Int :: a == 0 || a == 1 ==> blocks_inv(m)[a]
+  {
+    lend_both(m);
+    drop(1);
+    write_set({0}, 0);
+  }
+}

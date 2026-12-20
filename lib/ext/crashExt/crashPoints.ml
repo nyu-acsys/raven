@@ -1383,9 +1383,9 @@ let declared_loans ~loc ~undeclared ~(held : family list) (families : family lis
   List.map held ~f:covered @ List.map declared ~f:complete
 
 (** The lowering of [lend] or [repay]: the lent flag of the invariant of [r], open here,
-    is set or cleared, at the key of [r] if it has one; and the variables the lowering
-    needs. Lending needs the flag clear; repaying, a loan, which only the flag's being set
-    allows. *)
+    is set or cleared, at the key of [r] if it has one, or at the keys of its condition;
+    and the variables the lowering needs. Lending needs the flag clear; repaying, a loan,
+    which only the flag's being set allows. *)
 let flip_flag ~loc (r : loan_ref) ~from : (Stmt.t * Type.var_decl list) Rewriter.t =
   let open Rewriter.Syntax in
   let+ _, args, decl = loan_invariant ~loc r.instance in
@@ -1403,14 +1403,25 @@ let flip_flag ~loc (r : loan_ref) ~from : (Stmt.t * Type.var_decl list) Rewriter
       let read =
         Stmt.mk_field_read ~loc (QualIdent.from_ident value.var_name) field target
       in
-      let clear =
-        Stmt.mk_assert_expr ~loc ~spec_error:lent_already
-          (Expr.mk_not ~loc (Expr.mk_maplookup ~loc current key))
+      let set = Expr.mk_bool ~loc (not from) in
+      (* The check that the flags are clear, and the flags after. *)
+      let was_clear, flipped =
+        match r.over with
+        | None ->
+            ( Expr.mk_not ~loc (Expr.mk_maplookup ~loc current key),
+              Expr.mk_mapupdate ~loc current key set )
+        | Some (k, cond) ->
+            if Set.mem (Expr.local_vars target) k.var_name then
+              Error.unsupported_error loc
+                "A lend or repay statement over keys needs one invariant instance for \
+                 all keys";
+            let at_k = Expr.mk_maplookup ~loc current (Expr.from_var_decl k) in
+            ( Expr.mk_binder ~loc ~trigs:[ [ at_k ] ] Forall [ k ]
+                (Expr.mk_impl ~loc cond (Expr.mk_not ~loc at_k)),
+              Expr.mk_binder ~loc ~typ Compr [ k ] (Expr.mk_ite ~loc cond set at_k) )
       in
-      let write =
-        Stmt.mk_field_write ~loc target field
-          (Expr.mk_mapupdate ~loc current key (Expr.mk_bool ~loc (not from)))
-      in
+      let clear = Stmt.mk_assert_expr ~loc ~spec_error:lent_already was_clear in
+      let write = Stmt.mk_field_write ~loc target field flipped in
       ( Stmt.mk_block_stmt ~loc ~kind:Ghost
           (if from then [ read; write ] else [ read; clear; write ]),
         [ value ] )

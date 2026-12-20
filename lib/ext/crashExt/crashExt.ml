@@ -284,7 +284,7 @@ module CrashExt (Cont : Ext) = struct
   (* A loan's invariant must have a crash part that may be lent, by key if its flag is a
      map. Over keys, [forall k :: c ==> I(args)[k]], its condition and instance are checked
      under the binder of [k]. *)
-  let check_loan ~loc ?(one = false) (r : CrashPoints.loan_ref)
+  let check_loan ~loc (r : CrashPoints.loan_ref)
       (disam_tbl : ProgUtils.DisambiguationTbl.t)
       (type_check_stmt_functs : type_check_stmt_functs) : CrashPoints.loan_ref Rewriter.t
       =
@@ -302,7 +302,6 @@ module CrashExt (Cont : Ext) = struct
     let* over_instance =
       match r.over with
       | None -> Rewriter.return None
-      | Some _ when one -> Error.type_error loc "A lend or repay statement takes one key"
       | Some (k, cond) ->
           begin match r.key with
           | Some (App (Var qi, [], _))
@@ -386,10 +385,10 @@ module CrashExt (Cont : Ext) = struct
         let+ _ = CrashPoints.crash_from_parts e in
         (Stmt.StmtExt (CrashFrom e), disam_tbl)
     | Lend e ->
-        let+ e = check_loan ~loc ~one:true e disam_tbl type_check_stmt_functs in
+        let+ e = check_loan ~loc e disam_tbl type_check_stmt_functs in
         (Stmt.StmtExt (Lend e), disam_tbl)
     | Repay e ->
-        let+ e = check_loan ~loc ~one:true e disam_tbl type_check_stmt_functs in
+        let+ e = check_loan ~loc e disam_tbl type_check_stmt_functs in
         (Stmt.StmtExt (Repay e), disam_tbl)
     | _ ->
         Cont.type_check_stmt_ext call_decl stmt_ext loc disam_tbl type_check_stmt_functs

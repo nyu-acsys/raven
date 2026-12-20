@@ -1,0 +1,26 @@
+// A lend statement over keys lends from one invariant instance.
+include "disk.rav"
+
+module Blocks {
+  import Disk._
+
+  ghost field out: Map[Int, Bool]
+  ghost field tok: Bool
+
+  inline pred block(a: Int) {
+    exists v: Int :: own(loc(a).blk, v)
+  }
+
+  inv blocks_inv(m: Ref)
+    crashes forall a: Int :: {loc(a)} block(a) with m.tok lent m.out
+  {
+    exists h: Map[Int, Bool] ::
+      own(m.out, h) && (forall a: Int :: {loc(a)} !h[a] ==> block(a))
+  }
+
+  proc lend_many(ms: Map[Int, Ref])
+    requires forall i: Int :: 0 <= i && i < 2 ==> blocks_inv(ms[i])
+  {
+    lend forall a: Int :: 0 <= a && a < 2 ==> blocks_inv(ms[a])[a];
+  }
+}

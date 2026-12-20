@@ -1,0 +1,99 @@
+// Lend and repay statements over keys: the code borrows the crash parts at a set of keys
+// at once, covers them at every crash point, and repays them at once.
+include "disk.rav"
+
+module Blocks {
+  import Disk._
+
+  ghost field out: Map[Int, Bool]
+  ghost field tok: Bool
+  // Whether a block is lent, half with its holder's right to lend it.
+  ghost field ln: Bool
+
+  inline pred block(a: Int) {
+    exists v: Int :: own(loc(a).blk, v)
+  }
+
+  inv blocks_inv(m: Ref)
+    crashes forall a: Int :: {loc(a)} block(a) with m.tok lent m.out
+  {
+    exists h: Map[Int, Bool] ::
+      own(m.out, h) &&
+      (forall a: Int :: {loc(a)} own(loc(a).ln, h[a], 0.5)) &&
+      (forall a: Int :: {loc(a)} !h[a] ==> block(a))
+  }
+
+  // Lends the blocks of ks.
+  proc lend_set(m: Ref, ks: Set[Int])
+    requires blocks_inv(m)
+    requires forall a: Int :: {loc(a)} a in ks ==> own(loc(a).ln, false, 0.5)
+    ensures blocks_inv(m)
+    ensures forall a: Int :: {loc(a)} a in ks ==> own(loc(a).ln, true, 0.5) && block(a)
+    lends forall a: Int :: a in ks ==> blocks_inv(m)[a]
+  {
+    unfold blocks_inv(m)[ghost val h0 := h];
+    assert forall a: Int :: {loc(a)} {h0[a]} a in ks ==> !h0[a] with {
+      assert own(loc(a).ln, false, 0.5);
+    }
+    lend forall a: Int :: a in ks ==> blocks_inv(m)[a];
+    {!
+      assert forall a: Int :: {loc(a)} a in ks ==> own(loc(a).ln, true)
+        requires own(loc(a).ln, false)
+        with {
+        loc(a).ln := true;
+      }
+    !}
+    fold blocks_inv(m);
+  }
+
+  // Repays the loans of the blocks of ks.
+  proc repay_set(m: Ref, ks: Set[Int])
+    requires blocks_inv(m)
+    requires forall a: Int :: {loc(a)} a in ks ==> own(loc(a).ln, true, 0.5) && block(a)
+    ensures blocks_inv(m)
+    ensures forall a: Int :: {loc(a)} a in ks ==> own(loc(a).ln, false, 0.5)
+    repays forall a: Int :: a in ks ==> blocks_inv(m)[a]
+  {
+    unfold blocks_inv(m)[ghost val h1 := h];
+    assert forall a: Int :: {loc(a)} {h1[a]} a in ks ==> h1[a] with {
+      assert own(loc(a).ln, true, 0.5);
+    }
+    repay forall a: Int :: a in ks ==> blocks_inv(m)[a];
+    {!
+      assert forall a: Int :: {loc(a)} a in ks ==> own(loc(a).ln, false)
+        requires own(loc(a).ln, true)
+        with {
+        loc(a).ln := false;
+      }
+    !}
+    fold blocks_inv(m);
+  }
+
+  free atomic proc write_set(ks: Set[Int], x: Int)
+    requires forall a: Int :: {loc(a)} a in ks ==> block(a)
+    ensures forall a: Int :: {loc(a)} a in ks ==> own(loc(a).blk, x)
+
+  // Writes the blocks of ks twice under their loans: no crash condition, no loans in its
+  // contract.
+  proc write(m: Ref, ks: Set[Int], x: Int)
+    requires blocks_inv(m)
+    requires forall a: Int :: {loc(a)} a in ks ==> own(loc(a).ln, false, 0.5)
+    ensures blocks_inv(m)
+    ensures forall a: Int :: {loc(a)} a in ks ==> own(loc(a).ln, false, 0.5)
+  {
+    lend_set(m, ks);
+    write_set(ks, x);
+    write_set(ks, x + 1);
+    repay_set(m, ks);
+  }
+
+  // The token's holder crashes with every block.
+  proc top(m: Ref, ks: Set[Int])
+    requires blocks_inv(m) && own(m.tok, true)
+    requires forall a: Int :: {loc(a)} a in ks ==> own(loc(a).ln, false, 0.5)
+    crashes forall a: Int :: {loc(a)} block(a)
+    crashes with { crash from blocks_inv(m); }
+  {
+    write(m, ks, 0);
+  }
+}
