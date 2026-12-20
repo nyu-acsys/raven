@@ -76,7 +76,7 @@ module ProphecyExt (Cont : Ext) = struct
 
   let proph_id_type ~loc ~one_shot typ =
     let tag = if one_shot then ProphIdOne else ProphId in
-    Type.mk_app ~loc ~ghost:true (TypeExt tag) [ typ ]
+    Type.mk_app ~loc (TypeExt tag) [ typ ]
 
   let prophecy_args = function
     | Type.App (TypeExt ProphId, [ t ], _) -> Some (false, t)
@@ -498,7 +498,7 @@ module ProphecyExt (Cont : Ext) = struct
          Proph[...] type, catches the mismatch here. From `type_check_basic_stmt`, we must call `disambiguate_and_check_expr, instead of `check_expr` to make sure we use `disam_tbl` consistently.  *)
         let* proph_id =
           type_check_stmt_functs.disambiguate_and_check_expr proph_id
-            (proph_id_type ~loc:stmt_loc ~one_shot:oneshot_b typ)
+            (proph_id_type ~loc:stmt_loc ~one_shot:oneshot_b typ |> Type.set_ghost true)
             disam_tbl
         in
 

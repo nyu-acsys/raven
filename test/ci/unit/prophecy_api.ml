@@ -47,3 +47,23 @@ let () =
   check false [ assertion agreement ];
   check false
     [ R.Prophecy.resolve ~loc prophecy actual; R.Prophecy.resolve ~loc prophecy actual ]
+
+(* A program prophecy identifier can be passed through a procedure parameter. *)
+let () =
+  let resolver =
+    R.Callable.proc ~loc
+      ~formals:
+        [
+          R.Var.make ~loc (id "prophecy") (R.Prophecy.type_ ~loc payload);
+          R.Var.make ~loc (id "actual") payload;
+          R.Var.make ~loc ~ghost:true (id "predicted") payload;
+        ]
+      ~requires:[ R.Spec.make (R.Prophecy.owns ~loc prophecy predicted) ]
+      ~ensures:[ R.Spec.make agreement ]
+      (id "resolve")
+      (Some [ R.Prophecy.resolve ~loc prophecy actual ])
+  in
+  let result = R.verify (R.Program.make ~loc [ R.Member.callable resolver ]) in
+  if not result.verified then
+    failwith
+      (String.concat ~sep:"\n" (List.map result.diagnostics ~f:R.Diagnostic.to_string))
