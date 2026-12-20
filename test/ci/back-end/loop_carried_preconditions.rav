@@ -27,13 +27,13 @@ proc nested(n: Int, k: Int)
   }
 }
 
-// Opening the atomic update rebinds k.
-proc reassigned(x: Ref, n: Int, implicit ghost k: Int)
-  requires k > 0
-  atomic requires own(x.f, k)
-  atomic ensures own(x.f, k)
+// Opening the atomic update rebinds a local initially holding a fixed input.
+proc reassigned(x: Ref, n: Int, implicit ghost fixed: Int, implicit ghost a: Int)
+  requires fixed > 0
+  atomic requires own(x.f, a)
+  atomic ensures own(x.f, a)
 {
-  ghost val phi := bindAU();
+  ghost var k: Int := fixed; ghost val phi := bindAU();
   k := openAU(phi);
   commitAU(phi, ());
   var i: Int := 0;

@@ -299,10 +299,7 @@ let check_au_action (call_decl : Callable.call_decl) (assign_lhs : qual_ident li
       (* The procedure's arguments: a tuple, or, for a token of the current procedure,
          its own parameters. *)
       let* proc_args =
-        let proc_concrete_in_args =
-          List.filter proc_call_decl.call_decl_formals ~f:(fun var_decl ->
-              not var_decl.var_implicit)
-        in
+        let proc_concrete_in_args = fst (Callable.au_formals proc_call_decl) in
 
         let is_commit = QualIdent.(qual_ident = from_ident Predefs.commitAU_ident) in
         let results = List.length proc_call_decl.call_decl_returns in
@@ -356,10 +353,7 @@ let check_au_action (call_decl : Callable.call_decl) (assign_lhs : qual_ident li
         | false ->
             let* curr_callable_qi = Rewriter.current_scope_id in
             if QualIdent.(proc_qual_ident = curr_callable_qi) then
-              let curr_callable_concrete_args =
-                List.filter call_decl.call_decl_formals ~f:(fun var_decl ->
-                    not var_decl.var_implicit)
-              in
+              let curr_callable_concrete_args = fst (Callable.au_formals call_decl) in
 
               let+ curr_callable_concrete_arg_exprs =
                 Rewriter.List.map curr_callable_concrete_args ~f:(fun arg ->
@@ -379,8 +373,9 @@ let check_au_action (call_decl : Callable.call_decl) (assign_lhs : qual_ident li
               Expr.mk_var ~typ:var_decl.var_type qual_ident)
         in
         let implicit_expected_types =
-          Base.List.filter_map proc_call_decl.call_decl_formals ~f:(fun var_decl ->
-              if var_decl.var_implicit then Some var_decl.var_type else None)
+          List.map
+            (snd (Callable.au_formals proc_call_decl))
+            ~f:(fun var_decl -> var_decl.var_type)
         in
         if List.(not (length implicit_expected_types = length implicit_vars)) then
           implicit_lhs_count_error loc proc_qual_ident
@@ -692,7 +687,7 @@ and check_assign (assign_desc : Stmt.assign_desc) (call_decl : Callable.call_dec
         let rebinds =
           match assign_desc.assign_rhs with
           | App (Var qi, _, _) when QualIdent.(qi = from_ident Predefs.openAU_ident) ->
-              List.filter call_decl.call_decl_formals ~f:(fun param -> param.var_implicit)
+              snd (Callable.au_formals call_decl)
           | _ -> []
         in
         (* The targets, with their declarations. *)
@@ -1391,8 +1386,7 @@ let coerce_outputs ~loc basic_stmt =
     | AUAction { auaction_kind = OpenAU action } when not (List.is_empty action.lhs) ->
         let* callable = Rewriter.find_and_reify_callable action.proc_qi in
         let formals =
-          List.filter callable.call_decl.call_decl_formals ~f:(fun formal ->
-              formal.Type.var_implicit)
+          snd (Callable.au_formals callable.call_decl)
           |> List.map ~f:(fun formal ->
               { formal with Type.var_type = Type.set_ghost true formal.Type.var_type })
         in

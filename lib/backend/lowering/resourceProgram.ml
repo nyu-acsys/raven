@@ -204,10 +204,7 @@ let rec rewrite_ret_stmts ?(witnessed = []) (callable_decl : Callable.call_decl)
               (QualIdent.from_ident
                  (ProgUtils.callable_au_token_ident ~loc callable_decl.call_decl_name))
           in
-          let concrete_args =
-            List.filter callable_decl.call_decl_formals ~f:(fun var_decl ->
-                not var_decl.var_implicit)
-          in
+          let concrete_args = fst (Callable.au_formals callable_decl) in
           let concrete_args_expr = List.map concrete_args ~f:Expr.from_var_decl in
           let uncommitted =
             [
@@ -1179,10 +1176,7 @@ let rewrite_callable_pre_post_conds (c : Callable.t) : Callable.t Rewriter.t =
                      (ProgUtils.callable_au_token_ident ~loc c.call_decl.call_decl_name))
               in
 
-              let concrete_args =
-                List.filter c.call_decl.call_decl_formals ~f:(fun var_decl ->
-                    not var_decl.var_implicit)
-              in
+              let concrete_args = fst (Callable.au_formals c.call_decl) in
               let concrete_args_expr = List.map concrete_args ~f:Expr.from_var_decl in
 
               let inhale_au =

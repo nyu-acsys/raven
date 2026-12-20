@@ -985,7 +985,8 @@ let common_pred_steps (l1 : pred_step list) (l2 : pred_step list) : pred_step li
 (* Maps the formals of [au]'s callable to the arguments it was opened with. *)
 let au_renaming (callable_decl : Callable.call_decl) (au : au_token) :
     Expr.t Map.M(QualIdent).t =
-  List.fold2_exn callable_decl.call_decl_formals
+  let inputs, witnesses = Callable.au_formals callable_decl in
+  List.fold2_exn (inputs @ witnesses)
     (au.callable_args @ au.implicit_bound_vars)
     ~init:(Map.empty (module QualIdent))
     ~f:(fun acc_map formal_arg actual_arg ->
@@ -1755,13 +1756,7 @@ let rewrite_au_cmnds (stmt : Stmt.t) : (Stmt.t, atomicity_check) Rewriter.t_ext 
       let* symbol = Rewriter.find call_ident in
       let+ callable = Rewriter.Symbol.reify_callable_decl symbol in
 
-      let concrete_args =
-        List.filter callable.call_decl_formals ~f:(fun var_decl ->
-            not var_decl.var_implicit)
-      in
-      let implicit_args =
-        List.filter callable.call_decl_formals ~f:(fun var_decl -> var_decl.var_implicit)
-      in
+      let concrete_args, implicit_args = Callable.au_formals callable in
       (callable, concrete_args, implicit_args)
     in
 

@@ -836,14 +836,20 @@ and check_au_pred (call_name : qual_ident) (token : expr) (args_tuple : expr)
     | _ -> expected_callable_error loc
   in
 
-  let arity =
-    List.count callable_decl.call_decl_formals ~f:(fun v -> not v.var_implicit)
-  in
+  let arity = List.length (fst (Callable.au_formals callable_decl)) in
   let args_list = Expr.unfold_tuple_for_arity arity args_tuple in
   if not (Callable.is_atomic callable_decl) then expected_atomic_procedure_error loc
   else
     let* token = check token (Type.atomic_token call_name) in
-    let* args_list = check_args ~is_called:false loc true callable_decl args_list in
+    let inputs, _ = Callable.au_formals callable_decl in
+    let input_decl =
+      {
+        callable_decl with
+        call_decl_formals =
+          List.map inputs ~f:(fun formal -> { formal with var_implicit = false });
+      }
+    in
+    let* args_list = check_args ~is_called:false loc true input_decl args_list in
     let expr =
       Expr.App (AUPred call_name, [ token; Expr.mk_tuple args_list ], expr_attr)
     in
@@ -865,14 +871,20 @@ and check_au_pred_commit (call_name : qual_ident) (token : expr) (args_tuple : e
     | _ -> expected_procedure_error loc
   in
 
-  let arity =
-    List.count callable_decl.call_decl_formals ~f:(fun v -> not v.var_implicit)
-  in
+  let arity = List.length (fst (Callable.au_formals callable_decl)) in
   let args_list = Expr.unfold_tuple_for_arity arity args_tuple in
   if not (Callable.is_atomic callable_decl) then expected_atomic_procedure_error loc
   else
     let* token = check token (Type.atomic_token call_name) in
-    let* args_list = check_args ~is_called:false loc true callable_decl args_list in
+    let inputs, _ = Callable.au_formals callable_decl in
+    let input_decl =
+      {
+        callable_decl with
+        call_decl_formals =
+          List.map inputs ~f:(fun formal -> { formal with var_implicit = false });
+      }
+    in
+    let* args_list = check_args ~is_called:false loc true input_decl args_list in
     let* rets_tuple =
       check rets_tuple
         (Type.mk_prod loc

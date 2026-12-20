@@ -3815,6 +3815,19 @@ module Callable = struct
     | ProcDef { proc_body } -> Option.fold proc_body ~init:acc ~f:of_stmt
     | FuncDef { func_body } -> Option.fold func_body ~init:acc ~f:of_expr
 
+  (** Implicit parameters mentioned in ordinary preconditions are fixed for the call. The
+      remaining implicit parameters are rebound by openAU. *)
+  let au_formals decl =
+    let fixed =
+      List.fold decl.call_decl_precond
+        ~init:(Set.empty (module Ident))
+        ~f:(fun names spec ->
+          if spec.spec_atomic then names
+          else Set.union names (Expr.local_vars spec.spec_form))
+    in
+    List.partition_tf decl.call_decl_formals ~f:(fun formal ->
+        (not formal.Type.var_implicit) || Set.mem fixed formal.var_name)
+
   (** The explicit and the implicit formal parameters of [decl]. *)
   let explicit_implicit_formals decl =
     List.partition_tf decl.call_decl_formals ~f:(fun v -> not v.Type.var_implicit)

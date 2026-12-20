@@ -95,11 +95,13 @@ manipulated by four ghost statements:
   `release`'s was expected is a type error.
 - **`openAU(phi)`** exchanges it for the resources of the current atomic precondition (here,
   `is_lock(l, r)`) for exactly one atomic step. This is the same one-step discipline that Part 4's
-  invariants enforce. Its return value, when there is one, consists of `acquire`'s own *implicit*
-  parameters (here, just `r`), freshly rebound to whatever value currently makes the precondition
-  hold. (`acquire` has one implicit parameter, hence one variable on `openAU`'s left-hand side. A
-  procedure with none would write plain `openAU(phi);`, and one with several would list all of
-  them. This is the only way a procedure can assign its parameters.)
+  invariants enforce. Its return value, when there is one, consists of the implicit parameters that witness the atomic
+  precondition (here, just `r`), freshly rebound to whatever value currently makes the precondition
+  hold. An implicit parameter mentioned in an ordinary `requires` clause is instead fixed for
+  the entire call, including when it also occurs in an atomic clause. Both kinds of implicit
+  parameters can still be inferred at calls. A procedure with no atomic witnesses writes plain
+  `openAU(phi);`, and one with several lists all of them. This is the only way a procedure can
+  assign its parameters.
 - **`abortAU(phi)`** closes that step by re-establishing the same precondition and handing the
   resources back unchanged. It is used here because drawing a ticket number via `cas` isn't yet
   the actual linearization point of `acquire`, so nothing observable has happened yet.
@@ -111,9 +113,9 @@ manipulated by four ghost statements:
   leading there. A return without a preceding `commitAU` is rejected, just like an unfolded
   invariant that's never folded back.
 
-Raven records the token and explicit arguments at `openAU`, and the implicit
-witnesses it returns. Closing the update must use the same token and explicit
-argument values; Raven generates equality obligations for the SMT solver, so
+Raven records the token and fixed arguments (including implicit ordinary-precondition
+witnesses) at `openAU`, and the atomic witnesses it returns. Closing the update must use the
+same token and fixed argument values; Raven generates equality obligations for the SMT solver, so
 aliases established by assignments or lemma contracts work too. Reassigning the
 source variables does not change the recorded values or the contract to restore.
 At most one atomic update may be open at a time.
@@ -123,7 +125,8 @@ At most one atomic update may be open at a time.
 An atomic procedure often still has work to do after its linearization point, such as
 computing its result from the value it read there. Its ordinary `ensures` clauses say what
 holds when it returns. They form its *private* postcondition: they may relate the results to
-the implicit parameters, which they see as they were when the procedure committed.
+the atomic witnesses, which they see as they were when the procedure committed. Ordinary
+precondition witnesses retain their call-time values.
 
 ```raven
 proc incremented(x: Ref, implicit ghost a: Int) returns (r: Int)
@@ -184,7 +187,8 @@ On the *precondition* side, `au<acquire>(token, l)` is the resource-level fact "
 `acquire`'s atomic update obligation, still uncommitted, for a call `acquire(l)` represented by
 `token`." Its counterpart once committed is `auCommit<acquire>(token, l, ())`, which names the
 same call together with the return values it committed with. Both take the token, followed by
-the owning procedure's own concrete (non-implicit) arguments as a tuple. Here that is just `l`,
+the owning procedure's fixed arguments as a tuple, including any implicit ordinary-precondition
+witnesses. Here that is just `l`,
 since `acquire`'s only other parameter, `r`, is implicit. `wait_loop` never calls `bindAU()`
 itself. There is exactly one token in this whole proof, created once by `acquire`, and
 `wait_loop`'s job is to eventually commit that same token, not to create one of its own.

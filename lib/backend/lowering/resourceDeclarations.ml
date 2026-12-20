@@ -79,8 +79,7 @@ let add_atomic_update (callable : Callable.t) : Callable.t Rewriter.t =
       let loc = decl.call_decl_loc in
       let input_type =
         Type.mk_prod loc
-          (List.filter_map decl.call_decl_formals ~f:(fun vd ->
-               Option.some_if (not vd.var_implicit) vd.var_type))
+          (List.map (fst (Callable.au_formals decl)) ~f:(fun vd -> vd.var_type))
       in
       let* input_module =
         ProgUtils.intros_type_module ~loc ~f:Typing.check_symbol input_type

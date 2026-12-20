@@ -176,7 +176,10 @@ let forwarding_body ~loc ~self ~target (call : Callable.t) =
   in
   let declaration = call.call_decl in
   let atomic = Callable.is_atomic call.call_decl in
-  let implicit = List.filter declaration.call_decl_formals ~f:(fun p -> p.var_implicit) in
+  let _, implicit = Callable.au_formals declaration in
+  let witness_names =
+    List.map implicit ~f:(fun p -> p.var_name) |> Set.of_list (module Ident)
+  in
   let opened =
     if not atomic then []
     else
@@ -185,7 +188,7 @@ let forwarding_body ~loc ~self ~target (call : Callable.t) =
   in
   let _, args =
     List.fold_map declaration.call_decl_formals ~init:opened ~f:(fun remaining p ->
-        if atomic && p.var_implicit then
+        if atomic && Set.mem witness_names p.var_name then
           match remaining with
           | value :: remaining -> (remaining, Expr.from_var_decl value)
           | [] -> unsupported loc "invalid implicit parameter shape"

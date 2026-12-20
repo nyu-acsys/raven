@@ -20,10 +20,20 @@ let check_mask_clause ~keyword (call_decl : Callable.call_decl)
   let is_atomic =
     List.exists (precond @ postcond) ~f:(fun spec -> spec.Stmt.spec_atomic)
   in
+  let formals =
+    if is_atomic then
+      fst
+        (Callable.au_formals
+           {
+             call_decl with
+             call_decl_formals = formals;
+             call_decl_precond = precond;
+             call_decl_postcond = postcond;
+           })
+    else formals
+  in
   let allowed =
-    List.filter_map formals ~f:(fun vd ->
-        if is_atomic && vd.Type.var_implicit then None else Some vd.var_name)
-    |> Set.of_list (module Ident)
+    List.map formals ~f:(fun vd -> vd.Type.var_name) |> Set.of_list (module Ident)
   in
   Rewriter.List.map entries ~f:(fun (source_head, args) ->
       let qi = Callable.mask_head_name source_head in

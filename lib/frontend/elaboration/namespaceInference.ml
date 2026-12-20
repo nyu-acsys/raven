@@ -43,8 +43,7 @@ let formal_names formals =
   List.map formals ~f:(fun formal -> formal.Type.var_name) |> Set.of_list (module Ident)
 
 let expressible_formals decl atomic =
-  List.filter decl.Callable.call_decl_formals ~f:(fun formal ->
-      not (atomic && formal.Type.var_implicit))
+  (if atomic then fst (Callable.au_formals decl) else decl.Callable.call_decl_formals)
   |> formal_names
 
 let application_entries (name, kind, args) =

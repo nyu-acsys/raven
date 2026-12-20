@@ -32,3 +32,55 @@ proc client(x: Ref)
   val result := View.increment(x);
   fold shared(x);
 }
+
+// An inferred ordinary witness remains fixed even in the atomic ensures clause.
+module FixedActual {
+  field value: Int
+  field reserve: Int
+
+  proc increment(x: Ref, implicit ghost n: Int, implicit ghost fixed: Int) returns (r: Int)
+    requires own(x.reserve, fixed) && fixed >= 0
+    ensures own(x.reserve, fixed)
+    atomic requires own(x.value, n)
+    atomic ensures own(x.value, n + 1) && r == n && fixed >= 0
+  {
+    ghost val token := bindAU();
+    n := openAU(token);
+    r := faa(x.value, 1);
+    commitAU(token, r);
+  }
+}
+
+interface FixedCounter {
+  field value: Int
+  field reserve: Int
+  proc increment(x: Ref, implicit ghost n: Int, implicit ghost fixed: Int) returns (r: Int)
+    requires own(x.reserve, fixed) && fixed >= 0
+    ensures own(x.reserve, fixed)
+    atomic requires own(x.value, n)
+    atomic ensures own(x.value, n + 1) && r == n && fixed >= 0
+}
+
+module FixedView : FixedCounter = checked FixedActual
+
+inv fixed_shared(x: Ref) { exists n: Int :: own(x.FixedActual.value, n) }
+
+proc fixed_client(x: Ref)
+  requires fixed_shared(x) && own(x.FixedActual.reserve, 7)
+  ensures own(x.FixedActual.reserve, 7)
+{
+  unfold fixed_shared(x);
+  val result := FixedView.increment(x);
+  fold fixed_shared(x);
+}
+
+// Tokens exchanged with helpers carry the fixed argument along with explicit ones.
+proc commit_fixed(x: Ref, ghost fixed: Int, ghost token: AtomicToken<FixedActual.increment>)
+  returns (r: Int)
+  requires fixed >= 0 && au<FixedActual.increment>(token, (x, fixed))
+  ensures auCommit<FixedActual.increment>(token, (x, fixed), r)
+{
+  ghost var n: Int := openAU(token, (x, fixed));
+  r := faa(x.FixedActual.value, 1);
+  commitAU(token, (x, fixed), r);
+}

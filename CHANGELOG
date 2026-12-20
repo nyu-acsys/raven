@@ -21,6 +21,7 @@ All notable changes to this project will be documented in this file.
 - Built-in well-founded orders now seal their ranking proofs. Use the public comparison lemmas for `MultisetOrder` instead of unfolding its embedding.
 - Custom `WellFoundedOrder` instances now declare a fixed ranking shape. Use `val shape: Library.Shape.T = Library.Shape.leaf` for a single ordinal rank.
 - Parameters of callables are values: a body cannot assign them, except implicit ones that `openAU` rebinds.
+- Implicit witnesses mentioned in ordinary preconditions of atomic contracts retain their call-time values across openings and retries.
 - Injectivity proofs of iterated separating conjunctions use pure facts established before them, like separate preconditions.
 - Witnesses are computed for map existentials read only entry by entry under one quantifier, like quantified field ownership.
 - Witnesses from held predicate instances prefer an instance whose other arguments match exactly.
