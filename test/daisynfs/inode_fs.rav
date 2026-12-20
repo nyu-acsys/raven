@@ -92,7 +92,12 @@ module InodeFs[C: InodeClient] {
   import FsView.zero_lookup
   import Inodes.Inode
   import MemInodes.mem_inode
-  import J.txn_maps
+  import J.txn_rep
+  import J.TS
+  import J.ts
+  import J.read_at
+  import J.locked_at
+  import J.wrote_at
   import J.is_jrnl
   import J.id
   import J.Obj.is_obj
@@ -107,35 +112,21 @@ module InodeFs[C: InodeClient] {
     own(fs.jrnl, j) && own(fs.balloc, a) && own(fs.balloc_actual_max, max)
   }
 
+  // The file system's ghost environment: the journal, its log, lock map and WAL, and
+  // the allocator and its bound.
+  type Env = data {
+    case env(j: Ref, l: Ref, sh: Map[Int, Ref], w: Ref, a: Ref, max: Int)
+  }
+
   // Valid_basics and Valid_balloc.
-  inline pred is_fs(fs: Ref, j: Ref, l: Ref, sh: Map[Int, Ref], w: Ref, a: Ref,
-                    max: Int) {
-    fs_inv(fs, j, a, max) && is_jrnl(j, l, sh, w) && A.alloc_lock(a, max / 8) &&
-    0 < max && max <= balloc_max && max % 8 == 0
+  inline pred is_fs(fs: Ref, e: Env) {
+    fs_inv(fs, e.j, e.a, e.max) && is_jrnl(e.j, e.l, e.sh, e.w) &&
+    A.alloc_lock(e.a, e.max / 8) && 0 < e.max && e.max <= balloc_max && e.max % 8 == 0
   }
 
-  // The ghost values after locking o, if the transaction did not hold it.
-  func locked_g(o: Int, s: Set[Int], mg: Map[Int, C.G], mg1: Map[Int, C.G])
-    returns (r: Bool)
-  {
-    o in s ? mg1 == mg : mg1 == mg[o := mg1[o]]
-  }
-
-  // The transaction holds o after reading it: o keeps its value if it held o already.
-  func read_at(o: Int, s: Set[Int], mc: Map[Int, Int], mm: Map[Int, Int],
-               mg: Map[Int, C.G], s1: Set[Int], mc1: Map[Int, Int], mm1: Map[Int, Int],
-               mg1: Map[Int, C.G])
-    returns (r: Bool)
-  {
-    s1 == s ++ {o} && mm1 == mm[o := mm1[o]] && locked_g(o, s, mg, mg1) &&
-    (o in s ? mc1 == mc && mm1 == mm : mc1 == mc[o := mm1[o]])
-  }
-
-  // The committed values after locking o, if the transaction did not hold it.
-  func locked_at(o: Int, s: Set[Int], mc: Map[Int, Int], mg: Map[Int, C.G],
-                 mc1: Map[Int, Int], mg1: Map[Int, C.G]) returns (r: Bool)
-  {
-    locked_g(o, s, mg, mg1) && (o in s ? mc1 == mc : mc1 == mc[o := mc1[o]])
+  // A transaction of the file system.
+  inline pred txn(tx: Ref, e: Env, t: TS) {
+    txn_rep(tx, e.l, e.sh, t)
   }
 
   func is_alloc_bn(bn: Int) returns (r: Bool) {
@@ -177,201 +168,127 @@ module InodeFs[C: InodeClient] {
 
   // getDataBlock
   proc get_data_block(fs: Ref, tx: Ref, bn: Int,
-      implicit ghost j: Ref, implicit ghost l: Ref, implicit ghost sh: Map[Int, Ref],
-      implicit ghost w: Ref, implicit ghost a: Ref,
-      implicit ghost max: Int, implicit ghost s: Set[Int],
-      implicit ghost mc: Map[Int, Int], implicit ghost mm: Map[Int, Int],
-      implicit ghost mg: Map[Int, C.G])
-    returns (bs: Ref, implicit ghost s1: Set[Int], implicit ghost mc1: Map[Int, Int],
-             implicit ghost mm1: Map[Int, Int], implicit ghost mg1: Map[Int, C.G])
-    requires is_fs(fs, j, l, sh, w, a, max) && txn_maps(tx, l, sh, s, mc, mm, mg)
-    requires blkno_ok(bn)
-    ensures txn_maps(tx, l, sh, s1, mc1, mm1, mg1)
-    ensures own(bs.Bytes.bytes, zero_lookup(mm1, bn)) && is_block(zero_lookup(mm1, bn))
-    ensures bn == 0 ==> s1 == s && mc1 == mc && mm1 == mm && mg1 == mg
-    ensures bn != 0 ==> read_at(id(data_blk(bn)), s, mc, mm, mg, s1, mc1, mm1, mg1)
+      implicit ghost e: Env, implicit ghost t: TS)
+    returns (bs: Ref, implicit ghost t1: TS)
+    requires is_fs(fs, e) && txn(tx, e, t) && blkno_ok(bn)
+    ensures txn(tx, e, t1)
+    ensures own(bs.Bytes.bytes, zero_lookup(t1.mm, bn))
+    ensures is_block(zero_lookup(t1.mm, bn))
+    ensures bn == 0 ==> t1 == t
+    ensures bn != 0 ==> read_at(id(data_blk(bn)), t, t1)
   {
-    s1 := s;
-    mc1 := mc;
-    mm1 := mm;
-    mg1 := mg;
+    t1 := t;
     if (bn == 0) {
       bs := Bytes.new_bytes(4096);
     } else {
-      ghost var t1: J.TS;
-      bs, t1 := J.read(tx, data_blk(bn), 4096 * 8, l, sh, J.ts(s, mc, mm, mg), w);
-      s1 := t1.s;
-      mc1 := t1.mc;
-      mm1 := t1.mm;
-      mg1 := t1.mg;
+      bs, t1 := J.read(tx, data_blk(bn), 4096 * 8, e.l, e.sh, t, e.w);
     }
   }
 
   // writeDataBlock
   proc write_data_block(fs: Ref, tx: Ref, bn: Int, blk: Ref, implicit ghost d: Seq[Int],
-      implicit ghost j: Ref, implicit ghost l: Ref,
-      implicit ghost sh: Map[Int, Ref], implicit ghost w: Ref, implicit ghost a: Ref,
-      implicit ghost max: Int, implicit ghost s: Set[Int],
-      implicit ghost mc: Map[Int, Int], implicit ghost mm: Map[Int, Int],
-      implicit ghost mg: Map[Int, C.G])
-    returns (implicit ghost mc1: Map[Int, Int], implicit ghost mg1: Map[Int, C.G])
-    requires is_fs(fs, j, l, sh, w, a, max) && txn_maps(tx, l, sh, s, mc, mm, mg)
+      implicit ghost e: Env, implicit ghost t: TS)
+    returns (implicit ghost t1: TS)
+    requires is_fs(fs, e) && txn(tx, e, t)
     requires Bytes.valid(blk, d) && Bytes.is_bytes(d) && is_block(d)
     requires bn != 0 && blkno_ok(bn)
-    ensures txn_maps(tx, l, sh, s ++ {id(data_blk(bn))}, mc1,
-                    mm[id(data_blk(bn)) := J.ObjBytes.of_bytes(d)], mg1)
-    ensures zero_lookup(mm[id(data_blk(bn)) := J.ObjBytes.of_bytes(d)], bn) == d
+    ensures txn(tx, e, t1) && wrote_at(id(data_blk(bn)), J.ObjBytes.of_bytes(d), t, t1)
+    ensures zero_lookup(t1.mm, bn) == d
     ensures own(blk.Bytes.bytes, [])
-    ensures locked_at(id(data_blk(bn)), s, mc, mg, mc1, mg1)
   {
-    ghost var t1: J.TS;
-    t1 := J.write(tx, data_blk(bn), blk, d, l, sh, J.ts(s, mc, mm, mg));
-    mc1 := t1.mc;
-    mg1 := t1.mg;
+    t1 := J.write(tx, data_blk(bn), blk, d, e.l, e.sh, t);
   }
 
   // getInode, and lockInode, which discards it. The inode is valid if the transaction
   // reads it first, by the client's predicates, and otherwise if it was.
   proc get_inode(fs: Ref, tx: Ref, ino: Int,
-      implicit ghost j: Ref, implicit ghost l: Ref, implicit ghost sh: Map[Int, Ref],
-      implicit ghost w: Ref, implicit ghost a: Ref,
-      implicit ghost max: Int, implicit ghost s: Set[Int],
-      implicit ghost mc: Map[Int, Int], implicit ghost mm: Map[Int, Int],
-      implicit ghost mg: Map[Int, C.G])
-    returns (i: Ref, implicit ghost s1: Set[Int], implicit ghost mc1: Map[Int, Int],
-             implicit ghost mm1: Map[Int, Int], implicit ghost mg1: Map[Int, C.G])
-    requires is_fs(fs, j, l, sh, w, a, max) && txn_maps(tx, l, sh, s, mc, mm, mg)
-    requires ino_ok(ino)
-    requires id(inode_addr(ino)) in s ==> inode_ok(mm, ino)
-    ensures txn_maps(tx, l, sh, s1, mc1, mm1, mg1)
-    ensures mem_inode(i, inode_at(mm1, ino)) && inode_ok(mm1, ino)
-    ensures read_at(id(inode_addr(ino)), s, mc, mm, mg, s1, mc1, mm1, mg1)
+      implicit ghost e: Env, implicit ghost t: TS)
+    returns (i: Ref, implicit ghost t1: TS)
+    requires is_fs(fs, e) && txn(tx, e, t) && ino_ok(ino)
+    requires id(inode_addr(ino)) in t.s ==> inode_ok(t.mm, ino)
+    ensures txn(tx, e, t1)
+    ensures mem_inode(i, inode_at(t1.mm, ino)) && inode_ok(t1.mm, ino)
+    ensures read_at(id(inode_addr(ino)), t, t1)
   {
     var buf: Ref;
-    ghost var t1: J.TS;
-    buf, t1 := J.read(tx, inode_addr(ino), 128 * 8, l, sh, J.ts(s, mc, mm, mg), w);
-    s1 := t1.s;
-    mc1 := t1.mc;
-    mm1 := t1.mm;
-    mg1 := t1.mg;
+    buf, t1 := J.read(tx, inode_addr(ino), 128 * 8, e.l, e.sh, t, e.w);
     {!
-      if (!(id(inode_addr(ino)) in s)) {
-        C.facts_inode(s ++ {id(inode_addr(ino))}, mc1, mg1, ino);
+      if (!(id(inode_addr(ino)) in t.s)) {
+        C.facts_inode(t1.s, t1.mc, t1.mg, ino);
       }
     !}
-    i := MemInodes.mk_mem_inode(buf, inode_at(mm1, ino));
+    i := MemInodes.mk_mem_inode(buf, inode_at(t1.mm, ino));
   }
 
   proc lock_inode(fs: Ref, tx: Ref, ino: Int,
-      implicit ghost j: Ref, implicit ghost l: Ref, implicit ghost sh: Map[Int, Ref],
-      implicit ghost w: Ref, implicit ghost a: Ref,
-      implicit ghost max: Int, implicit ghost s: Set[Int],
-      implicit ghost mc: Map[Int, Int], implicit ghost mm: Map[Int, Int],
-      implicit ghost mg: Map[Int, C.G])
-    returns (implicit ghost s1: Set[Int], implicit ghost mc1: Map[Int, Int],
-             implicit ghost mm1: Map[Int, Int], implicit ghost mg1: Map[Int, C.G])
-    requires is_fs(fs, j, l, sh, w, a, max) && txn_maps(tx, l, sh, s, mc, mm, mg)
-    requires ino_ok(ino)
-    ensures txn_maps(tx, l, sh, s1, mc1, mm1, mg1)
-    ensures read_at(id(inode_addr(ino)), s, mc, mm, mg, s1, mc1, mm1, mg1)
+      implicit ghost e: Env, implicit ghost t: TS)
+    returns (implicit ghost t1: TS)
+    requires is_fs(fs, e) && txn(tx, e, t) && ino_ok(ino)
+    ensures txn(tx, e, t1) && read_at(id(inode_addr(ino)), t, t1)
   {
     var buf: Ref;
-    ghost var t1: J.TS;
-    buf, t1 := J.read(tx, inode_addr(ino), 128 * 8, l, sh, J.ts(s, mc, mm, mg), w);
-    s1 := t1.s;
-    mc1 := t1.mc;
-    mm1 := t1.mm;
-    mg1 := t1.mg;
+    buf, t1 := J.read(tx, inode_addr(ino), 128 * 8, e.l, e.sh, t, e.w);
   }
 
   // lockInodes: locks the inodes of inos that are valid inode numbers, in order.
-  proc lock_inodes(fs: Ref, tx: Ref, inos: Seq[Int], implicit ghost j: Ref,
-      implicit ghost l: Ref, implicit ghost sh: Map[Int, Ref], implicit ghost w: Ref,
-      implicit ghost a: Ref, implicit ghost max: Int, implicit ghost s: Set[Int],
-      implicit ghost mc: Map[Int, Int], implicit ghost mm: Map[Int, Int],
-      implicit ghost mg: Map[Int, C.G])
-    returns (implicit ghost s1: Set[Int], implicit ghost mc1: Map[Int, Int],
-             implicit ghost mm1: Map[Int, Int], implicit ghost mg1: Map[Int, C.G])
-    requires is_fs(fs, j, l, sh, w, a, max) && txn_maps(tx, l, sh, s, mc, mm, mg)
+  proc lock_inodes(fs: Ref, tx: Ref, inos: Seq[Int],
+      implicit ghost e: Env, implicit ghost t: TS)
+    returns (implicit ghost t1: TS)
+    requires is_fs(fs, e) && txn(tx, e, t)
     requires forall i: Int :: {inos[i]}
       0 <= i && i < Seq.length(inos) ==> Machine.is_u64(inos[i])
-    ensures txn_maps(tx, l, sh, s1, mc1, mm1, mg1)
-    ensures forall k: Int :: {mm1[k]} k in s ==> mm1[k] == mm[k]
+    ensures txn(tx, e, t1)
+    ensures forall k: Int :: {t1.mm[k]} k in t.s ==> t1.mm[k] == t.mm[k]
   {
-    s1 := s;
+    t1 := t;
     if (Seq.length(inos) > 0) {
       val ino: Int := inos[0];
       val ok: Bool := is_ino_ok(ino);
       if (ok) {
-        lock_inode(fs, tx, ino);
+        t1 := lock_inode(fs, tx, ino, e, t1);
       }
-      s1 := lock_inodes(fs, tx, inos[1..]);
+      t1 := lock_inodes(fs, tx, inos[1..], e, t1);
     }
   }
 
   // finishInode: writes the inode back.
   proc finish_inode(fs: Ref, tx: Ref, ino: Int, i: Ref, implicit ghost v: Inode,
-      implicit ghost j: Ref, implicit ghost l: Ref, implicit ghost sh: Map[Int, Ref],
-      implicit ghost w: Ref, implicit ghost a: Ref,
-      implicit ghost max: Int, implicit ghost s: Set[Int],
-      implicit ghost mc: Map[Int, Int], implicit ghost mm: Map[Int, Int],
-      implicit ghost mg: Map[Int, C.G])
-    returns (implicit ghost mc1: Map[Int, Int], implicit ghost mg1: Map[Int, C.G])
-    requires is_fs(fs, j, l, sh, w, a, max) && txn_maps(tx, l, sh, s, mc, mm, mg)
-    requires ino_ok(ino)
+      implicit ghost e: Env, implicit ghost t: TS)
+    returns (implicit ghost t1: TS)
+    requires is_fs(fs, e) && txn(tx, e, t) && ino_ok(ino)
     requires mem_inode(i, v)
-    ensures txn_maps(tx, l, sh, s ++ {id(inode_addr(ino))}, mc1,
-                    mm[id(inode_addr(ino)) := J.ObjBytes.of_bytes(Inodes.enc(v))], mg1)
-    ensures inode_ok(mm[id(inode_addr(ino)) := J.ObjBytes.of_bytes(Inodes.enc(v))], ino)
-    ensures inode_at(mm[id(inode_addr(ino)) := J.ObjBytes.of_bytes(Inodes.enc(v))],
-                     ino) == v
-    ensures locked_at(id(inode_addr(ino)), s, mc, mg, mc1, mg1)
+    ensures txn(tx, e, t1)
+    ensures wrote_at(id(inode_addr(ino)), J.ObjBytes.of_bytes(Inodes.enc(v)), t, t1)
+    ensures inode_ok(t1.mm, ino) && inode_at(t1.mm, ino) == v
   {
     unfold mem_inode(i, v);
     fold mem_inode(i, v);
     val buf: Ref := MemInodes.encode(i);
     Inodes.enc_bytes(v);
     Inodes.dec_enc(v);
-    ghost var t1: J.TS;
-    t1 := J.write(tx, inode_addr(ino), buf, Inodes.enc(v), l, sh, J.ts(s, mc, mm, mg));
-    mc1 := t1.mc;
-    mg1 := t1.mg;
+    t1 := J.write(tx, inode_addr(ino), buf, Inodes.enc(v), e.l, e.sh, t);
   }
 
   // allocBlkno: a number from the allocator, whose bit the transaction then holds; ok
   // if the bit is clear.
-  proc alloc_blkno(fs: Ref, tx: Ref, implicit ghost j: Ref, implicit ghost l: Ref,
-      implicit ghost sh: Map[Int, Ref], implicit ghost w: Ref, implicit ghost a: Ref,
-      implicit ghost max: Int, implicit ghost s: Set[Int],
-      implicit ghost mc: Map[Int, Int], implicit ghost mm: Map[Int, Int],
-      implicit ghost mg: Map[Int, C.G])
-    returns (ok: Bool, bn: Int, implicit ghost s1: Set[Int],
-             implicit ghost mc1: Map[Int, Int], implicit ghost mm1: Map[Int, Int],
-             implicit ghost mg1: Map[Int, C.G])
-    requires is_fs(fs, j, l, sh, w, a, max) && txn_maps(tx, l, sh, s, mc, mm, mg)
-    ensures txn_maps(tx, l, sh, s1, mc1, mm1, mg1)
-    ensures bn == 0 ==> !ok && s1 == s && mc1 == mc && mm1 == mm && mg1 == mg
+  proc alloc_blkno(fs: Ref, tx: Ref,
+      implicit ghost e: Env, implicit ghost t: TS)
+    returns (ok: Bool, bn: Int, implicit ghost t1: TS)
+    requires is_fs(fs, e) && txn(tx, e, t)
+    ensures txn(tx, e, t1)
+    ensures bn == 0 ==> !ok && t1 == t
     ensures bn != 0 ==>
-      0 < bn && bn < max && blkno_ok(bn) &&
-      read_at(id(data_bit_addr(bn)), s, mc, mm, mg, s1, mc1, mm1, mg1)
-    ensures ok ==> bn != 0 && !used(mm1, bn)
+      0 < bn && bn < e.max && blkno_ok(bn) && read_at(id(data_bit_addr(bn)), t, t1)
+    ensures ok ==> bn != 0 && !used(t1.mm, bn)
   {
-    val ba: Ref := get_balloc(fs);
-    val mx: Int := get_max(fs);
+    val ba: Ref := get_balloc(fs, e.j, e.a, e.max);
+    val mx: Int := get_max(fs, e.j, e.a, e.max);
     bn := A.alloc_num(ba, mx / 8);
-    s1 := s;
-    mc1 := mc;
-    mm1 := mm;
-    mg1 := mg;
+    t1 := t;
     ok := false;
     if (bn != 0) {
       var used: Bool;
-      ghost var t1: J.TS;
-      used, t1 := J.read_bit(tx, data_bit_addr(bn), l, sh, J.ts(s, mc, mm, mg), w);
-      s1 := t1.s;
-      mc1 := t1.mc;
-      mm1 := t1.mm;
-      mg1 := t1.mg;
+      used, t1 := J.read_bit(tx, data_bit_addr(bn), e.l, e.sh, t, e.w);
       if (used) {
         fold AnyNum.p(bn);
         A.free_num(ba, bn, mx / 8);
@@ -382,94 +299,61 @@ module InodeFs[C: InodeClient] {
   }
 
   // allocateTo: a clear bit, which the transaction sets.
-  proc allocate_to(fs: Ref, tx: Ref, implicit ghost j: Ref, implicit ghost l: Ref,
-      implicit ghost sh: Map[Int, Ref], implicit ghost w: Ref, implicit ghost a: Ref,
-      implicit ghost max: Int, implicit ghost s: Set[Int],
-      implicit ghost mc: Map[Int, Int], implicit ghost mm: Map[Int, Int],
-      implicit ghost mg: Map[Int, C.G])
-    returns (ok: Bool, bn: Int, implicit ghost s1: Set[Int],
-             implicit ghost mc1: Map[Int, Int], implicit ghost mm1: Map[Int, Int],
-             implicit ghost mg1: Map[Int, C.G])
-    requires is_fs(fs, j, l, sh, w, a, max) && txn_maps(tx, l, sh, s, mc, mm, mg)
-    ensures txn_maps(tx, l, sh, s1, mc1, mm1, mg1)
-    ensures bn == 0 ==> !ok && s1 == s && mc1 == mc && mm1 == mm && mg1 == mg
-    ensures bn != 0 ==> 0 < bn && bn < max && blkno_ok(bn) &&
-      s1 == s ++ {id(data_bit_addr(bn))}
-    ensures bn != 0 ==> locked_at(id(data_bit_addr(bn)), s, mc, mg, mc1, mg1) &&
-      mm1 == mm[id(data_bit_addr(bn)) := mm1[id(data_bit_addr(bn))]]
-    ensures ok ==> is_alloc_bn(bn) && mm1 == mm[id(data_bit_addr(bn)) := 1]
+  proc allocate_to(fs: Ref, tx: Ref,
+      implicit ghost e: Env, implicit ghost t: TS)
+    returns (ok: Bool, bn: Int, implicit ghost t1: TS)
+    requires is_fs(fs, e) && txn(tx, e, t)
+    ensures txn(tx, e, t1)
+    ensures bn == 0 ==> !ok && t1 == t
+    ensures bn != 0 ==> 0 < bn && bn < e.max && blkno_ok(bn) &&
+      wrote_at(id(data_bit_addr(bn)), t1.mm[id(data_bit_addr(bn))], t, t1)
+    ensures ok ==> is_alloc_bn(bn) && t1.mm[id(data_bit_addr(bn))] == 1
     ensures ok ==>
-      (id(data_bit_addr(bn)) in s ? !used(mm, bn) : mc1[id(data_bit_addr(bn))] != 1)
-    ensures bn != 0 && !ok ==>
-      read_at(id(data_bit_addr(bn)), s, mc, mm, mg, s1, mc1, mm1, mg1)
+      (id(data_bit_addr(bn)) in t.s ? !used(t.mm, bn) : t1.mc[id(data_bit_addr(bn))] != 1)
+    ensures bn != 0 && !ok ==> read_at(id(data_bit_addr(bn)), t, t1)
   {
-    ghost var mm2: Map[Int, Int];
-    ok, bn, s1, mc1, mm2, mg1 := alloc_blkno(fs, tx);
-    mm1 := mm2;
+    ghost var t2: TS;
+    ok, bn, t2 := alloc_blkno(fs, tx, e, t);
+    t1 := t2;
     if (ok) {
-      ghost val mc2: Map[Int, Int] := mc1;
-      ghost val mg2: Map[Int, C.G] := mg1;
-      ghost var t1: J.TS;
-      t1 := J.write_bit(tx, data_bit_addr(bn), true, l, sh, J.ts(s1, mc1, mm2, mg1));
-      mc1 := t1.mc;
-      mm1 := t1.mm;
-      mg1 := t1.mg;
+      t1 := J.write_bit(tx, data_bit_addr(bn), true, e.l, e.sh, t2);
     }
   }
 
   // free (a keyword here): clears the bit, and gives the number back to the allocator.
   proc free_block(fs: Ref, tx: Ref, bn: Int,
-      implicit ghost j: Ref, implicit ghost l: Ref, implicit ghost sh: Map[Int, Ref],
-      implicit ghost w: Ref, implicit ghost a: Ref,
-      implicit ghost max: Int, implicit ghost s: Set[Int],
-      implicit ghost mc: Map[Int, Int], implicit ghost mm: Map[Int, Int],
-      implicit ghost mg: Map[Int, C.G])
-    returns (implicit ghost mc1: Map[Int, Int], implicit ghost mg1: Map[Int, C.G])
-    requires is_fs(fs, j, l, sh, w, a, max) && txn_maps(tx, l, sh, s, mc, mm, mg)
-    requires blkno_ok(bn)
-    ensures txn_maps(tx, l, sh, s ++ {id(data_bit_addr(bn))}, mc1,
-                    mm[id(data_bit_addr(bn)) := 0], mg1)
-    ensures locked_at(id(data_bit_addr(bn)), s, mc, mg, mc1, mg1)
+      implicit ghost e: Env, implicit ghost t: TS)
+    returns (implicit ghost t1: TS)
+    requires is_fs(fs, e) && txn(tx, e, t) && blkno_ok(bn)
+    ensures txn(tx, e, t1) && wrote_at(id(data_bit_addr(bn)), 0, t, t1)
   {
-    ghost var t1: J.TS;
-    t1 := J.write_bit(tx, data_bit_addr(bn), false, l, sh, J.ts(s, mc, mm, mg));
-    mc1 := t1.mc;
-    mg1 := t1.mg;
-    ghost val s1: Set[Int] := s ++ {id(data_bit_addr(bn))};
-    ghost val mm1: Map[Int, Int] := mm[id(data_bit_addr(bn)) := 0];
-    val mx: Int := get_max(fs);
+    t1 := J.write_bit(tx, data_bit_addr(bn), false, e.l, e.sh, t);
+    val mx: Int := get_max(fs, e.j, e.a, e.max);
     if (0 < bn && bn < mx) {
-      val ba: Ref := get_balloc(fs);
+      val ba: Ref := get_balloc(fs, e.j, e.a, e.max);
       fold AnyNum.p(bn);
       A.free_num(ba, bn, mx / 8);
     }
   }
 
   // Size: the inode's size, read in a transaction of its own.
-  proc size(fs: Ref, ino: Int, implicit ghost j: Ref, implicit ghost l: Ref,
-            implicit ghost sh: Map[Int, Ref], implicit ghost w: Ref,
-            implicit ghost a: Ref, implicit ghost max: Int)
+  proc size(fs: Ref, ino: Int, implicit ghost e: Env)
     returns (sz: Int, implicit ghost m: Map[Int, Int])
-    requires is_fs(fs, j, l, sh, w, a, max) && ino_ok(ino)
+    requires is_fs(fs, e) && ino_ok(ino)
     ensures sz == inode_at(m, ino).meta.sz
-    opens is_fs(fs, j, l, sh, w, a, max), C.step, J.T.B.bor(_),
-      J.T.Locks.shard_inv(_, _, _)
+    opens is_fs(fs, e), C.step, J.T.B.bor(_), J.T.Locks.shard_inv(_, _, _)
   {
-    val jr: Ref := get_jrnl(fs);
+    val jr: Ref := get_jrnl(fs, e.j, e.a, e.max);
     var tx: Ref;
-    ghost var t0: J.TS;
-    tx, t0 := J.begin(jr, l, sh);
-    ghost val g0: Map[Int, C.G] := t0.mg;
+    ghost var t: TS;
+    tx, t := J.begin(jr, e.l, e.sh);
     var i: Ref;
-    ghost var s1: Set[Int];
-    ghost var mc1: Map[Int, Int];
-    ghost var g1: Map[Int, C.G];
-    i, s1, mc1, m, g1 :=
-      get_inode(fs, tx, ino, j, l, sh, w, a, max, t0.s, t0.mc, t0.mm, t0.mg);
+    i, t := get_inode(fs, tx, ino, e, t);
+    m := t.mm;
     val md: Inodes.Meta := MemInodes.meta(i);
     sz := md.sz;
-    C.read_only(s1, mc1, g1);
-    val ok: Bool := J.commit(tx, true, l, sh, J.ts(s1, mc1, m, g1), w);
+    C.read_only(t.s, t.mc, t.mg);
+    val ok: Bool := J.commit(tx, true, e.l, e.sh, t, e.w);
   }
 
   proc total_bytes(fs: Ref, implicit ghost j: Ref, implicit ghost a: Ref,

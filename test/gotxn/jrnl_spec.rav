@@ -147,11 +147,6 @@ module JrnlSpec[K: KindSchema, C: TxnClient] {
     own(tx.locked, Locked.full(LockSet.set(t.s)))
   }
 
-  inline pred txn_maps(tx: Ref, l: Ref, sh: Map[Int, Ref], s: Set[Int],
-                       mc: Map[Int, Int], mm: Map[Int, Int], mg: Map[Int, C.G]) {
-    txn_rep(tx, l, sh, ts(s, mc, mm, mg))
-  }
-
   // The ghost values after locking o: unchanged if the transaction held it.
   func locked_g(o: Int, s: Set[Int], mg: Map[Int, C.G], mg1: Map[Int, C.G])
     returns (r: Bool)
@@ -165,10 +160,15 @@ module JrnlSpec[K: KindSchema, C: TxnClient] {
     (o in t.s ? t1.mc == t.mc && t1.mm == t.mm : t1.mc == t.mc[o := t1.mm[o]])
   }
 
+  // The transaction holds o after locking it, with the other objects unchanged.
+  func locked_at(o: Int, t: TS, t1: TS) returns (r: Bool) {
+    t1.s == t.s ++ {o} && locked_g(o, t.s, t.mg, t1.mg) &&
+    (o in t.s ? t1.mc == t.mc : t1.mc == t.mc[o := t1.mc[o]])
+  }
+
   // The transaction holds o after writing x to it.
   func wrote_at(o: Int, x: Int, t: TS, t1: TS) returns (r: Bool) {
-    t1.s == t.s ++ {o} && t1.mm == t.mm[o := x] && locked_g(o, t.s, t.mg, t1.mg) &&
-    (o in t.s ? t1.mc == t.mc : t1.mc == t.mc[o := t1.mc[o]])
+    locked_at(o, t, t1) && t1.mm == t.mm[o := x]
   }
 
   // NewJrnl: txn.Init, GoTxn's recovery. The caller keeps the objects' borrows' token.
