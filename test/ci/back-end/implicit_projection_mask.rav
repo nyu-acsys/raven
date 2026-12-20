@@ -1,0 +1,61 @@
+// An omitted implicit argument whose projection identifies an invariant in the callee's
+// mask is bound before the mask check.
+module M {
+  field f: Int
+
+  type E = data { case env(x: Ref, y: Int) }
+
+  inv inv_i(r: Ref, x: Ref) { own(x.f, 0) }
+
+  pred pp(x: Ref, y: Int) { true }
+
+  proc callee(r: Ref, implicit ghost e: E)
+    requires inv_i(r, e.x) && pp(e.x, e.y)
+    ensures pp(e.x, e.y)
+  {}
+
+  lemma callee_lemma(r: Ref, implicit ghost e: E)
+    requires inv_i(r, e.x) && pp(e.x, e.y)
+    ensures pp(e.x, e.y)
+  {}
+
+  proc caller(r: Ref, implicit ghost e: E)
+    requires inv_i(r, e.x) && pp(e.x, e.y)
+    ensures pp(e.x, e.y)
+  {
+    callee(r);
+  }
+
+  proc callee_two(r: Ref, implicit ghost e: E, implicit ghost t: Int)
+    requires inv_i(r, e.x) && pp(e.x, t)
+    ensures pp(e.x, t)
+  {}
+
+  // The caller's own t differs from the one the callee is called with.
+  proc caller_two(r: Ref, implicit ghost e: E, implicit ghost t: Int)
+    requires inv_i(r, e.x) && pp(e.x, t + 1)
+    ensures pp(e.x, t + 1)
+  {
+    callee_two(r);
+  }
+
+  // Another instance is open: the callee's is provably distinct.
+  lemma caller_other_open(r: Ref, x0: Ref, implicit ghost e: E)
+    requires inv_i(r, e.x) && inv_i(r, x0) && pp(e.x, e.y) && x0 != e.x
+    ensures pp(e.x, e.y)
+  {
+    unfold inv_i(r, x0);
+    callee_lemma(r);
+    fold inv_i(r, x0);
+  }
+
+  // The callee's instance is open.
+  lemma caller_same_open(r: Ref, implicit ghost e: E)
+    requires inv_i(r, e.x) && pp(e.x, e.y)
+    ensures pp(e.x, e.y)
+  {
+    unfold inv_i(r, e.x);
+    callee_lemma(r);
+    fold inv_i(r, e.x);
+  }
+}

@@ -1515,7 +1515,7 @@ let complete_loan_args ~loc (callee : Callable.call_decl) (call : Stmt.call_desc
            Set.mem vars formal.var_name))
   then Rewriter.return ([], call)
   else
-    let+ bind, call = Elaboration.bind_omitted_args ~loc callee call omitted in
+    let+ bind, call = AtomicityAnalysis.bind_omitted_args ~loc callee call omitted in
     ([ bind ], call)
 
 (** A physical step: the check before it, and whether the condition's families are dirty

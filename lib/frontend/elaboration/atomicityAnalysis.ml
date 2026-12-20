@@ -557,6 +557,59 @@ let completed_call decl call (omitted : Type.var_decl list) (vars : Type.var_dec
             (Ident.equal omitted.var_name formal.Type.var_name)
             (Expr.from_var_decl var)))
 
+(** A ghost bind of fresh variables to the arguments of the implicit formals [omitted]
+    that [call] of [decl] omits, as its precondition determines them, and [call] with the
+    variables as those arguments. *)
+let bind_omitted_args ~loc (decl : Callable.call_decl) (call_desc : Stmt.call_desc)
+    (omitted : Type.var_decl list) : (Stmt.t * Stmt.call_desc, 'a) Rewriter.t_ext =
+  let open Rewriter.Syntax in
+  let+ witnesses =
+    Rewriter.List.map omitted ~f:(fun var ->
+        let var =
+          {
+            var with
+            Type.var_name = Ident.fresh loc var.var_name.ident_name;
+            var_loc = loc;
+            var_implicit = false;
+            var_const = false;
+          }
+        in
+        let+ () =
+          Rewriter.introduce_symbol
+            (Module.VarDef { var_decl = var; var_init = None; var_is_free = NotFree })
+        in
+        var)
+  in
+  let completed =
+    Callable.fill_implicit_args decl call_desc ~fill:(fun formal ->
+        List.zip_exn omitted witnesses
+        |> List.find_map ~f:(fun ((omitted : Type.var_decl), witness) ->
+            Option.some_if
+              (Ident.equal omitted.var_name formal.Type.var_name)
+              (Expr.from_var_decl witness)))
+  in
+  let subst =
+    Callable.call_arguments decl completed
+    |> List.map ~f:(fun (var, arg) -> (QualIdent.from_ident var.Type.var_name, arg))
+    |> Map.of_alist_exn (module QualIdent)
+  in
+  let spec_error =
+    List.find_map decl.call_decl_precond ~f:(fun spec ->
+        if List.is_empty spec.Stmt.spec_error then None else Some spec.spec_error)
+    |> Option.value ~default:[]
+  in
+  let precondition =
+    List.map decl.call_decl_precond ~f:(fun spec ->
+        Expr.alpha_renaming spec.Stmt.spec_form subst)
+    |> Expr.mk_and ~loc |> Stmt.mk_spec ~spec_error
+  in
+  let bind =
+    Stmt.mk_bind ~loc
+      (List.map witnesses ~f:(fun var -> QualIdent.from_ident var.Type.var_name))
+      precondition
+  in
+  (bind, completed)
+
 (* The renaming of [decl]'s formals to the arguments [call] gives them. *)
 let argument_renaming decl call =
   List.fold
@@ -640,11 +693,38 @@ let identity_arity (qi : QualIdent.t) ~(default : int) : (int, 'a) Rewriter.t_ex
       parameters agree on the implicit ones.
    3. Otherwise the entry is truncated to its resolved prefix, a coarser but sound
       requirement, as [Masks.truncate_to_formal_expressible] does for an atomic spec's
-      implicit formals. *)
-let unify_omitted_implicit_mask ~(ambient_mask : Callable.mask)
+      implicit formals.
+   If an omitted formal occurs within a larger argument, such as a projection, all
+   omitted formals are first bound from the precondition, unless the callee is atomic;
+   the statements returned do so. *)
+let unify_omitted_implicit_mask ~loc ~(ambient_mask : Callable.mask)
     ~(call_decl : Callable.call_decl) ~(call : Stmt.call_desc) (mask : Callable.mask) :
-    (Callable.mask * Stmt.call_desc, 'a) Rewriter.t_ext =
+    (Callable.mask * Stmt.call_desc * Stmt.t list, 'a) Rewriter.t_ext =
   let open Rewriter.Syntax in
+  let nested =
+    if Callable.is_atomic call_decl then []
+    else
+      let nested_vars =
+        List.concat_map mask ~f:(fun (_, args) ->
+            List.concat_map args ~f:(function
+              | App (Var _, [], _) -> []
+              | arg -> Set.to_list (Expr.local_vars arg)))
+        |> Set.of_list (module Ident)
+      in
+      let omitted = Callable.omitted_formals call_decl call in
+      if
+        List.exists omitted ~f:(fun (formal : Type.var_decl) ->
+            Set.mem nested_vars formal.var_name)
+      then omitted
+      else []
+  in
+  let* binds, call =
+    match nested with
+    | [] -> Rewriter.return ([], call)
+    | _ :: _ ->
+        let+ bind, call = bind_omitted_args ~loc call_decl call nested in
+        ([ bind ], call)
+  in
   let resolved_length resolved args =
     List.length
       (List.take_while args ~f:(fun arg ->
@@ -721,7 +801,7 @@ let unify_omitted_implicit_mask ~(ambient_mask : Callable.mask)
             | (_, cand_args) :: _ -> (head, cand_args)
             | [] -> truncated)
   in
-  (mask, call)
+  (mask, call, binds)
 
 (* [args] identifies an instance of [opened]'s declaration, possibly by a
    prefix of its arguments only. [Error ()] means every position is
@@ -1944,10 +2024,10 @@ let rewrite_au_cmnds (stmt : Stmt.t) : (Stmt.t, atomicity_check) Rewriter.t_ext 
           List.exists callee_mask ~f:(fun (_, args) -> not (List.is_empty args))
         in
         (* The call from here on has the implicit arguments pinned from the mask. *)
-        let* required_at_call_site, call_desc =
-          if not needs_substitution then Rewriter.return (callee_mask, call_desc)
+        let* required_at_call_site, call_desc, bind_stmts =
+          if not needs_substitution then Rewriter.return (callee_mask, call_desc, [])
           else
-            unify_omitted_implicit_mask ~ambient_mask:atomicity_state.mask ~call_decl
+            unify_omitted_implicit_mask ~loc ~ambient_mask:atomicity_state.mask ~call_decl
               ~call:call_desc callee_mask
         in
         let stmt = { stmt with stmt_desc = Basic (Call call_desc) } in
@@ -2021,7 +2101,9 @@ let rewrite_au_cmnds (stmt : Stmt.t) : (Stmt.t, atomicity_check) Rewriter.t_ext 
                      ~spec_error:[ Stmt.mk_const_spec_error error ]
                      cond))
         in
-        let availability_asserts = grant_case_asserts @ availability_asserts in
+        let availability_asserts =
+          bind_stmts @ grant_case_asserts @ availability_asserts
+        in
         let atomicity_state =
           require_separation ~loc required_at_call_site atomicity_state
         in
