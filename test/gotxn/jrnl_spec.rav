@@ -129,17 +129,46 @@ module JrnlSpec[K: KindSchema, C: TxnClient] {
     jrnl_inv(j, l, sh) && Obj.is_obj(l, w)
   }
 
-  pred txn_core(tx: Ref, l: Ref, sh: Map[Int, Ref], s: Set[Int], mc: Map[Int, Int],
-                mm: Map[Int, Int], mg: Map[Int, C.G]) {
-    exists t: Ref ::
-      own(tx.txn, t) && T.locks_rep(t, sh, s, mc, mg) && T.jrnl_rep(t, l, s, mc, mm)
+  // A transaction's ghost state: the objects s it holds, their committed values mc,
+  // current values mm, and the client's ghost values mg.
+  type TS = data {
+    case ts(s: Set[Int], mc: Map[Int, Int], mm: Map[Int, Int], mg: Map[Int, C.G])
+  }
+
+  pred txn_core(tx: Ref, l: Ref, sh: Map[Int, Ref], t: TS) {
+    exists r: Ref ::
+      own(tx.txn, r) && T.locks_rep(r, sh, t.s, t.mc, t.mg) &&
+      T.jrnl_rep(r, l, t.s, t.mc, t.mm)
   }
 
   // A transaction, with the client's facts about the objects it holds.
-  inline pred txn_rep(tx: Ref, l: Ref, sh: Map[Int, Ref], s: Set[Int], mc: Map[Int, Int],
-                      mm: Map[Int, Int], mg: Map[Int, C.G]) {
-    txn_core(tx, l, sh, s, mc, mm, mg) && C.facts(s, mc, mg) &&
-    own(tx.locked, Locked.full(LockSet.set(s)))
+  inline pred txn_rep(tx: Ref, l: Ref, sh: Map[Int, Ref], t: TS) {
+    txn_core(tx, l, sh, t) && C.facts(t.s, t.mc, t.mg) &&
+    own(tx.locked, Locked.full(LockSet.set(t.s)))
+  }
+
+  inline pred txn_maps(tx: Ref, l: Ref, sh: Map[Int, Ref], s: Set[Int],
+                       mc: Map[Int, Int], mm: Map[Int, Int], mg: Map[Int, C.G]) {
+    txn_rep(tx, l, sh, ts(s, mc, mm, mg))
+  }
+
+  // The ghost values after locking o: unchanged if the transaction held it.
+  func locked_g(o: Int, s: Set[Int], mg: Map[Int, C.G], mg1: Map[Int, C.G])
+    returns (r: Bool)
+  {
+    o in s ? mg1 == mg : mg1 == mg[o := mg1[o]]
+  }
+
+  // The transaction holds o after reading it: o keeps its value if it held o already.
+  func read_at(o: Int, t: TS, t1: TS) returns (r: Bool) {
+    t1.s == t.s ++ {o} && t1.mm == t.mm[o := t1.mm[o]] && locked_g(o, t.s, t.mg, t1.mg) &&
+    (o in t.s ? t1.mc == t.mc && t1.mm == t.mm : t1.mc == t.mc[o := t1.mm[o]])
+  }
+
+  // The transaction holds o after writing x to it.
+  func wrote_at(o: Int, x: Int, t: TS, t1: TS) returns (r: Bool) {
+    t1.s == t.s ++ {o} && t1.mm == t.mm[o := x] && locked_g(o, t.s, t.mg, t1.mg) &&
+    (o in t.s ? t1.mc == t.mc : t1.mc == t.mc[o := t1.mc[o]])
   }
 
   // NewJrnl: txn.Init, GoTxn's recovery. The caller keeps the objects' borrows' token.
@@ -168,17 +197,20 @@ module JrnlSpec[K: KindSchema, C: TxnClient] {
   }
 
   proc begin(j: Ref, implicit ghost l: Ref, implicit ghost sh: Map[Int, Ref])
-    returns (tx: Ref, ghost mg: Map[Int, C.G])
+    returns (tx: Ref, implicit ghost t: TS)
     requires jrnl_inv(j, l, sh)
-    ensures txn_rep(tx, l, sh, {}, { a: Int :: 0 }, { a: Int :: 0 }, mg)
+    ensures txn_rep(tx, l, sh, t)
+    ensures t == ts({}, { a: Int :: 0 }, { a: Int :: 0 }, t.mg)
   {
     unfold jrnl_inv(j, l, sh);
     val p: Ref := j.log;
     fold jrnl_inv(j, l, sh);
-    var t: Ref;
-    t, mg := T.begin(p, l, sh);
-    tx := new(txn: t, locked: Locked.full(LockSet.set({})));
-    fold txn_core(tx, l, sh, {}, { a: Int :: 0 }, { a: Int :: 0 }, mg);
+    var r: Ref;
+    ghost var mg: Map[Int, C.G];
+    r, mg := T.begin(p, l, sh);
+    tx := new(txn: r, locked: Locked.full(LockSet.set({})));
+    t := ts({}, { a: Int :: 0 }, { a: Int :: 0 }, mg);
+    fold txn_core(tx, l, sh, t);
   }
 
   proc flush(j: Ref, implicit ghost l: Ref, implicit ghost sh: Map[Int, Ref],
@@ -191,133 +223,124 @@ module JrnlSpec[K: KindSchema, C: TxnClient] {
     T.flush(p, l, sh, w);
   }
 
-  // Read: the bytes of the object at a, of sz >= 8 bits, with value v.
+  // Read: the bytes of the object at a, of sz >= 8 bits.
   proc read(tx: Ref, a: Addr, sz: Int, implicit ghost l: Ref,
-            implicit ghost sh: Map[Int, Ref], implicit ghost s: Set[Int],
-            implicit ghost mc: Map[Int, Int], implicit ghost mm: Map[Int, Int],
-            implicit ghost mg: Map[Int, C.G], implicit ghost w: Ref)
-    returns (buf: Ref, ghost v: Int, ghost mc1: Map[Int, Int], ghost mg1: Map[Int, C.G])
-    requires Obj.is_obj(l, w) && txn_rep(tx, l, sh, s, mc, mm, mg)
+            implicit ghost sh: Map[Int, Ref], implicit ghost t: TS, implicit ghost w: Ref)
+    returns (buf: Ref, implicit ghost t1: TS)
+    requires Obj.is_obj(l, w) && txn_rep(tx, l, sh, t)
     requires in_data(a) && size(a) == sz && 8 <= sz
-    ensures txn_rep(tx, l, sh, s ++ {id(a)}, mc1, mm[id(a) := v], mg1)
-    ensures own(buf.Bytes.bytes, obj_bytes(v, id(a)))
-    ensures id(a) in s
-      ? v == mm[id(a)] && mc1 == mc && mg1 == mg
-      : mc1 == mc[id(a) := v] && mg1 == mg[id(a) := mg1[id(a)]]
+    ensures txn_rep(tx, l, sh, t1) && read_at(id(a), t, t1)
+    ensures own(buf.Bytes.bytes, obj_bytes(t1.mm[id(a)], id(a)))
   {
-    unfold txn_core(tx, l, sh, s, mc, mm, mg);
-    val t: Ref := tx.txn;
-    var r: Int;
-    r, mc1, mg1 := T.read_buf(t, a.blkno, a.off, sz, l, sh, s, mc, mm, mg, w);
-    v := r;
-    fpu(tx, locked, Locked.full(LockSet.set(s)), Locked.full(LockSet.set(s ++ {id(a)})));
-    fold txn_core(tx, l, sh, s ++ {id(a)}, mc1, mm[id(a) := v], mg1);
-    buf := new(Bytes.bytes: obj_bytes(r, flat(a.blkno, a.off)));
+    unfold txn_core(tx, l, sh, t);
+    val r: Ref := tx.txn;
+    var v: Int;
+    ghost var mc1: Map[Int, Int];
+    ghost var mg1: Map[Int, C.G];
+    v, mc1, mg1 := T.read_buf(r, a.blkno, a.off, sz, l, sh, t.s, t.mc, t.mm, t.mg, w);
+    t1 := ts(t.s ++ {id(a)}, mc1, t.mm[id(a) := v], mg1);
+    fpu(tx, locked, Locked.full(LockSet.set(t.s)), Locked.full(LockSet.set(t1.s)));
+    fold txn_core(tx, l, sh, t1);
+    buf := new(Bytes.bytes: obj_bytes(v, flat(a.blkno, a.off)));
   }
 
   proc read_bit(tx: Ref, a: Addr, implicit ghost l: Ref, implicit ghost sh: Map[Int, Ref],
-                implicit ghost s: Set[Int], implicit ghost mc: Map[Int, Int],
-                implicit ghost mm: Map[Int, Int], implicit ghost mg: Map[Int, C.G],
-                implicit ghost w: Ref)
-    returns (b: Bool, ghost v: Int, ghost mc1: Map[Int, Int], ghost mg1: Map[Int, C.G])
-    requires Obj.is_obj(l, w) && txn_rep(tx, l, sh, s, mc, mm, mg)
+                implicit ghost t: TS, implicit ghost w: Ref)
+    returns (b: Bool, implicit ghost t1: TS)
+    requires Obj.is_obj(l, w) && txn_rep(tx, l, sh, t)
     requires in_data(a) && size(a) == 1
-    ensures txn_rep(tx, l, sh, s ++ {id(a)}, mc1, mm[id(a) := v], mg1) && b == (v == 1)
-    ensures id(a) in s
-      ? v == mm[id(a)] && mc1 == mc && mg1 == mg
-      : mc1 == mc[id(a) := v] && mg1 == mg[id(a) := mg1[id(a)]]
+    ensures txn_rep(tx, l, sh, t1) && read_at(id(a), t, t1) && b == (t1.mm[id(a)] == 1)
   {
-    unfold txn_core(tx, l, sh, s, mc, mm, mg);
-    val t: Ref := tx.txn;
-    b, v, mc1, mg1 := T.read_buf_bit(t, a.blkno, a.off, l, sh, s, mc, mm, mg, w);
-    fpu(tx, locked, Locked.full(LockSet.set(s)), Locked.full(LockSet.set(s ++ {id(a)})));
-    fold txn_core(tx, l, sh, s ++ {id(a)}, mc1, mm[id(a) := v], mg1);
+    unfold txn_core(tx, l, sh, t);
+    val r: Ref := tx.txn;
+    ghost var v: Int;
+    ghost var mc1: Map[Int, Int];
+    ghost var mg1: Map[Int, C.G];
+    b, v, mc1, mg1 := T.read_buf_bit(r, a.blkno, a.off, l, sh, t.s, t.mc, t.mm, t.mg, w);
+    t1 := ts(t.s ++ {id(a)}, mc1, t.mm[id(a) := v], mg1);
+    fpu(tx, locked, Locked.full(LockSet.set(t.s)), Locked.full(LockSet.set(t1.s)));
+    fold txn_core(tx, l, sh, t1);
   }
 
   // Write: the bytes d to the object at a, which takes them from bs.
   proc write(tx: Ref, a: Addr, bs: Ref, implicit ghost d: Seq[Int], implicit ghost l: Ref,
-             implicit ghost sh: Map[Int, Ref], implicit ghost s: Set[Int],
-             implicit ghost mc: Map[Int, Int], implicit ghost mm: Map[Int, Int],
-             implicit ghost mg: Map[Int, C.G])
-    returns (ghost mc1: Map[Int, Int], ghost mg1: Map[Int, C.G])
-    requires txn_rep(tx, l, sh, s, mc, mm, mg)
+             implicit ghost sh: Map[Int, Ref], implicit ghost t: TS)
+    returns (implicit ghost t1: TS)
+    requires txn_rep(tx, l, sh, t)
     requires Bytes.valid(bs, d) && Bytes.is_bytes(d)
     requires in_data(a) && size(a) == Seq.length(d) * 8 && 8 <= Seq.length(d) * 8
-    ensures txn_rep(tx, l, sh, s ++ {id(a)}, mc1, mm[id(a) := of_bytes(d)], mg1)
+    ensures txn_rep(tx, l, sh, t1) && wrote_at(id(a), of_bytes(d), t, t1)
     ensures own(bs.Bytes.bytes, [])
-    ensures id(a) in s
-      ? mc1 == mc && mg1 == mg
-      : mc1 == mc[id(a) := mc1[id(a)]] && mg1 == mg[id(a) := mg1[id(a)]]
   {
     val n: Int := Bytes.len(bs);
     val bd: Seq[Int] := bs.Bytes.bytes;
-    unfold txn_core(tx, l, sh, s, mc, mm, mg);
-    val t: Ref := tx.txn;
-    mc1, mg1 := T.overwrite(t, a.blkno, a.off, n * 8, of_bytes(bd), l, sh, s, mc, mm, mg);
-    fpu(tx, locked, Locked.full(LockSet.set(s)), Locked.full(LockSet.set(s ++ {id(a)})));
-    fold txn_core(tx, l, sh, s ++ {id(a)}, mc1, mm[id(a) := of_bytes(d)], mg1);
+    unfold txn_core(tx, l, sh, t);
+    val r: Ref := tx.txn;
+    ghost var mc1: Map[Int, Int];
+    ghost var mg1: Map[Int, C.G];
+    mc1, mg1 :=
+      T.overwrite(r, a.blkno, a.off, n * 8, of_bytes(bd), l, sh, t.s, t.mc, t.mm, t.mg);
+    t1 := ts(t.s ++ {id(a)}, mc1, t.mm[id(a) := of_bytes(d)], mg1);
+    fpu(tx, locked, Locked.full(LockSet.set(t.s)), Locked.full(LockSet.set(t1.s)));
+    fold txn_core(tx, l, sh, t1);
     bs.Bytes.bytes := [];
   }
 
   proc write_bit(tx: Ref, a: Addr, b: Bool, implicit ghost l: Ref,
-                 implicit ghost sh: Map[Int, Ref], implicit ghost s: Set[Int],
-                 implicit ghost mc: Map[Int, Int], implicit ghost mm: Map[Int, Int],
-                 implicit ghost mg: Map[Int, C.G])
-    returns (ghost v: Int, ghost mc1: Map[Int, Int], ghost mg1: Map[Int, C.G])
-    requires txn_rep(tx, l, sh, s, mc, mm, mg)
+                 implicit ghost sh: Map[Int, Ref], implicit ghost t: TS)
+    returns (implicit ghost t1: TS)
+    requires txn_rep(tx, l, sh, t)
     requires in_data(a) && size(a) == 1
-    ensures txn_rep(tx, l, sh, s ++ {id(a)}, mc1, mm[id(a) := v], mg1) && v == (b ? 1 : 0)
-    ensures id(a) in s
-      ? mc1 == mc && mg1 == mg
-      : mc1 == mc[id(a) := mc1[id(a)]] && mg1 == mg[id(a) := mg1[id(a)]]
+    ensures txn_rep(tx, l, sh, t1) && wrote_at(id(a), b ? 1 : 0, t, t1)
   {
-    unfold txn_core(tx, l, sh, s, mc, mm, mg);
-    val t: Ref := tx.txn;
-    v, mc1, mg1 := T.overwrite_bit(t, a.blkno, a.off, b, l, sh, s, mc, mm, mg);
-    fpu(tx, locked, Locked.full(LockSet.set(s)), Locked.full(LockSet.set(s ++ {id(a)})));
-    fold txn_core(tx, l, sh, s ++ {id(a)}, mc1, mm[id(a) := v], mg1);
+    unfold txn_core(tx, l, sh, t);
+    val r: Ref := tx.txn;
+    ghost var v: Int;
+    ghost var mc1: Map[Int, Int];
+    ghost var mg1: Map[Int, C.G];
+    v, mc1, mg1 := T.overwrite_bit(r, a.blkno, a.off, b, l, sh, t.s, t.mc, t.mm, t.mg);
+    t1 := ts(t.s ++ {id(a)}, mc1, t.mm[id(a) := v], mg1);
+    fpu(tx, locked, Locked.full(LockSet.set(t.s)), Locked.full(LockSet.set(t1.s)));
+    fold txn_core(tx, l, sh, t1);
   }
 
   // Commit: the client's step from mc to mm if ok, and the locks released.
   proc commit(tx: Ref, wait: Bool, implicit ghost l: Ref, implicit ghost sh: Map[Int, Ref],
-              implicit ghost s: Set[Int], implicit ghost mc: Map[Int, Int],
-              implicit ghost mm: Map[Int, Int], implicit ghost mg: Map[Int, C.G],
-              implicit ghost w: Ref)
+              implicit ghost t: TS, implicit ghost w: Ref)
     returns (ok: Bool)
-    requires Obj.is_obj(l, w) && txn_rep(tx, l, sh, s, mc, mm, mg)
+    requires Obj.is_obj(l, w) && txn_rep(tx, l, sh, t)
     requires wait
-    requires C.step(s, mc, mm, mg)
-    ensures ok ? C.done(s, mc, mm, mg) : C.step(s, mc, mm, mg)
-    opens Obj.is_obj(l, w), C.step(s, mc, mm, mg), T.B.bor(_), T.Locks.shard_inv(_, _, _)
+    requires C.step(t.s, t.mc, t.mm, t.mg)
+    ensures ok ? C.done(t.s, t.mc, t.mm, t.mg) : C.step(t.s, t.mc, t.mm, t.mg)
+    opens Obj.is_obj(l, w), C.step(t.s, t.mc, t.mm, t.mg), T.B.bor(_),
+      T.Locks.shard_inv(_, _, _)
   {
-    unfold txn_core(tx, l, sh, s, mc, mm, mg);
-    val t: Ref := tx.txn;
-    ok := T.commit(t, wait, l, sh, s, mc, mm, mg, w);
+    unfold txn_core(tx, l, sh, t);
+    val r: Ref := tx.txn;
+    ok := T.commit(r, wait, l, sh, t.s, t.mc, t.mm, t.mg, w);
   }
 
   // Abort: txn.ReleaseAll, with the objects' committed values.
   proc abort(tx: Ref, implicit ghost l: Ref, implicit ghost sh: Map[Int, Ref],
-             implicit ghost s: Set[Int], implicit ghost mc: Map[Int, Int],
-             implicit ghost mm: Map[Int, Int], implicit ghost mg: Map[Int, C.G])
-    requires txn_rep(tx, l, sh, s, mc, mm, mg)
+             implicit ghost t: TS)
+    requires txn_rep(tx, l, sh, t)
   {
-    unfold txn_core(tx, l, sh, s, mc, mm, mg);
-    val t: Ref := tx.txn;
-    T.abort(t, l, sh, s, mc, mm, mg);
-    T.release_all(t, sh, s, mc, mg);
+    unfold txn_core(tx, l, sh, t);
+    val r: Ref := tx.txn;
+    T.abort(r, l, sh, t.s, t.mc, t.mm, t.mg);
+    T.release_all(r, sh, t.s, t.mc, t.mg);
   }
 
   proc ndirty(tx: Ref, implicit ghost l: Ref, implicit ghost sh: Map[Int, Ref],
-              implicit ghost s: Set[Int], implicit ghost mc: Map[Int, Int],
-              implicit ghost mm: Map[Int, Int], implicit ghost mg: Map[Int, C.G])
+              implicit ghost t: TS)
     returns (n: Int)
-    requires txn_rep(tx, l, sh, s, mc, mm, mg)
-    ensures txn_rep(tx, l, sh, s, mc, mm, mg)
+    requires txn_rep(tx, l, sh, t)
+    ensures txn_rep(tx, l, sh, t)
   {
-    unfold txn_core(tx, l, sh, s, mc, mm, mg);
-    val t: Ref := tx.txn;
-    n := T.ndirty(t, l, s, mc, mm);
-    fold txn_core(tx, l, sh, s, mc, mm, mg);
+    unfold txn_core(tx, l, sh, t);
+    val r: Ref := tx.txn;
+    n := T.ndirty(r, l, t.s, t.mc, t.mm);
+    fold txn_core(tx, l, sh, t);
   }
 }
 
@@ -382,30 +405,13 @@ module Copy[K: KindSchema] {
     requires size(c) == 1
   {
     var tx: Ref;
-    ghost var g0: Map[Int, Int];
-    tx, g0 := begin(j, l, sh);
-    ghost val ia: Int := id(a);
-    ghost val ib: Int := id(b);
-    ghost val ic: Int := id(c);
-    ghost val m: Map[Int, Int] := { k: Int :: 0 };
-    ghost val s0: Set[Int] := {};
+    ghost var t: TS;
+    tx, t := begin(j);
     var buf: Ref;
-    ghost var v: Int;
-    ghost var mc1: Map[Int, Int];
-    ghost var g1: Map[Int, Int];
-    buf, v, mc1, g1 := read(tx, a, size(a), l, sh, s0, m, m, g0, w);
-    ghost val s1: Set[Int] := s0 ++ {ia};
-    ghost var mc2: Map[Int, Int];
-    ghost var g2: Map[Int, Int];
-    mc2, g2 := write(tx, b, buf, obj_bytes(v, ia), l, sh, s1, mc1, m[ia := v], g1);
-    ghost val s2: Set[Int] := s1 ++ {ib};
-    ghost val m2: Map[Int, Int] := m[ia := v][ib := of_bytes(obj_bytes(v, ia))];
-    ghost var x: Int;
-    ghost var mc3: Map[Int, Int];
-    ghost var g3: Map[Int, Int];
-    x, mc3, g3 := write_bit(tx, c, true, l, sh, s2, mc2, m2, g2);
-    ghost val s3: Set[Int] := s2 ++ {ic};
-    fold Anything.step(s3, mc3, m2[ic := x], g3);
-    ok := commit(tx, true, l, sh, s3, mc3, m2[ic := x], g3, w);
+    buf, t := read(tx, a, size(a), l, sh, t, w);
+    t := write(tx, b, buf);
+    t := write_bit(tx, c, true);
+    fold Anything.step(t.s, t.mc, t.mm, t.mg);
+    ok := commit(tx, true);
   }
 }
