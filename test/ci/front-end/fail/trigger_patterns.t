@@ -15,4 +15,8 @@
   20 |   requires forall x: Int, y: Int :: {h(first(x, y))} h(x) == y
                                             ^^^^^^^^^^^^^^
   Type Error: This trigger does not mention the variable y once inline functions are expanded.
+  [Error] File "./trigger_patterns.rav", line 28, columns 29-44:
+  28 |   requires forall x: Int :: {laterInRange(x)} laterInRange(x) ==> h(x) == 1
+                                    ^^^^^^^^^^^^^^^
+  Type Error: This trigger contains the connective && once inline functions are expanded, which the solver cannot match on.
   [1]

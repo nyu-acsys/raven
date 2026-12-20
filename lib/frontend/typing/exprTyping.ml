@@ -113,12 +113,13 @@ let check_triggers_mention ~(kind : string) ?(context = "") (var_decls : var_dec
               (Ident.name var_decl.var_name)
               context))
 
-(** [expr] with its applications of non-recursive inline functions replaced by their
-    bodies, as the solver expands them, and whether it had any. *)
+(** [expr], checked, with its applications of non-recursive inline functions replaced by
+    their bodies, as the solver expands them, and whether it had any. *)
 let rec expand_inline_functions seen (expr : expr) : (expr * bool) t =
   let open Rewriter.Syntax in
   let inline_body = function
-    | Expr.App (Var name, args, _) when not (Set.mem seen name) -> begin
+    | Expr.App (Var name, args, _)
+      when (not (QualIdent.is_local name)) && not (Set.mem seen name) -> begin
         let* symbol = Rewriter.find name in
         match Rewriter.Symbol.orig_symbol symbol with
         | CallDef
@@ -166,37 +167,54 @@ let rec expand_inline_functions seen (expr : expr) : (expr * bool) t =
       | Binder _ -> Rewriter.return (expr, false)
       end
 
-(** Reports a trigger in [trgs] that the solver cannot use as a pattern: one with a
-    Boolean connective, a conditional or a binder, or one that mentions a variable of
-    [var_decls] only through an inline function that drops it. *)
-let check_trigger_patterns (var_decls : var_decl list) (trgs : expr list list) : unit t =
+(** What makes [term] unusable as a pattern for the solver: a Boolean connective, a
+    conditional or a binder. *)
+let rec invalid_pattern = function
+  | Expr.App (And, _, _) -> Some "the connective &&"
+  | App (Or, _, _) -> Some "the connective ||"
+  | App (Not, _, _) -> Some "the connective !"
+  | App (Impl, _, _) -> Some "the connective ==>"
+  | App (Ite, _, _) -> Some "a conditional"
+  | Binder _ -> Some "a quantifier"
+  | App (_, args, _) -> List.find_map args ~f:invalid_pattern
+
+(** Reports a trigger in [trgs] that the solver cannot use as a pattern as written. *)
+let check_trigger_patterns (trgs : expr list list) : unit =
+  List.iter trgs ~f:(fun trg ->
+      List.iter trg ~f:(fun term ->
+          Option.iter (invalid_pattern term) ~f:(fun what ->
+              trigger_pattern_error (Expr.to_loc term) what "")))
+
+(** Reports a trigger in [trgs] that the solver cannot use as a pattern once the inline
+    functions it applies are expanded, or that then drops a variable of [var_decls].
+    Inline functions may be defined after their uses, so this runs once their bodies are
+    checked. *)
+let check_expanded_triggers (var_decls : var_decl list) (trgs : expr list list) : unit t =
   let open Rewriter.Syntax in
-  let rec invalid = function
-    | Expr.App (And, _, _) -> Some "the connective &&"
-    | App (Or, _, _) -> Some "the connective ||"
-    | App (Not, _, _) -> Some "the connective !"
-    | App (Impl, _, _) -> Some "the connective ==>"
-    | App (Ite, _, _) -> Some "a conditional"
-    | Binder _ -> Some "a quantifier"
-    | App (_, args, _) -> List.find_map args ~f:invalid
-  in
+  let context = " once inline functions are expanded" in
   Rewriter.List.iter trgs ~f:(fun trg ->
-      let* expanded =
+      let+ expanded =
         Rewriter.List.map trg ~f:(expand_inline_functions (Set.empty (module QualIdent)))
       in
-      let once_expanded =
-        if List.exists expanded ~f:snd then " once inline functions are expanded" else ""
-      in
-      List.iter2_exn trg expanded ~f:(fun term (expanded, _) ->
-          Option.iter (invalid expanded) ~f:(fun what ->
-              trigger_pattern_error (Expr.to_loc term) what once_expanded));
-      if List.exists expanded ~f:snd then
-        check_triggers_mention ~kind:"variable" ~context:once_expanded var_decls
+      if List.exists expanded ~f:snd then begin
+        List.iter2_exn trg expanded ~f:(fun term (expanded, _) ->
+            Option.iter (invalid_pattern expanded) ~f:(fun what ->
+                trigger_pattern_error (Expr.to_loc term) what context));
+        check_triggers_mention ~kind:"variable" ~context var_decls
           [
             List.map2_exn trg expanded ~f:(fun term (expanded, _) ->
                 Expr.set_loc expanded (Expr.to_loc term));
-          ];
-      Rewriter.return ())
+          ]
+      end)
+
+(** Runs [check_expanded_triggers] on the binders of [expr]. *)
+let rec check_expanded_triggers_in (expr : expr) : unit t =
+  let open Rewriter.Syntax in
+  match expr with
+  | Expr.Binder (_, var_decls, trgs, body, _) ->
+      let* () = check_expanded_triggers var_decls trgs in
+      check_expanded_triggers_in body
+  | App (_, args, _) -> Rewriter.List.iter args ~f:check_expanded_triggers_in
 
 (** Checks the value assigned to [target], retaining the destination's declared type. *)
 let check_assignment_target (target : expr) (source_type : type_expr) : expr t =
@@ -1058,7 +1076,7 @@ and check_binder (binder : Expr.binder) (var_decl_list : var_decl list)
       in
 
       check_triggers_mention ~kind:"variable" var_decl_list trgs;
-      let* () = check_trigger_patterns var_decl_list trgs in
+      check_trigger_patterns trgs;
       let inner_typ = Expr.to_type inner_expr in
       let expr = Expr.Binder (binder, var_decl_list, trgs, inner_expr, expr_attr) in
       set_checked_type expr Type.bool

@@ -1,5 +1,5 @@
 // Triggers that the solver cannot use as patterns are rejected, also once the inline
-// functions they apply are expanded.
+// functions they apply are expanded, including ones defined later.
 inline func inRange(x: Int) returns (r: Bool) { 0 < x && x < 10 }
 inline func first(x: Int, y: Int) returns (r: Int) { x }
 free func h(x: Int) returns (r: Int)
@@ -23,3 +23,9 @@ lemma inlineDroppedVariable()
 lemma valid()
   requires forall x: Int, y: Int :: {first(x, y), h(y)} h(x) == y
 {}
+
+lemma laterConnective()
+  requires forall x: Int :: {laterInRange(x)} laterInRange(x) ==> h(x) == 1
+{}
+
+inline func laterInRange(x: Int) returns (r: Bool) { 0 < x && x < 10 }

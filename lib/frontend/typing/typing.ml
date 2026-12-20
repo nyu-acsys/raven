@@ -6,6 +6,17 @@ open TypingMonad
 module OverloadResolution = OverloadResolution
 module EditorAnnotations = EditorAnnotations
 
+(** Checks the triggers of [m], once all its members are checked, with the inline
+    functions they apply expanded. *)
+let check_expanded_triggers (m : Module.t) : Module.t Rewriter.t =
+  let check expr =
+    let open Rewriter.Syntax in
+    Rewriter.recover ~fallback:expr
+      (let+ () = run_typing (ExprTyping.check_expanded_triggers_in expr) in
+       expr)
+  in
+  Rewriter.Module.rewrite_expressions ~f:check m
+
 let check_module ?(tbl = SymbolTbl.create ()) ?ext_hooks ?cli_config ?diagnostics
     (m : Module.t) =
   assert (SymbolTbl.curr_is_root tbl);
@@ -17,7 +28,7 @@ let check_module ?(tbl = SymbolTbl.create ()) ?ext_hooks ?cli_config ?diagnostic
           Rewriter.recording_references true (run_typing (ModuleTyping.check m)) st
         in
         let st, m = Rewriter.exit_module m st in
-        (st, m))
+        check_expanded_triggers m st)
       tbl
   in
   (tbl, m)

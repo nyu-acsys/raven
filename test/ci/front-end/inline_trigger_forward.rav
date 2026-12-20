@@ -1,0 +1,20 @@
+// A trigger may apply an inline function defined later, whose body names what is not in
+// scope at the trigger.
+module N {
+  type P = data { case pr(s: Int, m: Int) }
+}
+
+module M {
+  import N.P
+  import N.pr
+
+  func g(p: P, x: Int) returns (r: Int) { p.m + x }
+
+  lemma l(t: P)
+    ensures forall x: Int :: {g(with_m(t, x), x)} g(with_m(t, x), x) == x + x
+  {}
+
+  inline func with_m(t: P, m: Int) returns (t1: P) {
+    pr(t.s, m)
+  }
+}
