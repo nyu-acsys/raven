@@ -1438,9 +1438,11 @@ module QuantifiedTransfer = struct
         Type.mk_var_decl ~loc (Ident.fresh loc "l") (Type.set_ghost false typ))
 
   (* [forall x :: conds(x) ==> t == t[x := inv(key(x))]] for each trigger term [t]:
-     the triggers of the conjunction match where its inverse is used. *)
-  let forward_triggers ~loc (universal_quants : universal_quants) conds vars inverse key
-      env =
+     the triggers of the conjunction match where its inverse is used. With [at_guard],
+     also for [t = key(x)] where the guard's terms occur, so that the heap's validity
+     applies at its keys there: other holders of a key are then excluded. *)
+  let forward_triggers ?(at_guard = false) ~loc (universal_quants : universal_quants)
+      conds vars inverse key env =
     match inverse with
     | App (Var inverse, _, _) ->
         let at =
@@ -1457,12 +1459,24 @@ module QuantifiedTransfer = struct
                 ~data:
                   (if List.length vars = 1 then at else Expr.mk_tuple_lookup ~loc at index))
         in
-        List.map (List.concat universal_quants.triggers) ~f:(fun term ->
-            Stmt.mk_assume_expr ~loc ~cmnt:"forward_trigger_assertion"
-              (Expr.mk_binder ~trigs:universal_quants.triggers ~loc ~typ:Type.bool Forall
-                 vars
-                 (Expr.mk_impl (Expr.mk_and conds)
-                    (Expr.mk_eq ~loc term (Expr.alpha_renaming term substitution)))))
+        let fact trigs term =
+          Stmt.mk_assume_expr ~loc ~cmnt:"forward_trigger_assertion"
+            (Expr.mk_binder ~trigs ~loc ~typ:Type.bool Forall vars
+               (Expr.mk_impl (Expr.mk_and conds)
+                  (Expr.mk_eq ~loc term (Expr.alpha_renaming term substitution))))
+        in
+        let guard_terms =
+          if at_guard then
+            List.dedup_and_sort ~compare:Expr.compare
+              (QuantifiedIndex.covering_terms vars (Expr.mk_and conds))
+          else []
+        in
+        List.map
+          (List.concat universal_quants.triggers)
+          ~f:(fact universal_quants.triggers)
+        @
+        if List.is_empty guard_terms then []
+        else [ fact (List.map guard_terms ~f:List.return) key ]
     | _ -> []
 
   (** Inhales [forall x :: conds(x) ==> r(key(x), chunk(x))] for a resource [r] whose
@@ -1652,7 +1666,9 @@ module QuantifiedTransfer = struct
               injectivity_checks ~loc kind universal_quants conds atom r ~element_type inj)
         in
         let forward =
-          forward_triggers ~loc universal_quants conds vars inverse atom.key env
+          forward_triggers
+            ~at_guard:(match kind with Inhale -> true | Exhale -> false)
+            ~loc universal_quants conds vars inverse atom.key env
         in
         let substitution =
           List.foldi vars

@@ -1,0 +1,24 @@
+// Two conjunctions holding more than half of a block's cell each cannot share a block, so
+// their index sets are disjoint where either's guard occurs.
+
+module K : Library.Type {
+  free rep type T
+  module C = Library.Cells[T]
+}
+
+field f: Int
+
+pred held(g: K.T, us: Set[Int]) {
+  forall b: Int :: {K.C.loc(g, b)} b in us ==> own(K.C.loc(g, b).f, 0, 0.75)
+}
+
+lemma disjoint(g: K.T, us: Set[Int], hs: Set[Int])
+  requires held(g, us) && held(g, hs)
+  ensures held(g, us) && held(g, hs)
+  ensures forall b: Int :: {b in us} b in us ==> !(b in hs)
+{
+  unfold held(g, us);
+  unfold held(g, hs);
+  fold held(g, us);
+  fold held(g, hs);
+}
