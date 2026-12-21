@@ -57,6 +57,7 @@ All notable changes to this project will be documented in this file.
 - Iterated separating conjunctions of predicate instances whose arguments read Boolean maps are kept where those maps change outside the guard.
 - Only program code resolves prophecies, with program values and prophecy ids, so ghost code can no longer prove `false` from a prediction.
 - An iterated separating conjunction no longer reuses an inverse that would capture its bound variable, which failed with an unknown identifier.
+- Printed quantifiers no longer break the line before `::`, where the printed program would not parse.
 
 ## [1.8.0] - 2026-12-12
 

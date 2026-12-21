@@ -1376,10 +1376,11 @@ module Expr = struct
     and pr_paran ppf = Stdlib.Format.fprintf ppf "(%a)" pr
     and pr_binder ppf = function
       | ((Forall | Exists) as b), vs, trgs, e, _ ->
-          Stdlib.Format.fprintf ppf "%s@ %a@ ::@ %a %a" (binder_to_string b)
+          (* No break before [::]: a line break after a type ends the statement. *)
+          Stdlib.Format.fprintf ppf "%s@ %a ::@ %a %a" (binder_to_string b)
             pr_var_decl_list vs pr_trgs trgs pr e
       | Compr, vs, trgs, e, _ ->
-          Stdlib.Format.fprintf ppf "{@[%a@ ::@ %a@]}" pr_var_decl_list vs pr e
+          Stdlib.Format.fprintf ppf "{@[%a ::@ %a@]}" pr_var_decl_list vs pr e
     and pr_trgs ppf trgs =
       match trgs with
       | [] -> ()
