@@ -14,12 +14,15 @@ type t = {
 }
 
 (** The obligations among [placed] (as [Dependencies.analyze] places them), each with the
-    other symbols its check can use: those the obligation uses by [deps], with the auto
-    lemmas about them by [auto], and the auto lemmas in the obligation's solver scope that
-    mention a function, predicate or variable covered, with what they use, until no more
-    are. Since the solver instantiates quantifiers only through their triggers, these are
-    the facts in scope that a proof can use. Of the other procedures and lemmas, only the
-    contracts count, since a proof uses no more of them. *)
+    other symbols its check can use: those the obligation uses by [deps], with the
+    operations of the resource algebras among them, and the auto lemmas in the
+    obligation's solver scope or about a symbol covered by [auto] that the check can use,
+    with what they use, until no more are. Since the solver instantiates quantifiers only
+    through their triggers, an auto lemma whose postconditions are all triggered can be
+    used once all symbols of one of its triggers are covered, and another once it mentions
+    a function, predicate or variable covered. These are the facts in scope that a proof
+    can use. Of the other procedures and lemmas, only the contracts count, since a proof
+    uses no more of them. *)
 let coverage ~(reify : QualIdent.t -> Module.symbol) ~(deps : Graph.t) ~(auto : Graph.t)
     (placed : (Ident.t list * QualIdent.t list) list) :
     (QualIdent.t * QualIdentSet.t) list =
@@ -32,15 +35,35 @@ let coverage ~(reify : QualIdent.t -> Module.symbol) ~(deps : Graph.t) ~(auto : 
         Module.CallDef { c with call_def = ProcDef { proc_body = None } }
     | sym -> sym
   in
+  (* The operations of the resource algebra that [q] belongs to, which the encoding of
+     resources uses without naming them. *)
+  let ra_operations q =
+    match QualIdent.path q with
+    | [] -> Graph.empty_vertex_set
+    | _ -> (
+        let ra = QualIdent.pop q in
+        match symbol ra with
+        | ModDef { mod_decl = { mod_decl_is_ra = true; _ }; _ } ->
+            Set.of_list
+              (module QualIdent)
+              [
+                ProgUtils.get_ra_id ra;
+                ProgUtils.get_ra_valid_fn_qual_ident ra;
+                ProgUtils.get_ra_comp_fn_qual_ident ra;
+                ProgUtils.get_ra_frame_fn_qual_ident ra;
+                ProgUtils.get_ra_fpu_allowed_qual_ident ra;
+              ]
+        | _ -> Graph.empty_vertex_set)
+  in
   let succs q =
     let uses =
       match used q with
       | CallDef ({ call_def = ProcDef _; _ } as c) -> Callable.symbols c
       | _ -> Graph.succs deps q
     in
-    Set.union uses (Graph.succs auto q)
+    Set.union uses (ra_operations q)
   in
-  (* [roots], the symbols they use, and the auto lemmas about them. *)
+  (* [roots] and the symbols they use. *)
   let reachable roots =
     let rec go seen = function
       | [] -> seen
@@ -53,12 +76,46 @@ let coverage ~(reify : QualIdent.t -> Module.symbol) ~(deps : Graph.t) ~(auto : 
   let is_auto_lemma q =
     match symbol q with CallDef c -> Dependencies.is_auto_lemma c | _ -> false
   in
+  let not_type q = match symbol q with TypeDef _ -> false | _ -> true in
   let mentions q =
     match used q with
-    | CallDef c ->
-        Set.filter (Callable.symbols c) ~f:(fun q ->
-            match symbol q with TypeDef _ -> false | _ -> true)
+    | CallDef c -> Set.filter (Callable.symbols c) ~f:not_type
     | _ -> Graph.empty_vertex_set
+  in
+  (* The symbols of each trigger of the auto lemma [l], if all its postconditions are
+     triggered quantifiers. *)
+  let triggers l =
+    let trigger_symbols vars trigger =
+      Expr.symbols (Expr.mk_binder Forall vars ~trigs:[ trigger ] (Expr.mk_bool true))
+      |> Set.filter ~f:not_type
+    in
+    let rec conjuncts (e : Expr.t) =
+      match e with App (And, es, _) -> List.concat_map es ~f:conjuncts | _ -> [ e ]
+    in
+    let of_conjunct (e : Expr.t) =
+      match e with
+      | Binder (Forall, vars, (_ :: _ as trgs), _, _) ->
+          Some (List.map trgs ~f:(trigger_symbols vars))
+      | _ -> None
+    in
+    let of_postcond (call_decl : Callable.call_decl) (spec : Stmt.spec) =
+      match (spec.spec_trigs, call_decl.call_decl_formals) with
+      | _ :: _, formals -> Some (List.map spec.spec_trigs ~f:(trigger_symbols formals))
+      | [], [] ->
+          Option.all (List.map (conjuncts spec.spec_form) ~f:of_conjunct)
+          |> Option.map ~f:List.concat
+      | [], _ :: _ -> None
+    in
+    match used l with
+    | CallDef { call_decl; _ } ->
+        Option.all (List.map call_decl.call_decl_postcond ~f:(of_postcond call_decl))
+        |> Option.map ~f:List.concat
+    | _ -> None
+  in
+  let usable covered l =
+    match triggers l with
+    | Some trgs -> List.exists trgs ~f:(fun trg -> Set.is_subset trg ~of_:covered)
+    | None -> not (Set.are_disjoint (mentions l) covered)
   in
   let placed = List.mapi placed ~f:(fun i (path, scc) -> (i, path, scc)) in
   (* What is declared when the symbols placed [i]th, at [path], are checked: what enclosing
@@ -68,10 +125,10 @@ let coverage ~(reify : QualIdent.t -> Module.symbol) ~(deps : Graph.t) ~(auto : 
     else List.is_prefix path ~prefix:path' ~equal:Ident.equal
   in
   let rec cover covered lemmas =
-    let lemmas = List.filter lemmas ~f:(fun l -> not (Set.mem covered l)) in
-    match
-      List.filter lemmas ~f:(fun l -> not (Set.are_disjoint (mentions l) covered))
-    with
+    let about =
+      Set.fold covered ~init:lemmas ~f:(fun acc q -> Set.union acc (Graph.succs auto q))
+    in
+    match Set.to_list (Set.filter (Set.diff about covered) ~f:(usable covered)) with
     | [] -> covered
     | used ->
         cover (Set.union covered (reachable (Set.of_list (module QualIdent) used))) lemmas
@@ -80,8 +137,9 @@ let coverage ~(reify : QualIdent.t -> Module.symbol) ~(deps : Graph.t) ~(auto : 
     let lemmas =
       List.filter placed ~f:(in_scope ~i ~path)
       |> List.concat_map ~f:(fun (_, _, scc) -> List.filter scc ~f:is_auto_lemma)
+      |> Set.of_list (module QualIdent)
     in
-    let own = Set.union (Graph.succs deps q) (Graph.succs auto q) in
+    let own = Graph.succs deps q in
     (q, Set.remove (cover (Set.add (reachable own) q) lemmas) q)
   in
   List.concat_map placed ~f:(fun (i, path, scc) ->
