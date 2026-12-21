@@ -1,0 +1,33 @@
+// A cut forgets the pure facts established before it, so the conjunctions after it must not
+// be conditioned on them: here, on the precondition about si.
+
+module K : Library.Type {
+  free rep type T
+  module C = Library.Cells[T]
+}
+
+field f: Int
+
+pred owned(g: K.T, i: Int, us: Set[Int]) {
+  forall b: Int :: {K.C.loc(g, b)} b in us ==> own(K.C.loc(g, b).f, i, 1.0)
+}
+
+lemma regroup(g: K.T, si: Set[Int], us: Map[Int, Set[Int]])
+  requires forall j: Int :: {j in si} j in si ==> j >= 0
+  requires forall i: Int, b: Int :: {K.C.loc(g, b), b in us[i]} i in si && b in us[i] ==>
+    own(K.C.loc(g, b).f, i, 1.0)
+  requires forall i1: Int, i2: Int, b: Int :: {b in us[i1], b in us[i2]}
+    i1 in si && i2 in si && b in us[i1] && b in us[i2] ==> i1 == i2
+  ensures forall i: Int :: i in si ==> owned(g, i, us[i])
+{
+  cut (forall i: Int, b: Int :: {K.C.loc(g, b), b in us[i]} i in si && b in us[i] ==>
+         own(K.C.loc(g, b).f, i, 1.0)) &&
+      (forall i1: Int, i2: Int, b: Int :: {b in us[i1], b in us[i2]}
+         i1 in si && i2 in si && b in us[i1] && b in us[i2] ==> i1 == i2)
+  assert forall i: Int :: i in si ==> owned(g, i, us[i])
+    requires forall b: Int :: {K.C.loc(g, b), b in us[i]} b in us[i] ==>
+      own(K.C.loc(g, b).f, i, 1.0)
+    with {
+    fold owned(g, i, us[i]);
+  }
+}

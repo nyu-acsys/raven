@@ -424,6 +424,10 @@ and statement ~mergeable state (stmt : Stmt.t) : Stmt.t list * state =
         else (body, state)
       in
       ([ { stmt with stmt_desc = Block { block with block_body = body } } ], state)
+  | Basic (Spec (Cut _, _)) ->
+      (* A cut retires what is known: runs end before it. *)
+      let closing, state = close_all state in
+      (closing @ [ stmt ], state)
   | Basic _ ->
       let closing, state = close_interfering state stmt in
       (closing @ [ stmt ], state)

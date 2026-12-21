@@ -901,8 +901,8 @@ let drop_unchanged_frame_checks (body : Stmt.t) : Stmt.t Rewriter.t =
 
 (** Drops the checks of an injectivity [inj] that a transfer establishes,
     [if ($nondet) { assert inj || ...; assume false }] followed by [assume inj], where
-    [inj] is already established on every path to them and none of its variables has been
-    written since. *)
+    [inj] is already established on every path to them, with neither a cut nor a write to
+    one of its variables since. *)
 let drop_repeated_injectivity_checks (body : Stmt.t) : Stmt.t Rewriter.t =
   let open Rewriter.Syntax in
   (* The [inj] of a check [if ($nondet) { assert inj || ...; assume false }]. *)
@@ -957,6 +957,7 @@ let drop_repeated_injectivity_checks (body : Stmt.t) : Stmt.t Rewriter.t =
   in
   let rec rewrite known (stmt : Stmt.t) : (Stmt.t * expr list) Rewriter.t =
     match stmt.stmt_desc with
+    | Basic (Spec (Cut { retire = true }, _)) -> Rewriter.return (stmt, [])
     | Basic _ -> Rewriter.return (stmt, forget known stmt)
     | Block block ->
         let rec walk known acc = function
@@ -2164,7 +2165,7 @@ module AmbientFacts = struct
   (* The facts that hold after [stmt], given [ambient] before it, or [None] if no path
      continues past it. A conditional keeps the facts of both branches, as an
      [assert ... with] does its assertion with the branch proving it ending in
-     [assume false]. *)
+     [assume false]; a cut keeps none. *)
   let rec after_stmt (ambient : expr list) (stmt : Stmt.t) : expr list option Rewriter.t =
     let open Rewriter.Syntax in
     match stmt.stmt_desc with
@@ -2181,6 +2182,7 @@ module AmbientFacts = struct
       end
     | Basic (Spec (Assume, { spec_form = App (Bool false, [], _); _ })) ->
         Rewriter.return None
+    | Basic (Spec (Cut { retire = true }, _)) -> Rewriter.return (Some [])
     | _ ->
         begin match modified stmt with
         | None -> Rewriter.return (Some [])
