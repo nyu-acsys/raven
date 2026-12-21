@@ -32,6 +32,7 @@ All notable changes to this project will be documented in this file.
 - Consecutive transfers of alike iterated separating conjunctions share one heap version, which speeds up proofs moving many.
 - Sequence equality triggers extensionality only where a program compares sequences; `Seq.equal` is now `Seq.==`.
 - `Seq.append_take2` and `Seq.append_drop1` are no longer automatic; the new `Seq.append_slice` is.
+- Each proof obligation is checked in a solver scope of its own again, which proves negated quantified goals and stops earlier obligations from slowing later ones.
 
 ### Fixed
 

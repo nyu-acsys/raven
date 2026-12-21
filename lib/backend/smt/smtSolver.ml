@@ -35,7 +35,7 @@ module SmtSession = struct
   }
 
   type epoch = { height : int; id : int; literal : Ast.QualIdent.t }
-  type epoch_checkpoint = { last_check : int; active : Set.M(Int).t }
+  type epoch_checkpoint = { last_epoch : int; active : Set.M(Int).t }
 
   type session = {
     timeout : int;
@@ -54,7 +54,7 @@ module SmtSession = struct
     mutable behind : bool;
         (** Whether the solver lacks commands it was reset without, so that the commands
             after them wait for the next reset. *)
-    mutable checks : int;  (** How many validity checks were made, for their tags. *)
+    mutable epochs_started : int;  (** For the epochs' literals. *)
     mutable epochs : epoch list;
         (** The epochs of a procedure with cuts, newest first. New assertions belong to
             the newest epoch. *)
@@ -78,7 +78,7 @@ module SmtSession = struct
       replays = (fun _ -> true);
       pruned_below = None;
       behind = false;
-      checks = 0;
+      epochs_started = 0;
       epochs = [];
       active_epochs = Set.empty (module Int);
       restartable;
@@ -370,19 +370,19 @@ module SmtSession = struct
       write_text session "(reset)\n";
       replay session
     end;
-    session.checks <- session.checks + 1;
-    let id = session.checks in
+    session.epochs_started <- session.epochs_started + 1;
+    let id = session.epochs_started in
     let literal = Ast.QualIdent.from_ident (Ast.Ident.make Loc.dummy "$epoch" id) in
     write session (mk_declare_const literal Ast.Type.bool);
     session.epochs <- { height = session.stack_height; id; literal } :: session.epochs;
     session.active_epochs <- Set.singleton (module Int) id
 
   let checkpoint_epochs session =
-    { last_check = session.checks; active = session.active_epochs }
+    { last_epoch = session.epochs_started; active = session.active_epochs }
 
   let resume_epochs session checkpoint =
     let introduced =
-      List.take_while session.epochs ~f:(fun e -> e.id > checkpoint.last_check)
+      List.take_while session.epochs ~f:(fun e -> e.id > checkpoint.last_epoch)
     in
     session.active_epochs <-
       List.fold introduced ~init:checkpoint.active ~f:(fun active e ->
@@ -660,46 +660,53 @@ module SmtSession = struct
                 | _ -> None))
         | _ -> None)
 
-  (* The negation of [expr] is assumed under a fresh tag, rather than in a scope of its
-     own, so that the solver keeps what it learned between checks. *)
+  (* Each check runs in a scope of its own, so that the quantifier instances of one check
+     do not burden the checks after it. Closing the scope leaves the session's pruning as
+     it is: the scope was opened after it. *)
+  let in_check_scope session ~f =
+    write_command session (mk_push 1);
+    session.stack_height <- session.stack_height + 1;
+    session.trail <- [] :: session.trail;
+    Stdlib.Fun.protect
+      ~finally:(fun () ->
+        session.stack_height <- session.stack_height - 1;
+        session.trail <- List.tl_exn session.trail;
+        if not session.solver_state.closed then write_command session (mk_pop 1))
+      f
+
+  (* The negation of [expr] is asserted in the check's scope, unguarded, so that the solver
+     skolemizes its quantifiers. *)
   let check_valid_with_model ?name ?timeout session expr ~model =
-    session.checks <- session.checks + 1;
-    let tag =
-      Ast.QualIdent.from_ident (Ast.Ident.make Loc.dummy "$check" session.checks)
-    in
-    write_entry ~check_only:true session (mk_declare_const tag Ast.Type.bool);
-    let tag_expr = Ast.Expr.mk_app ~typ:Ast.Type.bool (Var tag) [] in
-    add_entry session
-      (guarded_entry ?name ~check_only:true session
-         (Ast.Expr.mk_impl tag_expr (Ast.Expr.mk_not expr)));
-    (* Retired epochs are switched off. *)
-    let pr_assumption ppf (literal, live) =
-      if live then SmtLibAst.pr_smt_ident ppf literal
-      else Stdlib.Format.fprintf ppf "(not %a)" SmtLibAst.pr_smt_ident literal
-    in
-    let assumptions =
-      (tag, true)
-      :: List.map session.epochs ~f:(fun e ->
-          (e.literal, Set.mem session.active_epochs e.id))
-    in
-    let result =
-      match
-        check ?timeout session
-          (Stdlib.Format.asprintf "(check-sat-assuming (%a))@."
-             (Stdlib.Format.pp_print_list ~pp_sep:Stdlib.Format.pp_print_space
-                pr_assumption)
-             assumptions)
-      with
-      | Unsat -> Valid
-      | Sat -> Invalid
-      | Unknown -> unknown_reason session
-    in
-    let model =
-      match result with
-      | Invalid | Inconclusive -> Some (model (get_values session))
-      | Valid | Timeout -> None
-    in
-    (result, model)
+    in_check_scope session ~f:(fun () ->
+        add_entry session
+          (guarded_entry ?name ~check_only:true ~keep:true session (Ast.Expr.mk_not expr));
+        (* Retired epochs are switched off. *)
+        let pr_assumption ppf (literal, live) =
+          if live then SmtLibAst.pr_smt_ident ppf literal
+          else Stdlib.Format.fprintf ppf "(not %a)" SmtLibAst.pr_smt_ident literal
+        in
+        let assumptions =
+          List.map session.epochs ~f:(fun e ->
+              (e.literal, Set.mem session.active_epochs e.id))
+        in
+        let result =
+          match
+            check ?timeout session
+              (Stdlib.Format.asprintf "(check-sat-assuming (%a))@."
+                 (Stdlib.Format.pp_print_list ~pp_sep:Stdlib.Format.pp_print_space
+                    pr_assumption)
+                 assumptions)
+          with
+          | Unsat -> Valid
+          | Sat -> Invalid
+          | Unknown -> unknown_reason session
+        in
+        let model =
+          match result with
+          | Invalid | Inconclusive -> Some (model (get_values session))
+          | Valid | Timeout -> None
+        in
+        (result, model))
 
   let check_valid ?name ?timeout session expr =
     fst (check_valid_with_model ?name ?timeout session expr ~model:(fun _ -> ()))

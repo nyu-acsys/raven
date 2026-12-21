@@ -227,9 +227,9 @@ let test_branch_commands () =
       renew session;
       assert (has (drain ~writer:query_write query_read) "A"))
 
-(* A validity check assumes the negated goal under a fresh tag instead of in a scope of
-   its own, and reads the answer as before. *)
-let test_tagged_check () =
+(* A validity check asserts the negated goal in a scope of its own, which it closes after
+   reading the answer. *)
+let test_scoped_check () =
   let query_read, query_write = Unix.pipe ~cloexec:true () in
   let response_read, response_write = Unix.pipe ~cloexec:true () in
   let session =
@@ -249,8 +249,11 @@ let test_tagged_check () =
         | Valid -> true
         | Invalid | Inconclusive | Timeout -> false);
       let sent = drain ~writer:query_write query_read in
-      assert (String.is_substring sent ~substring:"(check-sat-assuming (");
-      assert (not (String.is_substring sent ~substring:"(push"));
+      let index substring = String.substr_index sent ~pattern:substring in
+      assert (
+        match (index "(push", index "(check-sat-assuming", index "(pop") with
+        | Some push, Some check, Some pop -> push < check && check < pop
+        | _ -> false);
       assert (stack_height session = height))
 
 let rec ignore_stdin () =
@@ -274,5 +277,5 @@ let () =
     test_scope_cleanup_failure ~body_fails:false;
     test_pruned_renew ();
     test_branch_commands ();
-    test_tagged_check ()
+    test_scoped_check ()
   end
