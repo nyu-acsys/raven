@@ -333,6 +333,22 @@ let close_interfering state (stmt : Stmt.t) =
   let closing, runs = Map.partition_tf state.runs ~f:interferes in
   close_runs { state with runs } (Map.data closing)
 
+(* Whether [stmt] only checks facts: it ends in [assume false], or does nothing. *)
+let only_checks (stmt : Stmt.t) =
+  match stmt.stmt_desc with
+  | Block { block_body = []; _ } -> true
+  | Block { block_body; _ } ->
+      begin match List.last_exn block_body with
+      | {
+       stmt_desc = Basic (Spec (Assume, { spec_form = App (Bool false, _, _); _ }));
+       _;
+      } ->
+          List.for_all block_body ~f:(fun (s : Stmt.t) ->
+              match s.stmt_desc with Basic (Spec _) -> true | _ -> false)
+      | _ -> false
+      end
+  | _ -> false
+
 let declares_locals (block : Stmt.block_desc) =
   List.exists block.block_body ~f:(fun (s : Stmt.t) ->
       match s.stmt_desc with Basic (VarDef _) -> true | _ -> false)
@@ -409,6 +425,10 @@ and statement ~mergeable state (stmt : Stmt.t) : Stmt.t list * state =
       in
       ([ { stmt with stmt_desc = Block { block with block_body = body } } ], state)
   | Basic _ ->
+      let closing, state = close_interfering state stmt in
+      (closing @ [ stmt ], state)
+  | Cond { cond_then; cond_else; cond_if_assumes_false = true; _ }
+    when only_checks cond_then && only_checks cond_else ->
       let closing, state = close_interfering state stmt in
       (closing @ [ stmt ], state)
   | Cond _ | Loop _ | StmtExt _ ->

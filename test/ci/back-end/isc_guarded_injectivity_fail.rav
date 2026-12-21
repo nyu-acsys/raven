@@ -1,10 +1,10 @@
 // The guard does not make the index injective: two entries of the sequence may be the
-// same location.
+// same location, and the halves held there compose.
 
 field f: Int
 
 pred cells(s: Seq[Ref]) {
-  forall i: Int :: {s[i]} 0 <= i < Seq.length(s) ==> own((s[i]).f, i)
+  forall i: Int :: {s[i]} 0 <= i < Seq.length(s) ==> own((s[i]).f, 0, 0.5)
 }
 
 proc open(s: Seq[Ref])

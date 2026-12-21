@@ -353,6 +353,9 @@ let lower ~counterexamples (program : ResourceProgram.t) : Module.t Rewriter.t =
   let* m =
     Rewriter.Module.rewrite_stmts ~f:HeapsExplicitTrnsl.drop_unchanged_frame_checks m
   in
+  let* m =
+    Rewriter.Module.rewrite_stmts ~f:HeapsExplicitTrnsl.drop_repeated_injectivity_checks m
+  in
   let* m = Rewriter.Module.rewrite_stmts ~f:HeapUpdateMerging.merge_heap_updates m in
 
   Logs.debug (fun m1 ->

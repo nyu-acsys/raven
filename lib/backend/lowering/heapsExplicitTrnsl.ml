@@ -86,7 +86,7 @@ let compute_env_local_var_decls ~loc (expr : expr) (conds : conditions)
    which are injective everywhere given injectivity within the guard: [inv(r)] is the
    inverse of the key [(true, r, c)]. *)
 let generate_inv_function ~loc (universal_quants : universal_quants) (conds : conditions)
-    (inv_expr : expr) ~(arg_expr : expr) : expr Rewriter.t =
+    (inv_expr : expr) ~(arg_expr : expr) : (expr * qual_ident option) Rewriter.t =
   (* Injectivity may rely on facts that hold wherever the guard is used. *)
   let conds = conds @ injectivity_facts universal_quants ~conditions:conds inv_expr in
   (* Logs.debug (fun m -> m "heapsExplicitTrnsl.generate_inv_function: Generating inv function for %a" Expr.pr inv_expr);
@@ -106,7 +106,7 @@ let generate_inv_function ~loc (universal_quants : universal_quants) (conds : co
      [arg_expr] passed as the actual argument sound to accept. *)
   assert (Type.(subtype_of tp1 tp2 || subtype_of tp2 tp1));
 
-  if List.is_empty universal_quants.univ_vars then Rewriter.return inv_expr
+  if List.is_empty universal_quants.univ_vars then Rewriter.return (inv_expr, None)
   else begin
     let inv_fn_ident =
       Ident.fresh_member loc ("$inv_" ^ ProgUtils.serialize (Expr.to_string inv_expr))
@@ -214,6 +214,26 @@ let generate_inv_function ~loc (universal_quants : universal_quants) (conds : co
         QualIdent.append module_qual_ident none_fn_ident )
     in
 
+    (* [inj(env)]: the left inverse holds where it does. Transfers assume it only where
+       [inv_expr] is injective within the guard, so it stands for that injectivity. *)
+    let injective = trivially_injective universal_quants inv_expr in
+    let inj_fn_ident =
+      Ident.fresh_member loc ("$inj_" ^ ProgUtils.serialize (Expr.to_string inv_expr))
+    in
+    let* inj_fn_qual_ident =
+      let+ module_qual_ident = Rewriter.current_module_name in
+      QualIdent.append module_qual_ident inj_fn_ident
+    in
+    let inj_fn_def =
+      let call_decl =
+        Callable.mk_call_decl ~kind:Func ~name:inj_fn_ident ~loc
+          ~formals:env_local_var_decls
+          ~returns:[ fresh_var "$ret" Type.bool ]
+          ()
+      in
+      Module.CallDef Callable.{ call_decl; call_def = FuncDef { func_body = None } }
+    in
+
     let inverted_expr =
       Expr.mk_app ~loc ~typ:ret_type (Var inv_fn_qual_ident)
         (arg_expr :: List.map env_local_var_decls ~f:Expr.from_var_decl)
@@ -310,10 +330,12 @@ let generate_inv_function ~loc (universal_quants : universal_quants) (conds : co
           Expr.mk_binder Forall ~loc
             (ret_var_decls @ env_local_var_decls)
             ~trigs:(triggers_with_guard ret_var_decls ~guard inv_l)
-            (Expr.mk_eq ~loc
-               (kinv_of
-                  (key_of (List.map ret_var_decls ~f:Expr.from_var_decl @ env_exprs)))
-               rets)
+            (Expr.mk_impl ~loc
+               (Expr.mk_app ~loc ~typ:Type.bool (Var inj_fn_qual_ident) env_exprs)
+               (Expr.mk_eq ~loc
+                  (kinv_of
+                     (key_of (List.map ret_var_decls ~f:Expr.from_var_decl @ env_exprs)))
+                  rets))
         in
 
         (* Where [inv_expr] contains each variable as a component, the inverse projects
@@ -350,15 +372,8 @@ let generate_inv_function ~loc (universal_quants : universal_quants) (conds : co
                 (ret_var_decls @ env_local_var_decls)
                 ~trigs:[ [ inv_l ] ] (Expr.mk_eq ~loc rets inv_l)
         in
-        if trivially_injective universal_quants inv_expr then
-          ([], [ spec direct_left_inverse ])
+        if injective then ([], [ spec direct_left_inverse ])
         else ([], [ spec by_key; spec key_def; spec left_inverse ])
-      in
-
-      let+ injectivity_assertion =
-        (* Within the guard, which is all that [key] needs to be injective. *)
-        generate_injectivity_assertions ~loc universal_quants conds ~env_local_var_decls
-          inv_expr
       in
 
       let call_decl =
@@ -367,28 +382,27 @@ let generate_inv_function ~loc (universal_quants : universal_quants) (conds : co
       in
 
       let lemma_body =
-        Stmt.mk_block_stmt ~loc
-          [ injectivity_assertion; Stmt.mk_assume_expr ~loc (Expr.mk_bool ~loc false) ]
+        Stmt.mk_block_stmt ~loc [ Stmt.mk_assume_expr ~loc (Expr.mk_bool ~loc false) ]
       in
 
-      let call_def =
-        Module.CallDef
-          Callable.{ call_decl; call_def = ProcDef { proc_body = Some lemma_body } }
-      in
-
-      call_def
+      Rewriter.return
+        (Module.CallDef
+           Callable.{ call_decl; call_def = ProcDef { proc_body = Some lemma_body } })
     in
 
     let* _ = Rewriter.introduce_symbol inv_fn_def in
     let* _ = Rewriter.introduce_symbol kinv_fn_def in
     let* _ = Rewriter.introduce_symbol key_fn_def in
     let* _ = Rewriter.introduce_symbol none_fn_def in
+    let* () =
+      if injective then Rewriter.return () else Rewriter.introduce_symbol inj_fn_def
+    in
     let+ _ =
       Rewriter.introduce_typecheck_symbol ~loc ~f:Typing.check_symbol
         inv_fn_auto_lemma_def
     in
 
-    inverted_expr
+    (inverted_expr, Option.some_if (not injective) inj_fn_qual_ident)
   end
 
 (** A choice inverse of the index [inv_expr] of an iterated conjunction of invariant
@@ -885,6 +899,95 @@ let drop_unchanged_frame_checks (body : Stmt.t) : Stmt.t Rewriter.t =
   let+ body, _ = rewrite no_copies body in
   body
 
+(** Drops the checks of an injectivity [inj] that a transfer establishes,
+    [if ($nondet) { assert inj || ...; assume false }] followed by [assume inj], where
+    [inj] is already established on every path to them and none of its variables has been
+    written since. *)
+let drop_repeated_injectivity_checks (body : Stmt.t) : Stmt.t Rewriter.t =
+  let open Rewriter.Syntax in
+  (* The [inj] of a check [if ($nondet) { assert inj || ...; assume false }]. *)
+  let checked (stmt : Stmt.t) =
+    match stmt.stmt_desc with
+    | Cond
+        {
+          cond_then =
+            {
+              stmt_desc =
+                Block
+                  {
+                    block_body =
+                      [
+                        {
+                          stmt_desc =
+                            Basic
+                              (Spec (Assert, { spec_form = App (Or, checked :: _, _); _ }));
+                          _;
+                        };
+                        {
+                          stmt_desc =
+                            Basic
+                              (Spec (Assume, { spec_form = App (Bool false, _, _); _ }));
+                          _;
+                        };
+                      ];
+                    _;
+                  };
+              _;
+            };
+          cond_if_assumes_false = true;
+          _;
+        } ->
+        Some checked
+    | _ -> None
+  in
+  let assumed inj (stmt : Stmt.t) =
+    match stmt.stmt_desc with
+    | Basic (Spec (Assume, { spec_form; _ })) -> Expr.alpha_equal spec_form inj
+    | _ -> false
+  in
+  let known_in known inj = List.exists known ~f:(Expr.alpha_equal inj) in
+  let forget known (stmt : Stmt.t) =
+    let writes =
+      Stmt.stmt_local_vars_modified stmt
+      |> List.map ~f:QualIdent.from_ident
+      |> Set.of_list (module QualIdent)
+    in
+    if Set.is_empty writes then known
+    else List.filter known ~f:(fun inj -> Set.are_disjoint (Expr.symbols inj) writes)
+  in
+  let rec rewrite known (stmt : Stmt.t) : (Stmt.t * expr list) Rewriter.t =
+    match stmt.stmt_desc with
+    | Basic _ -> Rewriter.return (stmt, forget known stmt)
+    | Block block ->
+        let rec walk known acc = function
+          | [] -> Rewriter.return (List.rev acc, known)
+          | s :: rest -> (
+              match (checked s, rest) with
+              | Some inj, assume :: rest when assumed inj assume ->
+                  if known_in known inj then walk known acc rest
+                  else walk (inj :: known) (assume :: s :: acc) rest
+              | _ ->
+                  let* s, known = rewrite known s in
+                  walk known (s :: acc) rest)
+        in
+        let+ body, known = walk known [] block.block_body in
+        ({ stmt with stmt_desc = Block { block with block_body = body } }, known)
+    | Cond cond ->
+        let* cond_then, known_then = rewrite known cond.cond_then in
+        let+ cond_else, known_else = rewrite known cond.cond_else in
+        ( { stmt with stmt_desc = Cond { cond with cond_then; cond_else } },
+          List.filter known_then ~f:(known_in known_else) )
+    | Loop _ | StmtExt _ ->
+        let+ stmt =
+          Rewriter.Stmt.descend stmt ~f:(fun s ->
+              let+ s, _ = rewrite [] s in
+              s)
+        in
+        (stmt, [])
+  in
+  let+ body, _ = rewrite [] body in
+  body
+
 let rec lower_resource_views (expr : Expr.t) : Expr.t Rewriter.t =
   let open Rewriter.Syntax in
   match expr with
@@ -904,13 +1007,15 @@ let rec lower_resource_views (expr : Expr.t) : Expr.t Rewriter.t =
    Returns the same [expr] [generate_inv_function] would (the inverse function applied to
    [arg_expr]), plus the "env" actual expressions to substitute for [inv_expr]'s free
    locals when a caller needs to reapply the same inverse function to [inv_expr] itself
-   (e.g. for forward-trigger assertions). *)
+   (e.g. for forward-trigger assertions), and the injectivity [inj(env)] that the inverse's
+   axioms assume, if the index is not injective regardless. *)
 let get_or_generate_inv_function ~loc (universal_quants : universal_quants)
     (conds : conditions) (inv_expr : expr) ~(arg_expr : expr)
     ~(spec_source : (qual_ident * int) option) ~(conjunct_idx : int) :
-    (expr * expr list) Rewriter.t =
+    (expr * expr list * expr option) Rewriter.t =
   let open Rewriter.Syntax in
-  if List.is_empty universal_quants.univ_vars then Rewriter.return (inv_expr, [])
+  let inj_at inj env = Expr.mk_app ~loc ~typ:Type.bool (Var inj) env in
+  if List.is_empty universal_quants.univ_vars then Rewriter.return (inv_expr, [], None)
   else
     (* The template includes these facts, as the inverse function's conditions do. *)
     let template_conds =
@@ -954,7 +1059,9 @@ let get_or_generate_inv_function ~loc (universal_quants : universal_quants)
           ( tmpl,
             Expr.mk_app ~loc ~typ:ret_type (Var tmpl.isc_inv_fn_qual_ident)
               (arg_expr :: env_actual_exprs),
-            env_actual_exprs ))
+            env_actual_exprs,
+            Option.map tmpl.isc_inj_fn_qual_ident ~f:(fun inj ->
+                inj_at inj env_actual_exprs) ))
     in
     let keyed = Option.bind cache_key ~f:(Hashtbl.find isc_cache) in
     let reused =
@@ -963,12 +1070,12 @@ let get_or_generate_inv_function ~loc (universal_quants : universal_quants)
       | None -> List.find_map (Hashtbl.find_multi isc_shapes shape) ~f:instantiate
     in
     match reused with
-    | Some (tmpl, inv_fn_expr, env_actual_exprs) ->
+    | Some (tmpl, inv_fn_expr, env_actual_exprs, inj) ->
         Option.iter cache_key ~f:(fun key ->
             if Option.is_none keyed then Hashtbl.set isc_cache ~key ~data:tmpl);
-        Rewriter.return (inv_fn_expr, env_actual_exprs)
+        Rewriter.return (inv_fn_expr, env_actual_exprs, inj)
     | None ->
-        let* inv_fn_expr =
+        let* inv_fn_expr, inj_fn =
           generate_inv_function ~loc universal_quants conds inv_expr ~arg_expr
         in
         let+ env_local_var_decls =
@@ -984,13 +1091,15 @@ let get_or_generate_inv_function ~loc (universal_quants : universal_quants)
                   isc_conds = template_conds;
                   isc_inv_expr = inv_expr;
                   isc_env_var_decls = env_local_var_decls;
+                  isc_inj_fn_qual_ident = inj_fn;
                 }
             in
             Hashtbl.add_multi isc_shapes ~key:shape ~data:tmpl;
             Option.iter cache_key ~f:(fun key ->
                 if Option.is_none keyed then Hashtbl.set isc_cache ~key ~data:tmpl)
         | _ -> ());
-        (inv_fn_expr, List.map env_local_var_decls ~f:Expr.from_var_decl)
+        let env = List.map env_local_var_decls ~f:Expr.from_var_decl in
+        (inv_fn_expr, env, Option.map inj_fn ~f:(fun inj -> inj_at inj env))
 
 module ParseAssertionLang = ResourceAssertion
 
@@ -1445,6 +1554,69 @@ module QuantifiedTransfer = struct
          (Expr.mk_impl ~loc (Expr.mk_and ~loc conds)
             (Expr.mk_app ~loc ~typ:Type.bool (Expr.Var r.compare) [ held; chunk ])))
 
+  (* Checks [check] in a branch of its own, so that the rest of the procedure does not
+     assume it. *)
+  let check_only ~loc check =
+    let open Rewriter.Syntax in
+    let nondet = Type.mk_var_decl ~loc (Ident.fresh loc "$nondet") Type.bool in
+    let+ () =
+      Rewriter.introduce_symbol
+        (VarDef { var_decl = nondet; var_init = None; var_is_free = NotFree })
+    in
+    Stmt.
+      {
+        stmt_desc =
+          Cond
+            {
+              cond_test = Some (Expr.from_var_decl nondet);
+              cond_then =
+                Stmt.mk_block_stmt ~loc
+                  [ check; Stmt.mk_assume_expr ~loc (Expr.mk_bool false) ];
+              cond_else = Stmt.mk_block_stmt ~loc [];
+              cond_if_assumes_false = true;
+            };
+        stmt_loc = loc;
+      }
+
+  (* Establishes [inj], which a transfer's inverse assumes, for the injectivity of the
+     conjunction's index. An inhale gets it from validity, checking only that overlapping
+     instances cannot compose. An exhale checks it, unless [inj] is already known. *)
+  let injectivity_checks ~loc kind (universal_quants : universal_quants) conds
+      (atom : ResourceDescriptor.atom) (r : HeapResource.t) ~element_type inj =
+    let conds = conds @ injectivity_facts universal_quants ~conditions:conds atom.key in
+    let check ?compatible () =
+      injectivity_spec ?compatible ~loc universal_quants conds ~env_local_var_decls:[]
+        atom.key
+    in
+    let open Rewriter.Syntax in
+    match kind with
+    | Inhale ->
+        let chunk = ResourceDescriptor.chunk ~loc ~typ:element_type atom in
+        let chunk_valid = HeapScalarization.heap_utils_member r.valid "heapChunkValid" in
+        let compatible rename =
+          Expr.mk_app ~loc ~typ:Type.bool (Var chunk_valid)
+            [ Expr.mk_app ~loc ~typ:element_type (Var r.comp) [ chunk; rename chunk ] ]
+        in
+        let spec = check ~compatible () in
+        let plain = check () in
+        let+ check =
+          check_only ~loc
+            (Stmt.mk_assert_spec ~loc
+               {
+                 spec with
+                 spec_form = Expr.mk_or ~loc [ inj; plain.spec_form; spec.spec_form ];
+               })
+        in
+        [ check; Stmt.mk_assume_expr ~loc inj ]
+    | Exhale ->
+        let spec = check () in
+        let+ check =
+          check_only ~loc
+            (Stmt.mk_assert_spec ~loc
+               { spec with spec_form = Expr.mk_or ~loc [ inj; spec.spec_form ] })
+        in
+        [ check; Stmt.mk_assume_expr ~loc inj ]
+
   let translate ?cmnt ?(spec_error = []) ?spec_source ~loc ~conjunct_idx kind
       (universal_quants : universal_quants) conds expr (atom : ResourceDescriptor.atom) =
     let open Rewriter.Syntax in
@@ -1467,13 +1639,17 @@ module QuantifiedTransfer = struct
             Rewriter.return
               (exhale_persistent ~loc ~comment ~spec_error universal_quants conds r
                  ~key:atom.key ~chunk))
-    | Generic | Lattice | Counted _ | Counter ->
+    | Generic | Lattice | Counted _ | Counter -> (
         let vars = List.map universal_quants.univ_vars ~f:snd in
         let key_vars = key_vars ~loc atom.resource.key_type in
         let key_at = Expr.mk_tuple ~loc (List.map key_vars ~f:Expr.from_var_decl) in
-        let+ inverse, env =
+        let* inverse, env, inj =
           get_or_generate_inv_function ~loc universal_quants conds atom.key
             ~arg_expr:key_at ~spec_source ~conjunct_idx
+        in
+        let+ injectivity =
+          Rewriter.Option.map inj ~f:(fun inj ->
+              injectivity_checks ~loc kind universal_quants conds atom r ~element_type inj)
         in
         let forward =
           forward_triggers ~loc universal_quants conds vars inverse atom.key env
@@ -1511,24 +1687,29 @@ module QuantifiedTransfer = struct
                     ])
                 (Expr.mk_app ~loc ~typ:Type.bool (Var r.valid) [ r.heap ])
         in
-        HeapUpdateMerging.Transfer.to_stmt ~loc
-          {
-            heap = r.heap;
-            scratch = r.scratch;
-            vars = key_vars;
-            key = key_at;
-            image = key;
-            in_image =
-              Expr.mk_and ~loc (Expr.mk_eq ~loc key_at key :: List.map conds ~f:subst);
-            op;
-            element_type;
-            chunk;
-            triggers = List.map universal_quants.triggers ~f:(List.map ~f:subst);
-            forward;
-            kind = transfer_kind;
-            validity;
-            comment = comment ?cmnt (action_name kind) universal_quants conds expr;
-          }
+        let transfer =
+          HeapUpdateMerging.Transfer.to_stmt ~loc
+            {
+              heap = r.heap;
+              scratch = r.scratch;
+              vars = key_vars;
+              key = key_at;
+              image = key;
+              in_image =
+                Expr.mk_and ~loc (Expr.mk_eq ~loc key_at key :: List.map conds ~f:subst);
+              op;
+              element_type;
+              chunk;
+              triggers = List.map universal_quants.triggers ~f:(List.map ~f:subst);
+              forward;
+              kind = transfer_kind;
+              validity;
+              comment = comment ?cmnt (action_name kind) universal_quants conds expr;
+            }
+        in
+        match injectivity with
+        | None -> transfer
+        | Some checks -> Stmt.mk_block_stmt ~loc (checks @ [ transfer ]))
 
   (** Assumes [forall x :: conds(x) ==> r(key(x), chunk(x))] is held, without changing the
       heap. *)

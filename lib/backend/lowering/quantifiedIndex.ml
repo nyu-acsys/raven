@@ -154,8 +154,11 @@ let triggers_with_guard vars ~guard term =
           [ term :: dedup (List.filter_opt per_var) ]
         else []
 
-let injectivity_spec ~loc (universal_quants : universal_quants) (conditions : expr list)
-    ~env_local_var_decls (expr : expr) : Stmt.spec =
+(** The injectivity of [expr] in the variables of [universal_quants] under [conditions].
+    With [compatible], only of instances for which it holds, given a renaming from one
+    instance's variables to the other's. *)
+let injectivity_spec ?compatible ~loc (universal_quants : universal_quants)
+    (conditions : expr list) ~env_local_var_decls (expr : expr) : Stmt.spec =
   (* Running example :
       Say we have:
       forall a, b :: p1(a, b) && p2(a, b) ==> f(a, b)
@@ -212,9 +215,14 @@ let injectivity_spec ~loc (universal_quants : universal_quants) (conditions : ex
 
   (* Triggered by f(a, b) and f(a', b'), if they mention all bound variables. The
      surrounding locals are bound only if they occur. *)
+  let overlap =
+    Option.to_list
+      (Option.map compatible ~f:(fun compatible ->
+           compatible (fun e -> Expr.alpha_renaming e alpha_renaming_map)))
+  in
   let body =
     Expr.mk_impl
-      (Expr.mk_and ((expr_eq :: conditions) @ renamed_conditions))
+      (Expr.mk_and ((expr_eq :: conditions) @ renamed_conditions @ overlap))
       (Expr.mk_and vars_eq_list)
   in
   let occurring = Expr.symbols body in
@@ -254,12 +262,3 @@ let injectivity_spec ~loc (universal_quants : universal_quants) (conditions : ex
       ^ "; expression: " ^ Expr.to_string expr)
     ~spec_error:[ Stmt.mk_const_spec_error error ]
     assert_expr
-
-let generate_injectivity_assertions ~loc universal_quants conditions ~env_local_var_decls
-    expr =
-  let spec =
-    injectivity_spec ~loc universal_quants conditions ~env_local_var_decls expr
-  in
-  Rewriter.return
-    (if trivially_injective universal_quants expr then Stmt.mk_skip ~loc
-     else Stmt.mk_assert_spec ~loc spec)

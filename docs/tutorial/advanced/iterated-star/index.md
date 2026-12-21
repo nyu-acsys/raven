@@ -53,10 +53,9 @@ rather than anew in every proof that needs it.
 
 Why not allocate `n` cells one at a time with `new` and keep them in a `Map[Int, Ref]` instead?
 Proving injectivity for a family of locations built up incrementally is a considerably harder
-proof than what this capstone is about. It is also a *different kind* of proof. Raven checks an
-ISC's injectivity side condition once, as a property of the predicate's own definition, for
-arbitrary arguments. A specific runtime `Map[Int, Ref]` value can't satisfy that, no matter what
-you know about it at a given call site. If you want to see a shelf built up incrementally anyway,
+proof than what this capstone is about: each new cell has to be shown distinct from all the
+earlier ones, and the proof has to be carried along as the map grows. If you want to see a shelf
+built up incrementally anyway,
 [`exercises/shelf_growth.rav`](./exercises/shelf_growth.rav) is a stretch goal that takes a
 different approach. It builds a shelf by prepending one cell at a time, the same way a Treiber
 stack grows, and avoids the injectivity question entirely by not using an ISC for the growing
@@ -64,13 +63,19 @@ part at all.
 
 ## The injectivity side condition {#sec:injectivity-side-condition}
 
-The axiom is essential. [`broken/no_injectivity.rav`](./broken/no_injectivity.rav) states the
-same kind of ISC over an addressing function that has no such axiom. It fails immediately with `[Verification Error] Could not prove the injectivity of the
+The axiom is essential. [`broken/no_injectivity.rav`](./broken/no_injectivity.rav) states an
+ISC of half shares over an addressing function that has no such axiom. It fails immediately with `[Verification Error] Could not prove the injectivity of the
 index expression for this iterated separating conjunction`. This is the ISC's one implicit side
-condition, and it is checked as a real proof obligation every time. Without it, two different
-values of the bound variable could describe the *same* `own` fact twice. That would be the
-family-sized version of Part 2's `badDup`, claiming to independently own two copies of a resource
-you actually only have one copy of.
+condition, and it is checked as a real proof obligation. Without it, two different values of the
+bound variable could describe the *same* `own` fact twice. That would be the family-sized version
+of Part 2's `badDup`, claiming to independently own two copies of a resource you actually only
+have one copy of.
+
+Where an ISC is given up, as when folding `shelfInv` or calling a procedure that requires one,
+Raven proves the side condition. Where an ISC is gained, as when unfolding or in a precondition,
+holding it can be proof enough: two full shares of one location can't be held at once, so an ISC
+of full shares is injective by itself. Only shares that could be combined, like the halves in
+the broken example, need the proof there too.
 
 ## Touching one slot, without disturbing the rest {#sec:touching-one-slot}
 

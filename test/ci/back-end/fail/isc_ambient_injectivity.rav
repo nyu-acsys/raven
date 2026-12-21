@@ -1,5 +1,6 @@
-// Facts that do not hold where an iterated separating conjunction is inhaled do not
-// prove the injectivity of its index: one on another branch, or about an old value.
+// Facts that do not hold where an iterated separating conjunction of halves is inhaled
+// do not prove the injectivity of its index: one on another branch, or about an old
+// value.
 
 field f: Int
 
@@ -13,7 +14,7 @@ proc branch(s: Seq[Ref], b: Bool)
   if (b) {
     assume distinct(s);
   }
-  inhale forall k: Int :: 0 <= k < Seq.length(s) ==> own(s[k].f, k);
+  inhale forall k: Int :: 0 <= k < Seq.length(s) ==> own(s[k].f, 0, 0.5);
 }
 
 proc reassigned(s: Seq[Ref], t: Seq[Ref])
@@ -21,5 +22,5 @@ proc reassigned(s: Seq[Ref], t: Seq[Ref])
   var u: Seq[Ref] := s;
   assume distinct(u);
   u := t;
-  inhale forall k: Int :: 1 <= k < Seq.length(u) ==> own(u[k].f, k);
+  inhale forall k: Int :: 1 <= k < Seq.length(u) ==> own(u[k].f, 0, 0.5);
 }

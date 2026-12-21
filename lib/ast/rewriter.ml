@@ -165,6 +165,9 @@ type isc_template = {
   isc_conds : expr list;
   isc_inv_expr : expr;
   isc_env_var_decls : var_decl list;
+  isc_inj_fn_qual_ident : QualIdent.t option;
+      (** The injectivity of the key in the env, which the inverse's axioms assume; none
+          for keys injective regardless. *)
 }
 
 module IscCacheTbl = Hashtbl.M (IscCacheKey)

@@ -15,6 +15,7 @@ All notable changes to this project will be documented in this file.
 - `Library.Cells[A]` provides injectively addressed heap cells for any fields; `Library.Array` builds on it.
 - Implicit ghost results that a procedure never assigns are witnessed from its postcondition, like omitted ones.
 - A module can define `==` on its type, which must be the solver's equality and then encodes `==` on that type.
+- Holding an iterated separating conjunction whose instances cannot share a location, such as full permissions, proves its index injective.
 
 ### Changed
 

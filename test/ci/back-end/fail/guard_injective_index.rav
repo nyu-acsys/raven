@@ -1,5 +1,5 @@
 // An index that omits a bound variable, here the set p of the block b, without disjoint
-// sets: it is not injective.
+// sets: it is not injective, and the halves of a block in two sets compose.
 
 field f: Int
 
@@ -11,5 +11,5 @@ free auto axiom loc_inj()
 
 proc read_block(aa: Set[Int], lks: Map[Int, Set[Int]], o: Int, bn: Int)
   requires forall p: Int, b: Int :: {loc(b), lks[p]}
-    p in aa && b in lks[p] ==> own(loc(b).f, 1)
+    p in aa && b in lks[p] ==> own(loc(b).f, 1, 0.5)
 {}

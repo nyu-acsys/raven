@@ -1,0 +1,23 @@
+// Two instances holding more than half of one cell cannot both be held, so inhaling the
+// flattened conjunction proves the sets disjoint, without a proof of injectivity.
+
+field f: Int
+
+pred cells(i: Int, us: Set[Ref]) {
+  forall x: Ref :: x in us ==> own(x.f, 0, 0.75)
+}
+
+lemma disjoint(s: Set[Int], us: Map[Int, Set[Ref]])
+  requires forall i: Int :: i in s ==> cells(i, us[i])
+  ensures forall i: Int :: i in s ==> cells(i, us[i])
+  ensures forall i1: Int, i2: Int, x: Ref :: {x in us[i1], x in us[i2]}
+    i1 in s && i2 in s && x in us[i1] && x in us[i2] ==> i1 == i2
+{
+  assert forall i: Int :: i in s ==>
+    (forall x: Ref :: {x in us[i]} x in us[i] ==> own(x.f, 0, 0.75))
+    requires cells(i, us[i])
+    with { unfold cells(i, us[i]); }
+  assert forall i: Int :: i in s ==> cells(i, us[i])
+    requires forall x: Ref :: x in us[i] ==> own(x.f, 0, 0.75)
+    with { fold cells(i, us[i]); }
+}
