@@ -1,0 +1,20 @@
+// The inverse function of q's conjunction, over (i, us1[i], t), has the shape of p's in
+// the postcondition, over (i, us1[i], bm1[i]), but may not be reused for it: its fixed
+// argument t would capture the bound variable i.
+
+pred p(i: Int, u: Set[Int], m: Map[Int, Int]) { true }
+pred q(i: Int, u: Set[Int], m: Map[Int, Int]) { true }
+
+lemma l(s: Set[Int], us0: Map[Int, Set[Int]], us1: Map[Int, Set[Int]],
+        bm0: Map[Int, Map[Int, Int]], bm1: Map[Int, Map[Int, Int]], t: Map[Int, Int])
+  requires forall i: Int :: {i in s} i in s ==> i >= 0
+  requires forall i: Int :: i in s ==> p(i, us0[i], bm0[i]) && q(i, us1[i], t)
+  ensures forall i: Int :: i in s ==> p(i, us1[i], bm1[i]) && q(i, us1[i], t)
+{
+  assert forall i: Int :: i in s ==> p(i, us1[i], bm1[i])
+    requires p(i, us0[i], bm0[i])
+    with {
+    unfold p(i, us0[i], bm0[i]);
+    fold p(i, us1[i], bm1[i]);
+  }
+}

@@ -110,7 +110,9 @@ let rec covering_terms vars e =
   | Binder _ -> []
 
 (** Triggers of [term] mentioning all [vars]: [term], with terms of [guard] for the
-    variables it misses, which only the guard may determine. *)
+    variables it misses, which only the guard may determine. Guard terms that also mention
+    the variables of [term] come first: they match together with [term] instead of with
+    every instance of it. *)
 let triggers_with_guard vars ~guard term =
   let symbols = Expr.symbols term in
   let missing =
@@ -118,11 +120,12 @@ let triggers_with_guard vars ~guard term =
         not (Set.mem symbols (QualIdent.from_ident vd.Type.var_name)))
   in
   let dedup terms = List.dedup_and_sort terms ~compare:Expr.compare in
+  let covering vars = dedup (covering_terms vars guard) in
   if List.is_empty missing then [ [ term ] ]
   else
-    match dedup (covering_terms missing guard) with
-    | _ :: _ as covering -> List.map covering ~f:(fun t -> [ term; t ])
-    | [] ->
+    match List.find [ covering vars; covering missing ] ~f:(Fn.non List.is_empty) with
+    | Some terms -> List.map terms ~f:(fun t -> [ term; t ])
+    | None ->
         (* One term for each missing variable. *)
         let per_var =
           List.map missing ~f:(fun vd -> List.hd (covering_terms [ vd ] guard))
