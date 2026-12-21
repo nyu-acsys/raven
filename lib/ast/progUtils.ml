@@ -504,12 +504,6 @@ let get_au_utils_module call_name : qual_ident t =
 
 let heap_utils_rep_type_ident loc = Ident.make loc "T" 0
 
-let get_field_utils_rep_type field_name : qual_ident t =
-  let open Syntax in
-  let+ field_utils_module = get_field_utils_module field_name in
-  QualIdent.append field_utils_module
-    (heap_utils_rep_type_ident (QualIdent.to_loc field_name))
-
 let get_pred_utils_rep_type pred_name : qual_ident t =
   let open Syntax in
   let+ pred_utils_module = get_pred_utils_module pred_name in
@@ -525,109 +519,21 @@ let get_au_utils_rep_type call_name : qual_ident t =
 (* ======================== *)
 
 let heap_utils_comp_chunk_ident loc = Ident.make loc "heapChunkComp" 0
-
-let get_field_utils_comp field_name : qual_ident t =
-  let open Syntax in
-  let+ field_utils_module = get_field_utils_module field_name in
-  QualIdent.append field_utils_module
-    (heap_utils_comp_chunk_ident (QualIdent.to_loc field_name))
-
-let get_pred_utils_comp pred_name : qual_ident t =
-  let open Syntax in
-  let+ pred_utils_module = get_pred_utils_module pred_name in
-  QualIdent.append pred_utils_module
-    (heap_utils_comp_chunk_ident (QualIdent.to_loc pred_name))
-
-let get_au_utils_comp loc call_name : qual_ident t =
-  let open Syntax in
-  let+ call_utils_module = get_au_utils_module call_name in
-  QualIdent.append call_utils_module
-    (heap_utils_comp_chunk_ident (QualIdent.to_loc call_name))
 (* ======================== *)
 
 let heap_utils_frame_chunk_ident loc = Ident.make loc "heapChunkFrame" 0
-
-let get_field_utils_frame field_name : qual_ident t =
-  let open Syntax in
-  let+ field_utils_module = get_field_utils_module field_name in
-  QualIdent.append field_utils_module
-    (heap_utils_frame_chunk_ident (QualIdent.to_loc field_name))
-
-let get_pred_utils_frame pred_name : qual_ident t =
-  let open Syntax in
-  let+ pred_utils_module = get_pred_utils_module pred_name in
-  QualIdent.append pred_utils_module
-    (heap_utils_frame_chunk_ident (QualIdent.to_loc pred_name))
-
-let get_au_utils_frame call_name : qual_ident t =
-  let open Syntax in
-  let+ call_utils_module = get_au_utils_module call_name in
-  QualIdent.append call_utils_module
-    (heap_utils_frame_chunk_ident (QualIdent.to_loc call_name))
 
 (* ======================== *)
 
 let heap_utils_valid_ident loc = Ident.make loc "valid" 0
 
-let get_field_utils_valid field_name : qual_ident t =
-  let open Syntax in
-  let+ field_utils_module = get_field_utils_module field_name in
-  QualIdent.append field_utils_module
-    (heap_utils_valid_ident (QualIdent.to_loc field_name))
-
-let get_pred_utils_valid pred_name : qual_ident t =
-  let open Syntax in
-  let+ pred_utils_module = get_pred_utils_module pred_name in
-  QualIdent.append pred_utils_module (heap_utils_valid_ident (QualIdent.to_loc pred_name))
-
-let get_au_utils_valid call_name : qual_ident t =
-  let open Syntax in
-  let+ call_utils_module = get_au_utils_module call_name in
-  QualIdent.append call_utils_module (heap_utils_valid_ident (QualIdent.to_loc call_name))
-
 (* ======================== *)
 
 let heap_utils_valid_inhale_ident loc = Ident.make loc "validInhale" 0
 
-let get_field_utils_valid_inhale field_name : qual_ident t =
-  let open Syntax in
-  let+ field_utils_module = get_field_utils_module field_name in
-  QualIdent.append field_utils_module
-    (heap_utils_valid_inhale_ident (QualIdent.to_loc field_name))
-
-let get_pred_utils_valid_inhale loc pred_name : qual_ident t =
-  let open Syntax in
-  let+ pred_utils_module = get_pred_utils_module pred_name in
-  QualIdent.append pred_utils_module
-    (heap_utils_valid_inhale_ident (QualIdent.to_loc pred_name))
-
-let get_au_utils_valid_inhale call_name : qual_ident t =
-  let open Syntax in
-  let+ call_utils_module = get_au_utils_module call_name in
-  QualIdent.append call_utils_module
-    (heap_utils_valid_inhale_ident (QualIdent.to_loc call_name))
-
 (* ======================== *)
 
 let heap_utils_heapchunk_compare_ident loc = Ident.make loc "heapChunkCompare" 0
-
-let get_field_utils_heapchunk_compare field_name : qual_ident t =
-  let open Syntax in
-  let+ field_utils_module = get_field_utils_module field_name in
-  QualIdent.append field_utils_module
-    (heap_utils_heapchunk_compare_ident (QualIdent.to_loc field_name))
-
-let get_pred_utils_heapchunk_compare pred_name : qual_ident t =
-  let open Syntax in
-  let+ pred_utils_module = get_pred_utils_module pred_name in
-  QualIdent.append pred_utils_module
-    (heap_utils_heapchunk_compare_ident (QualIdent.to_loc pred_name))
-
-let get_au_utils_heapchunk_compare call_name : qual_ident t =
-  let open Syntax in
-  let+ call_utils_module = get_au_utils_module call_name in
-  QualIdent.append call_utils_module
-    (heap_utils_heapchunk_compare_ident (QualIdent.to_loc call_name))
 
 (* ======================== *)
 

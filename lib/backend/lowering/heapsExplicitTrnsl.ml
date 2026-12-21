@@ -491,128 +491,6 @@ let generate_choice_inverse ~loc (universal_quants : universal_quants)
   let+ _ = Rewriter.introduce_typecheck_symbol ~loc ~f:Typing.check_symbol lemma in
   inverse_of arg_expr
 
-(** The heaps of the predicate [pred_name] and its element type. *)
-let pred_heaps ~loc pred_name =
-  let open Rewriter.Syntax in
-  let+ elem = ProgUtils.get_pred_utils_rep_type pred_name in
-  let heap_elem_type = Type.mk_var elem in
-  let heap name =
-    Expr.mk_var ~typ:(Type.mk_map loc Type.ref heap_elem_type) (QualIdent.from_ident name)
-  in
-  (heap_elem_type, heap (pred_heap_name pred_name), heap (pred_heap_name2 pred_name))
-
-(** Inhales [forall x :: conds(x) ==> pred(ins(x); outs(x))] for an invariant [pred]:
-    instances are persistent, so each adds its chunk where it is indexed, and a choice of
-    index for each location, which needs no injectivity, leaves the other locations as
-    they are. Instances that disagree at a location make the heap invalid. *)
-let inhale_iterated_invariant ~loc ~comment (universal_quants : universal_quants)
-    (conds : conditions) (c : Callable.t) pred_name args =
-  let open Rewriter.Syntax in
-  let* heap_elem_type, heap, heap2 = pred_heaps ~loc pred_name in
-  let* comp = ProgUtils.get_pred_utils_comp pred_name in
-  let* valid_inhale = ProgUtils.get_pred_utils_valid_inhale loc pred_name in
-  let* in_types = ProgUtils.pred_in_types pred_name in
-  let* ra_constr = ProgUtils.pred_ra_constr_qual_ident loc pred_name in
-  let in_vars =
-    List.map in_types ~f:(fun tp ->
-        Type.mk_var_decl ~loc (Ident.fresh loc "in") (tp |> Type.set_ghost false))
-  in
-  let in_tuple = Expr.mk_tuple (List.map in_vars ~f:Expr.from_var_decl) in
-  let ins = Expr.mk_tuple (List.take args (List.length in_types)) in
-  let chunk =
-    ResourceDescriptor.predicate_chunk ~loc c.call_decl.call_decl_kind heap_elem_type
-      ra_constr
-      (List.drop args (List.length in_types))
-  in
-  let univ_vars_list, conds =
-    project_invariant_indices ~loc
-      (List.map universal_quants.univ_vars ~f:snd)
-      conds ins chunk
-  in
-  let+ chosen =
-    match univ_vars_list with
-    | [] -> Rewriter.return (Map.empty (module QualIdent))
-    | _ ->
-        let universal_quants =
-          {
-            universal_quants with
-            univ_vars = List.map univ_vars_list ~f:(fun vd -> (vd.var_name, vd));
-          }
-        in
-        let+ choice =
-          generate_choice_inverse ~loc universal_quants conds ins ~arg_expr:in_tuple
-        in
-        List.foldi univ_vars_list
-          ~init:(Map.empty (module QualIdent))
-          ~f:(fun idx map vd ->
-            Map.set map
-              ~key:(QualIdent.from_ident vd.var_name)
-              ~data:
-                (if List.length univ_vars_list = 1 then choice
-                 else Expr.mk_tuple_lookup ~loc choice idx))
-  in
-  let lookup h l = Expr.mk_maplookup ~loc h l in
-  let added =
-    let trigs = triggers_for univ_vars_list (lookup heap2 ins) in
-    let trigs =
-      if List.is_empty trigs then triggers_for univ_vars_list chunk else trigs
-    in
-    Expr.mk_binder ~loc ~typ:Type.bool ~trigs Forall univ_vars_list
-      (Expr.mk_impl ~loc (Expr.mk_and ~loc conds)
-         (Expr.mk_eq ~loc (lookup heap2 ins)
-            (Expr.mk_app ~loc ~typ:heap_elem_type (Expr.Var comp)
-               [ lookup heap ins; chunk ])))
-  in
-  let unchanged =
-    Expr.mk_binder ~loc ~typ:Type.bool
-      ~trigs:[ [ lookup heap2 in_tuple ]; [ lookup heap in_tuple ] ]
-      Forall in_vars
-      (Expr.mk_or ~loc
-         [
-           in_image ~loc conds ins ~at:in_tuple chosen;
-           Expr.mk_eq ~loc (lookup heap2 in_tuple) (lookup heap in_tuple);
-         ])
-  in
-  Stmt.mk_block_stmt ~loc
-    [
-      Stmt.mk_havoc ~loc (Expr.to_qual_ident heap2);
-      Stmt.mk_assume_expr ~loc ~cmnt:comment added;
-      Stmt.mk_assume_expr ~loc unchanged;
-      Stmt.mk_assign ~loc [ Expr.to_qual_ident heap ] heap2;
-      Stmt.mk_assume_expr ~loc
-        (Expr.mk_app ~loc ~typ:Type.bool (Expr.Var valid_inhale) [ heap ]);
-    ]
-
-(** Exhales [forall x :: conds(x) ==> pred(ins(x); outs(x))] for an invariant [pred]:
-    instances are persistent, so this checks that each is held and leaves the heap as it
-    is, which needs no inverse. *)
-let exhale_iterated_invariant ~loc ~comment ~spec_error
-    (universal_quants : universal_quants) (conds : conditions) (c : Callable.t) pred_name
-    args =
-  let open Rewriter.Syntax in
-  let* heap_elem_type, heap, _ = pred_heaps ~loc pred_name in
-  let* compare = ProgUtils.get_pred_utils_heapchunk_compare pred_name in
-  let* in_types = ProgUtils.pred_in_types pred_name in
-  let+ ra_constr = ProgUtils.pred_ra_constr_qual_ident loc pred_name in
-  let key = Expr.mk_tuple (List.take args (List.length in_types)) in
-  let held = Expr.mk_maplookup ~loc heap key in
-  let chunk =
-    ResourceDescriptor.predicate_chunk ~loc c.call_decl.call_decl_kind heap_elem_type
-      ra_constr
-      (List.drop args (List.length in_types))
-  in
-  let univ_vars_list, conds =
-    project_invariant_indices ~loc
-      (List.map universal_quants.univ_vars ~f:snd)
-      conds key chunk
-  in
-  let trigs = triggers_for univ_vars_list held in
-  let trigs = if List.is_empty trigs then triggers_for univ_vars_list chunk else trigs in
-  Stmt.mk_assert_expr ~loc ~cmnt:comment ~spec_error
-    (Expr.mk_binder ~loc ~typ:Type.bool ~trigs Forall univ_vars_list
-       (Expr.mk_impl ~loc (Expr.mk_and ~loc conds)
-          (Expr.mk_app ~loc ~typ:Type.bool (Expr.Var compare) [ held; chunk ])))
-
 let assume_empty_heap ~loc (heap : var_decl) (id : expr) =
   let key =
     Type.mk_var_decl (Ident.fresh loc Expr.map_literal_key) (Type.map_dom heap.var_type)
@@ -1116,6 +994,66 @@ let get_or_generate_inv_function ~loc (universal_quants : universal_quants)
 
 module ParseAssertionLang = ResourceAssertion
 
+(** A resource's heap, its scratch copy, and the operations of its heap utils. *)
+module HeapResource = struct
+  type t = {
+    heap : expr;
+    scratch : expr;
+    comp : qual_ident;
+    frame : qual_ident;
+    compare : qual_ident;
+    valid : qual_ident;
+    valid_inhale : qual_ident;
+    null_identity : expr option;
+    error : string;  (** Why an exhale of the resource fails. *)
+  }
+
+  let of_resource ~loc (resource : ResourceDescriptor.t) : t Rewriter.t =
+    let open Rewriter.Syntax in
+    let heap_expr name =
+      let* symbol = Rewriter.find (QualIdent.from_ident name) in
+      let+ var_decl = Rewriter.Symbol.reify_var_decl symbol in
+      Expr.from_var_decl var_decl
+    in
+    let* utils, scratch_name, null_identity, error =
+      match resource.family with
+      | FieldResource name ->
+          let* utils = ProgUtils.get_field_utils_module name in
+          let+ null_identity =
+            if resource.null_is_identity then
+              let+ id = ProgUtils.get_field_utils_id name in
+              Some id
+            else Rewriter.return None
+          in
+          (utils, field_heap_name2 name, null_identity, "This own predicate may not hold")
+      | PredicateResource name ->
+          let+ utils = ProgUtils.get_pred_utils_module name in
+          (utils, pred_heap_name2 name, None, "This predicate may not hold")
+      | AtomicUpdateResource name ->
+          let+ utils = ProgUtils.get_au_utils_module name in
+          (utils, au_heap_name2 name, None, "This atomic update predicate may not hold")
+    in
+    let member ident = QualIdent.append utils (ident loc) in
+    let* heap = heap_expr (resource_heap_name resource.family) in
+    let+ scratch = heap_expr scratch_name in
+    {
+      heap;
+      scratch;
+      comp = member ProgUtils.heap_utils_comp_chunk_ident;
+      frame = member ProgUtils.heap_utils_frame_chunk_ident;
+      compare = member ProgUtils.heap_utils_heapchunk_compare_ident;
+      valid = member ProgUtils.heap_utils_valid_ident;
+      valid_inhale = member ProgUtils.heap_utils_valid_inhale_ident;
+      null_identity;
+      error;
+    }
+
+  let element_type r =
+    match Expr.to_type r.heap with
+    | App (Map, [ _; element ], _) -> element
+    | _ -> Error.internal_error (Expr.to_loc r.heap) "Expected a heap"
+end
+
 module ScalarResource = struct
   open ScalarEncoding
 
@@ -1143,67 +1081,22 @@ module ScalarResource = struct
     | None -> Rewriter.return None
     | Some ({ resource; key; _ } as atom) ->
         let* (classified : classified) = classify ~loc atom in
-        let heap_expr name =
-          let* symbol = Rewriter.find (QualIdent.from_ident name) in
-          let+ var_decl = Rewriter.Symbol.reify_var_decl symbol in
-          Expr.from_var_decl var_decl
-        in
-        let* scratch_name, comp, frame, compare, null_identity, error =
-          match resource.family with
-          | FieldResource name ->
-              let* comp = ProgUtils.get_field_utils_comp name in
-              let* frame = ProgUtils.get_field_utils_frame name in
-              let* compare = ProgUtils.get_field_utils_heapchunk_compare name in
-              let+ null_identity =
-                if resource.null_is_identity then
-                  let+ id = ProgUtils.get_field_utils_id name in
-                  Some id
-                else Rewriter.return None
-              in
-              ( field_heap_name2 name,
-                comp,
-                frame,
-                compare,
-                null_identity,
-                "This own predicate may not hold" )
-          | PredicateResource name ->
-              let* comp = ProgUtils.get_pred_utils_comp name in
-              let* frame = ProgUtils.get_pred_utils_frame name in
-              let+ compare = ProgUtils.get_pred_utils_heapchunk_compare name in
-              ( pred_heap_name2 name,
-                comp,
-                frame,
-                compare,
-                None,
-                "This predicate may not hold" )
-          | AtomicUpdateResource name ->
-              let* comp = ProgUtils.get_au_utils_comp loc name in
-              let* frame = ProgUtils.get_au_utils_frame name in
-              let+ compare = ProgUtils.get_au_utils_heapchunk_compare name in
-              ( au_heap_name2 name,
-                comp,
-                frame,
-                compare,
-                None,
-                "This atomic update predicate may not hold" )
-        in
-        let* heap = heap_expr (resource_heap_name resource.family) in
-        let+ scratch = heap_expr scratch_name in
+        let+ heap = HeapResource.of_resource ~loc resource in
         Some
           {
             encoding = classified.encoding;
             cancellative = classified.cancellative;
             exclusive = classified.exclusive;
-            heap;
-            scratch;
+            heap = heap.heap;
+            scratch = heap.scratch;
             key;
             chunk = classified.chunk;
-            comp;
-            frame;
-            compare;
+            comp = heap.comp;
+            frame = heap.frame;
+            compare = heap.compare;
             valid_chunk = resource.valid;
-            null_identity;
-            error;
+            null_identity = heap.null_identity;
+            error = heap.error;
           }
 
   let consumption ~loc r entry =
@@ -1412,6 +1305,250 @@ module ScalarResource = struct
     | _ -> Rewriter.return None
 end
 
+(** Transfers of iterated separating conjunctions
+    [forall x :: conds(x) ==> r(key(x), chunk(x))] of a resource [r] to or from its heap.
+    Every resource uses the generic encoding: a fresh heap that is [r]'s chunk operation
+    applied at each key in the image, found through the inverse of [key], and the old heap
+    elsewhere. *)
+module QuantifiedTransfer = struct
+  let comment ?cmnt action (universal_quants : universal_quants) conds expr =
+    let vars = List.map universal_quants.univ_vars ~f:snd in
+    (match cmnt with None -> "" | Some cmnt -> cmnt ^ "\n")
+    ^ action ^ ": "
+    ^ Stdlib.Format.asprintf "%a" Expr.pr
+        (Expr.mk_binder Forall vars (Expr.mk_impl (Expr.mk_and conds) expr))
+
+  let action_name = function Inhale -> "inhale" | Exhale -> "exhale"
+
+  (* The variables of a key of [key_type], one for each component of a tuple. *)
+  let key_vars ~loc key_type =
+    let types =
+      match key_type with Type.App (Prod, types, _) -> types | typ -> [ typ ]
+    in
+    List.map types ~f:(fun typ ->
+        Type.mk_var_decl ~loc (Ident.fresh loc "l") (Type.set_ghost false typ))
+
+  (* [forall x :: conds(x) ==> t == t[x := inv(key(x))]] for each trigger term [t]:
+     the triggers of the conjunction match where its inverse is used. *)
+  let forward_triggers ~loc (universal_quants : universal_quants) conds vars inverse key
+      env =
+    match inverse with
+    | App (Var inverse, _, _) ->
+        let at =
+          Expr.mk_app ~loc
+            ~typ:(Type.mk_prod loc (List.map vars ~f:(fun (v : var_decl) -> v.var_type)))
+            (Var inverse) (key :: env)
+        in
+        let substitution =
+          List.foldi vars
+            ~init:(Map.empty (module QualIdent))
+            ~f:(fun index map (v : var_decl) ->
+              Map.set map
+                ~key:(QualIdent.from_ident v.var_name)
+                ~data:
+                  (if List.length vars = 1 then at else Expr.mk_tuple_lookup ~loc at index))
+        in
+        List.map (List.concat universal_quants.triggers) ~f:(fun term ->
+            Stmt.mk_assume_expr ~loc ~cmnt:"forward_trigger_assertion"
+              (Expr.mk_binder ~trigs:universal_quants.triggers ~loc ~typ:Type.bool Forall
+                 vars
+                 (Expr.mk_impl (Expr.mk_and conds)
+                    (Expr.mk_eq ~loc term (Expr.alpha_renaming term substitution)))))
+    | _ -> []
+
+  (** Inhales [forall x :: conds(x) ==> r(key(x), chunk(x))] for a resource [r] whose
+      chunks are persistent: each instance adds its chunk where it is indexed, and a
+      choice of index for each key, which needs no injectivity, leaves the other keys as
+      they are. Instances that disagree at a key make the heap invalid. *)
+  let inhale_persistent ~loc ~comment (universal_quants : universal_quants) conds
+      (r : HeapResource.t) ~key ~chunk key_type =
+    let open Rewriter.Syntax in
+    let element_type = HeapResource.element_type r in
+    let in_vars = key_vars ~loc key_type in
+    let in_tuple = Expr.mk_tuple (List.map in_vars ~f:Expr.from_var_decl) in
+    let univ_vars_list, conds =
+      project_invariant_indices ~loc
+        (List.map universal_quants.univ_vars ~f:snd)
+        conds key chunk
+    in
+    let+ chosen =
+      match univ_vars_list with
+      | [] -> Rewriter.return (Map.empty (module QualIdent))
+      | _ ->
+          let universal_quants =
+            {
+              universal_quants with
+              univ_vars = List.map univ_vars_list ~f:(fun vd -> (vd.var_name, vd));
+            }
+          in
+          let+ choice =
+            generate_choice_inverse ~loc universal_quants conds key ~arg_expr:in_tuple
+          in
+          List.foldi univ_vars_list
+            ~init:(Map.empty (module QualIdent))
+            ~f:(fun idx map vd ->
+              Map.set map
+                ~key:(QualIdent.from_ident vd.var_name)
+                ~data:
+                  (if List.length univ_vars_list = 1 then choice
+                   else Expr.mk_tuple_lookup ~loc choice idx))
+    in
+    let lookup h l = Expr.mk_maplookup ~loc h l in
+    let added =
+      let trigs = triggers_for univ_vars_list (lookup r.scratch key) in
+      let trigs =
+        if List.is_empty trigs then triggers_for univ_vars_list chunk else trigs
+      in
+      Expr.mk_binder ~loc ~typ:Type.bool ~trigs Forall univ_vars_list
+        (Expr.mk_impl ~loc (Expr.mk_and ~loc conds)
+           (Expr.mk_eq ~loc (lookup r.scratch key)
+              (Expr.mk_app ~loc ~typ:element_type (Expr.Var r.comp)
+                 [ lookup r.heap key; chunk ])))
+    in
+    let unchanged =
+      Expr.mk_binder ~loc ~typ:Type.bool
+        ~trigs:[ [ lookup r.scratch in_tuple ]; [ lookup r.heap in_tuple ] ]
+        Forall in_vars
+        (Expr.mk_or ~loc
+           [
+             in_image ~loc conds key ~at:in_tuple chosen;
+             Expr.mk_eq ~loc (lookup r.scratch in_tuple) (lookup r.heap in_tuple);
+           ])
+    in
+    Stmt.mk_block_stmt ~loc
+      [
+        Stmt.mk_havoc ~loc (Expr.to_qual_ident r.scratch);
+        Stmt.mk_assume_expr ~loc ~cmnt:comment added;
+        Stmt.mk_assume_expr ~loc unchanged;
+        Stmt.mk_assign ~loc [ Expr.to_qual_ident r.heap ] r.scratch;
+        Stmt.mk_assume_expr ~loc
+          (Expr.mk_app ~loc ~typ:Type.bool (Expr.Var r.valid_inhale) [ r.heap ]);
+      ]
+
+  (** Exhales [forall x :: conds(x) ==> r(key(x), chunk(x))] for a resource [r] whose
+      chunks are persistent: this checks that each instance is held and leaves the heap as
+      it is, which needs no inverse. *)
+  let exhale_persistent ~loc ~comment ~spec_error (universal_quants : universal_quants)
+      conds (r : HeapResource.t) ~key ~chunk =
+    let held = Expr.mk_maplookup ~loc r.heap key in
+    let univ_vars_list, conds =
+      project_invariant_indices ~loc
+        (List.map universal_quants.univ_vars ~f:snd)
+        conds key chunk
+    in
+    let trigs = triggers_for univ_vars_list held in
+    let trigs =
+      if List.is_empty trigs then triggers_for univ_vars_list chunk else trigs
+    in
+    Stmt.mk_assert_expr ~loc ~cmnt:comment ~spec_error
+      (Expr.mk_binder ~loc ~typ:Type.bool ~trigs Forall univ_vars_list
+         (Expr.mk_impl ~loc (Expr.mk_and ~loc conds)
+            (Expr.mk_app ~loc ~typ:Type.bool (Expr.Var r.compare) [ held; chunk ])))
+
+  let translate ?cmnt ?(spec_error = []) ?spec_source ~loc ~conjunct_idx kind
+      (universal_quants : universal_quants) conds expr (atom : ResourceDescriptor.atom) =
+    let open Rewriter.Syntax in
+    let* r = HeapResource.of_resource ~loc atom.resource in
+    let element_type = HeapResource.element_type r in
+    let* classified = ScalarEncoding.classify ~loc ~element_type atom in
+    match classified.encoding with
+    | Persistent _ -> (
+        let comment = comment ?cmnt (action_name kind) universal_quants conds expr in
+        let chunk = classified.chunk in
+        match kind with
+        | Inhale ->
+            inhale_persistent ~loc ~comment universal_quants conds r ~key:atom.key ~chunk
+              atom.resource.key_type
+        | Exhale ->
+            let spec_error =
+              spec_error
+              @ [ Stmt.mk_const_spec_error (Error.RelatedLoc, Expr.to_loc expr, r.error) ]
+            in
+            Rewriter.return
+              (exhale_persistent ~loc ~comment ~spec_error universal_quants conds r
+                 ~key:atom.key ~chunk))
+    | Generic | Lattice | Counted _ | Counter ->
+        let vars = List.map universal_quants.univ_vars ~f:snd in
+        let key_vars = key_vars ~loc atom.resource.key_type in
+        let key_at = Expr.mk_tuple ~loc (List.map key_vars ~f:Expr.from_var_decl) in
+        let+ inverse, env =
+          get_or_generate_inv_function ~loc universal_quants conds atom.key
+            ~arg_expr:key_at ~spec_source ~conjunct_idx
+        in
+        let forward =
+          forward_triggers ~loc universal_quants conds vars inverse atom.key env
+        in
+        let substitution =
+          List.foldi vars
+            ~init:(Map.empty (module QualIdent))
+            ~f:(fun index map (v : var_decl) ->
+              Map.set map
+                ~key:(QualIdent.from_ident v.var_name)
+                ~data:
+                  (if List.length vars = 1 then inverse
+                   else Expr.mk_tuple_lookup inverse index))
+        in
+        let subst e = Expr.alpha_renaming e substitution in
+        let key = subst atom.key in
+        let chunk = subst (ResourceDescriptor.chunk ~loc ~typ:element_type atom) in
+        let lookup heap key = Expr.mk_maplookup ~loc heap key in
+        let op = match kind with Inhale -> r.comp | Exhale -> r.frame in
+        let frame =
+          Expr.mk_binder ~loc
+            ~trigs:
+              ([ [ lookup r.scratch key_at ]; [ lookup r.heap key_at ] ]
+              @ List.map universal_quants.triggers ~f:(List.map ~f:subst))
+            ~typ:Type.bool Forall key_vars
+            (Expr.mk_app ~loc ~typ:Type.bool Ite
+               [
+                 Expr.mk_and ~loc (Expr.mk_eq ~loc key_at key :: List.map conds ~f:subst);
+                 Expr.mk_eq ~loc (lookup r.scratch key)
+                   (Expr.mk_app ~loc ~typ:element_type (Var op)
+                      [ lookup r.heap key_at; chunk ]);
+                 Expr.mk_eq ~loc (lookup r.scratch key_at) (lookup r.heap key_at);
+               ])
+        in
+        let validity =
+          match kind with
+          | Inhale ->
+              Stmt.mk_assume_expr ~loc
+                (Expr.mk_app ~loc ~typ:Type.bool (Var r.valid_inhale) [ r.heap ])
+          | Exhale ->
+              Stmt.mk_assert_expr ~loc
+                ~spec_error:
+                  (spec_error
+                  @ [
+                      Stmt.mk_const_spec_error
+                        (Error.RelatedLoc, Expr.to_loc expr, r.error);
+                    ])
+                (Expr.mk_app ~loc ~typ:Type.bool (Var r.valid) [ r.heap ])
+        in
+        Stmt.mk_block_stmt ~loc
+          ([
+             Stmt.mk_havoc ~loc (Expr.to_qual_ident r.scratch);
+             Stmt.mk_assume_expr ~loc
+               ~cmnt:(comment ?cmnt (action_name kind) universal_quants conds expr)
+               frame;
+           ]
+          @ forward
+          @ [ Stmt.mk_assign ~loc [ Expr.to_qual_ident r.heap ] r.scratch; validity ])
+
+  (** Assumes [forall x :: conds(x) ==> r(key(x), chunk(x))] is held, without changing the
+      heap. *)
+  let assume ?cmnt ~loc (universal_quants : universal_quants) conds expr
+      (atom : ResourceDescriptor.atom) =
+    let open Rewriter.Syntax in
+    let+ r = HeapResource.of_resource ~loc atom.resource in
+    let chunk = ResourceDescriptor.chunk ~loc ~typ:(HeapResource.element_type r) atom in
+    Stmt.mk_assume_expr ~loc
+      ~cmnt:(comment ?cmnt "assume" universal_quants conds expr)
+      (Expr.mk_binder ~loc ~typ:Type.bool Forall
+         (List.map universal_quants.univ_vars ~f:snd)
+         (Expr.mk_impl ~loc (Expr.mk_and ~loc conds)
+            (Expr.mk_app ~loc ~typ:Type.bool (Var r.compare)
+               [ Expr.mk_maplookup ~loc r.heap atom.key; chunk ])))
+end
+
 module TrnslInhale = struct
   (* Counts ISC (own/AU-token/predicate-application) occurrences seen so far while
      translating the *current* top-level spec, left-to-right -- reset by
@@ -1460,766 +1597,25 @@ module TrnslInhale = struct
       (universal_quants : universal_quants) (conds : conditions) (expr : expr) :
       Stmt.t Rewriter.t =
     let open Rewriter.Syntax in
-    let univ_quants_list = universal_quants.univ_vars in
-    let univ_vars_list = List.map univ_quants_list ~f:(fun (var, var_decl) -> var_decl) in
-    match expr with
-    | App (Own, [ e1; e2; e3 ], _) ->
-        (* forall a, b, c :: m1(a, b, c) ==> own(f1(a, b, c), field, f2(a, b, c))
-
-           ===>
-
-           // asserting injectivity of functions
-           assert forall a, b, c, a', b', c' :: m1(a, b, c) && m1(a', b', c') ==> f1(a, b, c) == f1(a', b', c') ==> (a == a' && b == b' && c == c')
-
-           havoc(field$Heap2);
-
-           assert forall l: Ref ::
-             m1(inv(l)#0, inv(l)#1, inv(l)#2) && l == f1(inv(l)#0, inv(l)#1, inv(l)#2) ?
-               field$Heap2[l] == field.comp( field$Heap[l], f2(inv(l)#0, inv(l)#1, inv(l)#2) ) :
-             field$Heap2[l] == field$Heap[l]
-
-           field$Heap := field$Heap2
-           assume field.valid(field$Heap)
-        *)
-        let field_type =
-          match Expr.to_type e2 with
-          | App (Fld, [ tp_expr ], _) -> tp_expr
-          | _ -> Error.type_error (Expr.to_loc e2) "Expected field identifier."
-        in
-
-        (* Resolve before deriving the heap's name: a callee's contract arrives
-           here with the instantiation substitution already applied
-           syntactically, so a manifest field would otherwise get a heap beside
-           the alias rather than beside the field it stands for. *)
-        let* field_name = Rewriter.resolve (Expr.to_qual_ident e2) in
-        let field_heap_name = field_heap_name field_name in
-        let field_heap_qual_ident = QualIdent.from_ident field_heap_name in
-        let field_heap_expr =
-          Expr.mk_var
-            ~typ:(Type.mk_map (Expr.to_loc e2) Type.ref field_type)
-            field_heap_qual_ident
-        in
-
-        let field_heap2_name = field_heap_name2 field_name in
-        let field_heap2_qual_ident = QualIdent.from_ident field_heap2_name in
-        let field_heap2_expr =
-          Expr.mk_var
-            ~typ:(Type.mk_map (Expr.to_loc e2) Type.ref field_type)
-            field_heap2_qual_ident
-        in
-
-        let* (field_heapchunk_operator : qual_ident) =
-          ProgUtils.get_field_utils_comp field_name
-        in
-
-        let* (field_heap_valid_fn : qual_ident) =
-          ProgUtils.get_field_utils_valid field_name
-        in
-
-        let* (field_heap_valid_inhale_fn : qual_ident) =
-          ProgUtils.get_field_utils_valid_inhale field_name
-        in
-
-        let l_var =
-          Type.
-            {
-              var_name = Ident.fresh (Expr.to_loc expr) "l";
-              var_loc = Expr.to_loc expr;
-              var_type = Type.ref;
-              var_const = false;
-              var_ghost = false;
-              var_implicit = false;
-            }
-        in
-
-        let l_expr =
-          Expr.mk_var ~typ:l_var.var_type (QualIdent.from_ident l_var.var_name)
-        in
-
-        let conjunct_idx = next_conjunct_idx () in
-        let* inv_fn_expr, env_actual_exprs =
-          get_or_generate_inv_function ~loc universal_quants conds e1 ~arg_expr:l_expr
-            ~spec_source ~conjunct_idx
-        in
-
-        let inv_exprs =
-          List.mapi univ_vars_list ~f:(fun index _var_decl ->
-              if Int.(List.length univ_vars_list = 1) then inv_fn_expr
-              else Expr.mk_tuple_lookup inv_fn_expr index)
-        in
-
-        (* inhale forall i, j :: { v(i,j) } own(f(i, j), fld, v(i, j))
-         *   ~~>
-         * forall i, j :: { v(i,j) }
-         *  v[
-         *      i <- inv(f(i, j), i, j)#0,
-         *      j <- inv(f(i, j), i, j)#1
-         *  ] (var substitution)
-         *    =
-         *  v(i, j) *)
-        let* forward_trigger_assertions =
-          let inv_fn_qi_opt =
-            match inv_fn_expr with
-            | App (Expr.Var inv_fn_qi, args, _) -> Some inv_fn_qi
-            | _ -> None
-          in
-
-          begin match inv_fn_qi_opt with
-          | None -> Rewriter.return []
-          | Some inv_fn_qi ->
-              let inv_expr =
-                Expr.mk_app ~loc
-                  ~typ:
-                    (Type.mk_prod loc
-                       (List.map univ_vars_list ~f:(fun var_decl -> var_decl.var_type)))
-                  (Expr.Var inv_fn_qi) (e1 :: env_actual_exprs)
-              in
-
-              (* i ~> inv(f(i, j), i, j)#0
-               * j ~> inv(f(i, j), i, j)#1*)
-              let renaming_map =
-                List.foldi univ_vars_list
-                  ~init:(Map.empty (module QualIdent))
-                  ~f:(fun index map var_decl ->
-                    Map.set map
-                      ~key:(QualIdent.from_ident var_decl.var_name)
-                      ~data:
-                        (if Int.(List.length univ_vars_list = 1) then inv_expr
-                         else Expr.mk_tuple_lookup ~loc inv_expr index))
-              in
-
-              Rewriter.return
-                (List.map (List.concat universal_quants.triggers) ~f:(fun trg_term ->
-                     let new_trg_term = Expr.alpha_renaming trg_term renaming_map in
-
-                     Stmt.mk_assume_expr ~loc ~cmnt:"forward_trigger_assertion"
-                       (Expr.mk_binder ~trigs:universal_quants.triggers ~loc
-                          ~typ:Type.bool Forall univ_vars_list
-                          (Expr.mk_impl (Expr.mk_and conds)
-                             (Expr.mk_eq ~loc trg_term new_trg_term)))))
-          end
-        in
-
-        let alpha_renaming_map =
-          List.fold2_exn univ_vars_list inv_exprs
-            ~init:(Map.empty (module QualIdent))
-            ~f:(fun map var_decl expr ->
-              Map.set map ~key:(QualIdent.from_ident var_decl.var_name) ~data:expr)
-        in
-
-        let e1_subst = Expr.alpha_renaming e1 alpha_renaming_map in
-        let e3_subst = Expr.alpha_renaming e3 alpha_renaming_map in
-        let conds_subst =
-          List.map conds ~f:(fun e -> Expr.alpha_renaming e alpha_renaming_map)
-        in
-        let new_trigs =
-          List.map universal_quants.triggers ~f:(fun trgs ->
-              List.map trgs ~f:(fun trg -> Expr.alpha_renaming trg alpha_renaming_map))
-        in
-
-        let havoc_stmt = Stmt.mk_havoc ~loc field_heap2_qual_ident in
-        let assume_stmt =
-          let l_eq_e1_expr = Expr.mk_eq l_expr e1_subst in
-
-          Stmt.mk_assume_expr ~loc
-            ~cmnt:
-              ((match cmnt with None -> "" | Some cmnt -> cmnt ^ "\n")
-              ^ "inhale: "
-              ^ Stdlib.Format.asprintf "%a" Expr.pr
-                  (Expr.mk_binder Forall univ_vars_list
-                     (Expr.mk_impl (Expr.mk_and conds) expr)))
-            (match univ_vars_list with
-            | [] ->
-                Expr.mk_eq ~loc field_heap2_expr
-                  (Expr.mk_ite ~loc
-                     (Expr.mk_and ~loc conds_subst)
-                     (Expr.mk_mapupdate ~loc field_heap_expr e1_subst
-                        (Expr.mk_app ~loc ~typ:field_type
-                           (Expr.Var field_heapchunk_operator)
-                           [ Expr.mk_maplookup ~loc field_heap_expr e1_subst; e3_subst ]))
-                     field_heap_expr)
-            | _ ->
-                Expr.mk_binder
-                  ~trigs:
-                    ([
-                       [ Expr.mk_maplookup ~loc field_heap2_expr l_expr ];
-                       [ Expr.mk_maplookup ~loc field_heap_expr l_expr ];
-                     ]
-                    @ new_trigs)
-                  ~loc ~typ:Type.bool Forall [ l_var ]
-                  (Expr.mk_app ~loc ~typ:Type.bool Expr.Ite
-                     [
-                       (* m1(a,b,c) && l == f1(a, b, c) *)
-                       Expr.mk_and ~loc (l_eq_e1_expr :: conds_subst);
-                       (* field$Heap2[l] == field.comp( field$Heap[l], f2(a, b, c) ) *)
-                       Expr.mk_eq ~loc
-                         (Expr.mk_maplookup ~loc field_heap2_expr e1_subst)
-                         (Expr.mk_app ~loc ~typ:field_type
-                            (Expr.Var field_heapchunk_operator)
-                            [ Expr.mk_maplookup ~loc field_heap_expr l_expr; e3_subst ]);
-                       (* field$Heap2[l] == field$Heap[l] *)
-                       Expr.mk_eq ~loc
-                         (Expr.mk_maplookup ~loc field_heap2_expr l_expr)
-                         (Expr.mk_maplookup ~loc field_heap_expr l_expr);
-                     ]))
-        in
-
-        (* field$Heap := field$Heap2 *)
-        let eq_stmt =
-          Stmt.mk_assign ~loc [ field_heap_expr |> Expr.to_qual_ident ] field_heap2_expr
-        in
-
-        let assume_heap_valid =
-          Stmt.mk_assume_expr ~loc
-            (Expr.mk_app ~loc ~typ:Type.bool (Expr.Var field_heap_valid_inhale_fn)
-               [ field_heap_expr ])
-        in
-
-        let stmts_list =
-          [ havoc_stmt; assume_stmt ] @ forward_trigger_assertions
-          @ [ eq_stmt; assume_heap_valid ]
-        in
-
-        let stmt = Stmt.mk_block_stmt ~loc stmts_list in
-
-        Rewriter.return stmt
-    | App ((AUPred call_qual_ident as constr), token :: au_args, _)
-    | App ((AUPredCommit call_qual_ident as constr), token :: au_args, _) ->
-        let args =
-          match (constr, au_args) with
-          | AUPred _, [ args_tuple ] -> Expr.unfold_tuple args_tuple
-          | AUPredCommit _, [ args_tuple; ret_tuple ] ->
-              Expr.unfold_tuple args_tuple @ [ ret_tuple ]
-          | _ -> unsupported_expr_error expr
-        in
-        let* heap_elem_type_qual_iden = ProgUtils.get_au_utils_rep_type call_qual_ident in
-
-        let heap_elem_type = Type.mk_var heap_elem_type_qual_iden in
-
-        let call_name = call_qual_ident in
-        let au_heap_name = au_heap_name call_name in
-        let au_heap_qual_ident = QualIdent.from_ident au_heap_name in
-        let au_heap_expr =
-          Expr.mk_var ~typ:(Type.mk_map loc Type.ref heap_elem_type) au_heap_qual_ident
-        in
-
-        let au_heap2_name = au_heap_name2 call_name in
-        let au_heap2_qual_ident = QualIdent.from_ident au_heap2_name in
-        let au_heap2_expr =
-          Expr.mk_var ~typ:(Type.mk_map loc Type.ref heap_elem_type) au_heap2_qual_ident
-        in
-
-        let* (au_heapchunk_operator : qual_ident) =
-          ProgUtils.get_au_utils_comp loc call_name
-        in
-
-        let* (au_heap_valid_fn : qual_ident) = ProgUtils.get_au_utils_valid call_name in
-
-        let* (au_heap_valid_inhale_fn : qual_ident) =
-          ProgUtils.get_au_utils_valid_inhale call_name
-        in
-
-        let* au_ra_uncommitted_constr =
-          ProgUtils.au_ra_uncommitted_constr_qual_ident loc call_qual_ident
-        in
-        let* au_ra_committed_constr =
-          ProgUtils.au_ra_committed_constr_qual_ident loc call_qual_ident
-        in
-
-        let havoc_stmt = Stmt.mk_havoc ~loc au_heap2_qual_ident in
-
-        let new_token_var =
-          {
-            Type.var_name = Ident.fresh loc "tok";
-            var_loc = loc;
-            var_type = Type.atomic_token call_name;
-            var_const = false;
-            var_ghost = true;
-            var_implicit = false;
-          }
-        in
-
-        let new_token_expr = Expr.from_var_decl new_token_var in
-
-        let conjunct_idx = next_conjunct_idx () in
-        let* inv_fn_expr, env_actual_exprs =
-          get_or_generate_inv_function ~loc universal_quants conds token
-            ~arg_expr:new_token_expr ~spec_source ~conjunct_idx
-        in
-
-        let inv_exprs =
-          List.mapi univ_vars_list ~f:(fun index var_decl ->
-              if Int.(List.length univ_vars_list = 1) then inv_fn_expr
-              else Expr.mk_tuple_lookup inv_fn_expr index)
-        in
-
-        (* inhale forall i, j :: { v(i,j) } AUPred(proc, gamma(i,j), (a_1, ... a_k)(i, j))
-         *   ~~>
-         * forall i, j :: { v(i,j) }
-         *  (a_1, ... a_k)[
-         *      i <- inv(f(i, j), i, j)#0,
-         *      j <- inv(f(i, j), i, j)#1
-         *  ] (var substitution)
-         *    =
-         *  (a_1, ... a_k)(i, j) *)
-        let* forward_trigger_assertions =
-          let inv_fn_qi_opt =
-            match inv_fn_expr with
-            | App (Expr.Var inv_fn_qi, args, _) -> Some inv_fn_qi
-            | _ -> None
-          in
-
-          begin match inv_fn_qi_opt with
-          | None -> Rewriter.return []
-          | Some inv_fn_qi ->
-              let inv_expr =
-                Expr.mk_app ~loc
-                  ~typ:
-                    (Type.mk_prod loc
-                       (List.map univ_vars_list ~f:(fun var_decl -> var_decl.var_type)))
-                  (Expr.Var inv_fn_qi) (token :: env_actual_exprs)
-              in
-
-              (* i ~> inv(f(i, j), i, j)#0
-               * j ~> inv(f(i, j), i, j)#1*)
-              let renaming_map =
-                List.foldi univ_vars_list
-                  ~init:(Map.empty (module QualIdent))
-                  ~f:(fun index map var_decl ->
-                    Map.set map
-                      ~key:(QualIdent.from_ident var_decl.var_name)
-                      ~data:
-                        (if Int.(List.length univ_vars_list = 1) then inv_expr
-                         else Expr.mk_tuple_lookup ~loc inv_expr index))
-              in
-
-              Rewriter.return
-                (List.map (List.concat universal_quants.triggers) ~f:(fun trg_term ->
-                     let new_trg_term = Expr.alpha_renaming trg_term renaming_map in
-
-                     Stmt.mk_assume_expr ~loc ~cmnt:"forward_trigger_assertion"
-                       (Expr.mk_binder ~trigs:universal_quants.triggers ~loc
-                          ~typ:Type.bool Forall univ_vars_list
-                          (Expr.mk_impl (Expr.mk_and conds)
-                             (Expr.mk_eq ~loc trg_term new_trg_term)))))
-          end
-        in
-
-        let alpha_renaming_map =
-          List.fold2_exn univ_vars_list inv_exprs
-            ~init:(Map.empty (module QualIdent))
-            ~f:(fun map var_decl expr ->
-              Map.set map ~key:(QualIdent.from_ident var_decl.var_name) ~data:expr)
-        in
-
-        let token_subst = Expr.alpha_renaming token alpha_renaming_map in
-        let args_subst =
-          List.map args ~f:(fun e -> Expr.alpha_renaming e alpha_renaming_map)
-        in
-        let conds_subst =
-          List.map conds ~f:(fun e -> Expr.alpha_renaming e alpha_renaming_map)
-        in
-        let new_trigs =
-          List.map universal_quants.triggers ~f:(fun trgs ->
-              List.map trgs ~f:(fun trg -> Expr.alpha_renaming trg alpha_renaming_map))
-        in
-
-        let assume_stmt =
-          let token_var_eq_given_token = Expr.mk_eq new_token_expr token_subst in
-
-          let new_chunk =
-            match constr with
-            | AUPred _ ->
-                Expr.mk_app ~loc ~typ:heap_elem_type
-                  (Expr.DataConstr au_ra_uncommitted_constr)
-                  [ Expr.mk_tuple args_subst ]
-            | AUPredCommit _ ->
-                let ret_val = List.last_exn args_subst in
-                let call_args = List.drop_last_exn args_subst in
-
-                Expr.mk_app ~loc ~typ:heap_elem_type
-                  (Expr.DataConstr au_ra_committed_constr)
-                  [ Expr.mk_tuple call_args; ret_val ]
-            | _ ->
-                Error.internal_error loc
-                  "expected an atomic-update predicate expression (AUPred or \
-                   AUPredCommit)"
-          in
-
-          Stmt.mk_assume_expr ~loc
-            ~cmnt:
-              ((match cmnt with None -> "" | Some cmnt -> cmnt)
-              ^ "\ninhale: "
-              ^ Stdlib.Format.asprintf "%a" Expr.pr
-                  (Expr.mk_binder Forall univ_vars_list
-                     (Expr.mk_impl (Expr.mk_and conds) expr)))
-            (match univ_vars_list with
-            | [] ->
-                Expr.mk_eq ~loc au_heap2_expr
-                  (Expr.mk_ite ~loc
-                     (Expr.mk_and ~loc conds_subst)
-                     (Expr.mk_mapupdate ~loc au_heap_expr token_subst
-                        (Expr.mk_app ~loc ~typ:heap_elem_type
-                           (Expr.Var au_heapchunk_operator)
-                           [ Expr.mk_maplookup ~loc au_heap_expr token_subst; new_chunk ]))
-                     au_heap_expr)
-            | _ ->
-                Expr.mk_binder
-                  ~trigs:
-                    ([
-                       [ Expr.mk_maplookup ~loc au_heap2_expr new_token_expr ];
-                       [ Expr.mk_maplookup ~loc au_heap_expr new_token_expr ];
-                     ]
-                    @ new_trigs)
-                  ~loc ~typ:Type.bool Forall [ new_token_var ]
-                  (Expr.mk_app ~loc ~typ:Type.bool Expr.Ite
-                     [
-                       (* m1(a,b,c) && l == f1(a, b, c) *)
-                       Expr.mk_and ~loc (token_var_eq_given_token :: conds_subst);
-                       (* au$Heap2[l] == field.comp( field$Heap[l], f2(a, b, c) ) *)
-                       Expr.mk_eq ~loc
-                         (Expr.mk_maplookup ~loc au_heap2_expr token_subst)
-                         (Expr.mk_app ~loc ~typ:heap_elem_type
-                            (Expr.Var au_heapchunk_operator)
-                            [
-                              Expr.mk_maplookup ~loc au_heap_expr new_token_expr;
-                              new_chunk;
-                            ]);
-                       (* au$Heap2[l] == au$Heap[l] *)
-                       Expr.mk_eq ~loc
-                         (Expr.mk_maplookup ~loc au_heap2_expr new_token_expr)
-                         (Expr.mk_maplookup ~loc au_heap_expr new_token_expr);
-                     ]))
-        in
-
-        (* au$Heap := au$Heap2 *)
-        let eq_stmt =
-          Stmt.mk_assign ~loc [ au_heap_expr |> Expr.to_qual_ident ] au_heap2_expr
-        in
-
-        let assume_heap_valid =
-          Stmt.mk_assume_expr ~loc
-            (Expr.mk_app ~loc ~typ:Type.bool (Expr.Var au_heap_valid_inhale_fn)
-               [ au_heap_expr ])
-        in
-
-        (* let* injectivity_assertion =
-          generate_injectivity_assertions ~loc universal_quants conds token
-        in *)
-        let stmts_list =
-          match univ_quants_list with [] -> [] | _ -> [ (* injectivity_assertion *) ]
-        in
-
-        let stmts_list =
-          stmts_list @ [ havoc_stmt; assume_stmt ] @ forward_trigger_assertions
-          @ [ eq_stmt; assume_heap_valid ]
-        in
-
-        let stmt = Stmt.mk_block_stmt ~loc stmts_list in
-
-        Rewriter.return stmt
-    | e -> (
-        let* is_e_pure = ProgUtils.is_expr_pure e in
-        if is_e_pure then
-          let body_expr =
-            match conds with [] -> e | _ -> Expr.mk_impl (Expr.mk_and conds) e
-          in
-          let assume_expr =
-            Expr.mk_binder ~loc ~typ:Type.bool ~trigs:universal_quants.triggers Forall
-              (List.map univ_quants_list ~f:(fun (_, v_d) -> v_d))
-              body_expr
-          in
-          Rewriter.return
-            (Stmt.mk_assume_expr ~loc
-               ~cmnt:
-                 ((match cmnt with None -> "" | Some cmnt -> cmnt)
-                 ^ "\ninhale: "
-                 ^ Stdlib.Format.asprintf "%a" Expr.pr
-                     (Expr.mk_binder Forall univ_vars_list
-                        (Expr.mk_impl (Expr.mk_and conds) expr)))
-               assume_expr)
-        else
-          match e with
-          | App (Var qual_ident, args, _) -> (
-              let* symbol = Rewriter.find qual_ident in
-              match Rewriter.Symbol.orig_symbol symbol with
-              | CallDef c
-                when Poly.(c.call_decl.call_decl_kind = Invariant)
-                     && not (List.is_empty univ_vars_list) ->
-                  let _ = next_conjunct_idx () in
-                  let comment =
-                    (match cmnt with None -> "" | Some cmnt -> cmnt)
-                    ^ "\ninhale: "
-                    ^ Stdlib.Format.asprintf "%a" Expr.pr
-                        (Expr.mk_binder Forall univ_vars_list
-                           (Expr.mk_impl (Expr.mk_and conds) expr))
-                  in
-                  inhale_iterated_invariant ~loc ~comment universal_quants conds c
-                    qual_ident args
-              | CallDef c
-                when Poly.(
-                       c.call_decl.call_decl_kind = Pred
-                       || c.call_decl.call_decl_kind = Invariant) ->
-                  let* heap_elem_type_qual_iden =
-                    ProgUtils.get_pred_utils_rep_type qual_ident
-                  in
-
-                  let heap_elem_type = Type.mk_var heap_elem_type_qual_iden in
-
-                  let pred_name = qual_ident in
-                  let pred_heap_name = pred_heap_name pred_name in
-                  let pred_heap_qual_ident = QualIdent.from_ident pred_heap_name in
-                  let pred_heap_expr =
-                    Expr.mk_var
-                      ~typ:(Type.mk_map loc Type.ref heap_elem_type)
-                      pred_heap_qual_ident
-                  in
-
-                  let pred_heap2_name = pred_heap_name2 pred_name in
-                  let pred_heap2_qual_ident = QualIdent.from_ident pred_heap2_name in
-                  let pred_heap2_expr =
-                    Expr.mk_var
-                      ~typ:(Type.mk_map loc Type.ref heap_elem_type)
-                      pred_heap2_qual_ident
-                  in
-
-                  let* (pred_heapchunk_operator : qual_ident) =
-                    ProgUtils.get_pred_utils_comp pred_name
-                  in
-
-                  let* (pred_heap_valid_fn : qual_ident) =
-                    ProgUtils.get_pred_utils_valid pred_name
-                  in
-
-                  let* (pred_heap_valid_inhale_fn : qual_ident) =
-                    ProgUtils.get_pred_utils_valid_inhale loc pred_name
-                  in
-
-                  let* pred_in_types = ProgUtils.pred_in_types qual_ident in
-
-                  let* pred_ra_constr =
-                    ProgUtils.pred_ra_constr_qual_ident loc qual_ident
-                  in
-
-                  let in_vars =
-                    List.map pred_in_types ~f:(fun tp ->
-                        {
-                          Type.var_name = Ident.fresh loc "in";
-                          var_loc = Expr.to_loc e;
-                          var_type = tp |> Type.set_ghost false;
-                          var_const = false;
-                          var_ghost = false;
-                          var_implicit = false;
-                        })
-                  in
-
-                  let in_vars_exprs =
-                    List.map in_vars ~f:(fun v -> Expr.from_var_decl v)
-                  in
-                  let in_vars_tuple = Expr.mk_tuple in_vars_exprs in
-
-                  let actual_arg_in_exprs = List.take args (List.length pred_in_types) in
-                  let actual_arg_out_exprs = List.drop args (List.length pred_in_types) in
-
-                  let conjunct_idx = next_conjunct_idx () in
-                  let* inv_fn_expr, env_actual_exprs =
-                    get_or_generate_inv_function ~loc universal_quants conds
-                      (Expr.mk_tuple actual_arg_in_exprs)
-                      ~arg_expr:in_vars_tuple ~spec_source ~conjunct_idx
-                  in
-
-                  let inv_exprs =
-                    List.mapi univ_vars_list ~f:(fun index var_decl ->
-                        if Int.(List.length univ_vars_list = 1) then inv_fn_expr
-                        else Expr.mk_tuple_lookup inv_fn_expr index)
-                  in
-
-                  (* inhale forall i, j :: { v(i,j) } pred(ins(i, j); outs(i, j))
-                   *   ~~>
-                   * forall i, j :: { v(i,j) }
-                   *  outs[
-                   *      i <- inv(f(i, j), i, j)#0,
-                   *      j <- inv(f(i, j), i, j)#1
-                   *  ] (var substitution)
-                   *    =
-                   *  outs(i, j) *)
-                  let* forward_trigger_assertions =
-                    let inv_fn_qi_opt =
-                      match inv_fn_expr with
-                      | App (Expr.Var inv_fn_qi, args, _) -> Some inv_fn_qi
-                      | _ -> None
-                    in
-
-                    begin match inv_fn_qi_opt with
-                    | None -> Rewriter.return []
-                    | Some inv_fn_qi ->
-                        let inv_expr =
-                          Expr.mk_app ~loc
-                            ~typ:
-                              (Type.mk_prod loc
-                                 (List.map univ_vars_list ~f:(fun var_decl ->
-                                      var_decl.var_type)))
-                            (Expr.Var inv_fn_qi)
-                            (Expr.mk_tuple actual_arg_in_exprs :: env_actual_exprs)
-                        in
-
-                        (* i ~> inv(f(i, j), i, j)#0
-                         * j ~> inv(f(i, j), i, j)#1*)
-                        let renaming_map =
-                          List.foldi univ_vars_list
-                            ~init:(Map.empty (module QualIdent))
-                            ~f:(fun index map var_decl ->
-                              Map.set map
-                                ~key:(QualIdent.from_ident var_decl.var_name)
-                                ~data:
-                                  (if Int.(List.length univ_vars_list = 1) then inv_expr
-                                   else Expr.mk_tuple_lookup ~loc inv_expr index))
-                        in
-
-                        Rewriter.return
-                          (List.map (List.concat universal_quants.triggers)
-                             ~f:(fun trg_term ->
-                               let new_trg_term =
-                                 Expr.alpha_renaming trg_term renaming_map
-                               in
-
-                               Stmt.mk_assume_expr ~loc ~cmnt:"forward_trigger_assertion"
-                                 (Expr.mk_binder ~trigs:universal_quants.triggers ~loc
-                                    ~typ:Type.bool Forall univ_vars_list
-                                    (Expr.mk_impl (Expr.mk_and conds)
-                                       (Expr.mk_eq ~loc trg_term new_trg_term)))))
-                    end
-                  in
-
-                  let alpha_renaming_map =
-                    List.fold2_exn univ_vars_list inv_exprs
-                      ~init:(Map.empty (module QualIdent))
-                      ~f:(fun map var_decl expr ->
-                        Map.set map
-                          ~key:(QualIdent.from_ident var_decl.var_name)
-                          ~data:expr)
-                  in
-
-                  let actual_arg_in_exprs_subst =
-                    List.map actual_arg_in_exprs ~f:(fun e ->
-                        Expr.alpha_renaming e alpha_renaming_map)
-                  in
-                  let actual_arg_in_exprs_subst_tuple =
-                    Expr.mk_tuple actual_arg_in_exprs_subst
-                  in
-                  let actual_arg_out_exprs_subst =
-                    List.map actual_arg_out_exprs ~f:(fun e ->
-                        Expr.alpha_renaming e alpha_renaming_map)
-                  in
-                  let conds_subst =
-                    List.map conds ~f:(fun e -> Expr.alpha_renaming e alpha_renaming_map)
-                  in
-                  let new_trigs =
-                    List.map universal_quants.triggers ~f:(fun trgs ->
-                        List.map trgs ~f:(fun trg ->
-                            Expr.alpha_renaming trg alpha_renaming_map))
-                  in
-
-                  let havoc_stmt = Stmt.mk_havoc ~loc pred_heap2_qual_ident in
-
-                  let assume_stmt =
-                    let in_vars_eq_args =
-                      Expr.mk_eq in_vars_tuple actual_arg_in_exprs_subst_tuple
-                    in
-
-                    let new_chunk =
-                      ResourceDescriptor.predicate_chunk ~loc c.call_decl.call_decl_kind
-                        heap_elem_type pred_ra_constr actual_arg_out_exprs_subst
-                    in
-
-                    Stmt.mk_assume_expr ~loc
-                      ~cmnt:
-                        ((match cmnt with None -> "" | Some cmnt -> cmnt)
-                        ^ "\ninhale: "
-                        ^ Stdlib.Format.asprintf "%a" Expr.pr
-                            (Expr.mk_binder Forall univ_vars_list
-                               (Expr.mk_impl (Expr.mk_and conds) expr)))
-                      (match univ_vars_list with
-                      | [] ->
-                          Expr.mk_eq ~loc pred_heap2_expr
-                            (Expr.mk_ite ~loc
-                               (Expr.mk_and ~loc conds_subst)
-                               (Expr.mk_mapupdate ~loc pred_heap_expr
-                                  actual_arg_in_exprs_subst_tuple
-                                  (Expr.mk_app ~loc ~typ:heap_elem_type
-                                     (Expr.Var pred_heapchunk_operator)
-                                     [
-                                       Expr.mk_maplookup ~loc pred_heap_expr
-                                         actual_arg_in_exprs_subst_tuple;
-                                       new_chunk;
-                                     ]))
-                               pred_heap_expr)
-                      | _ ->
-                          Expr.mk_binder
-                            ~trigs:
-                              ([
-                                 [ Expr.mk_maplookup ~loc pred_heap2_expr in_vars_tuple ];
-                                 [ Expr.mk_maplookup ~loc pred_heap_expr in_vars_tuple ];
-                               ]
-                              @ new_trigs)
-                            ~loc ~typ:Type.bool Forall in_vars
-                            (Expr.mk_app ~loc ~typ:Type.bool Expr.Ite
-                               [
-                                 (* m1(a,b,c) && l == f1(a, b, c) *)
-                                 Expr.mk_and ~loc (in_vars_eq_args :: conds_subst);
-                                 (* pred$Heap2[l] == field.comp( field$Heap[l], f2(a, b, c) ) *)
-                                 Expr.mk_eq ~loc
-                                   (Expr.mk_maplookup ~loc pred_heap2_expr
-                                      actual_arg_in_exprs_subst_tuple)
-                                   (Expr.mk_app ~loc ~typ:heap_elem_type
-                                      (Expr.Var pred_heapchunk_operator)
-                                      [
-                                        Expr.mk_maplookup ~loc pred_heap_expr
-                                          in_vars_tuple;
-                                        new_chunk;
-                                      ]);
-                                 (* pred$Heap2[l] == pred$Heap[l] *)
-                                 Expr.mk_eq ~loc
-                                   (Expr.mk_maplookup ~loc pred_heap2_expr in_vars_tuple)
-                                   (Expr.mk_maplookup ~loc pred_heap_expr in_vars_tuple);
-                               ]))
-                  in
-
-                  (* pred$Heap := pred$Heap2 *)
-                  let eq_stmt =
-                    Stmt.mk_assign ~loc
-                      [ pred_heap_expr |> Expr.to_qual_ident ]
-                      pred_heap2_expr
-                  in
-
-                  let assume_heap_valid =
-                    Stmt.mk_assume_expr ~loc
-                      (Expr.mk_app ~loc ~typ:Type.bool
-                         (Expr.Var pred_heap_valid_inhale_fn) [ pred_heap_expr ])
-                  in
-
-                  (* let* injectivity_assertion =
-                    generate_injectivity_assertions ~loc universal_quants conds
-                      (Expr.mk_tuple actual_arg_in_exprs)
-                  in *)
-                  let stmts_list =
-                    match univ_quants_list with
-                    | [] -> []
-                    | _ -> [ (* injectivity_assertion *) ]
-                  in
-
-                  let stmts_list =
-                    stmts_list @ [ havoc_stmt; assume_stmt ] @ forward_trigger_assertions
-                    @ [ eq_stmt; assume_heap_valid ]
-                  in
-
-                  let stmt = Stmt.mk_block_stmt ~loc stmts_list in
-
-                  Rewriter.return stmt
-              | _ -> Error.internal_error loc "expected a predicate definition")
-          | _ ->
-              (* Logs.debug (fun m -> m "TrnslInhale.trnsl_inhale_a0: unknown inhale expr"); *)
-              unsupported_expr_error expr)
+    let* is_pure = ProgUtils.is_expr_pure expr in
+    if is_pure then
+      let body_expr =
+        match conds with [] -> expr | _ -> Expr.mk_impl (Expr.mk_and conds) expr
+      in
+      Rewriter.return
+        (Stmt.mk_assume_expr ~loc
+           ~cmnt:(QuantifiedTransfer.comment ?cmnt "inhale" universal_quants conds expr)
+           (Expr.mk_binder ~loc ~typ:Type.bool ~trigs:universal_quants.triggers Forall
+              (List.map universal_quants.univ_vars ~f:snd)
+              body_expr))
+    else
+      let* atom = ResourceDescriptor.decode expr in
+      match atom with
+      | Some atom ->
+          let conjunct_idx = next_conjunct_idx () in
+          QuantifiedTransfer.translate ?cmnt ?spec_error ?spec_source ~loc ~conjunct_idx
+            Inhale universal_quants conds expr atom
+      | None -> unsupported_expr_error expr
 
   let rec trnsl_assume_expr ?cmnt ?spec_error ?spec_source ~loc (expr : expr) :
       Stmt.t Rewriter.t =
@@ -2231,208 +1627,22 @@ module TrnslInhale = struct
       (universal_quants : universal_quants) (conds : conditions) (expr : expr) :
       Stmt.t Rewriter.t =
     let open Rewriter.Syntax in
-    let univ_quants_list = universal_quants.univ_vars in
-    let univ_vars_list = List.map univ_quants_list ~f:(fun (var, var_decl) -> var_decl) in
     let* is_pure = ProgUtils.is_expr_pure expr in
-    match expr with
-    | App (Own, [ e1; e2; e3 ], _) ->
-        (* forall a, b, c :: m1(a, b, c) ==> own(f1(a, b, c), field, f2(a, b, c))
-
-           ===>
-
-           assert forall a, b, c :: m1(a,b,c) ==>
-                 heapChunkCompare ( field$Heap[l], f2(a, b, c) )
-        *)
-        let field_type =
-          match Expr.to_type e2 with
-          | App (Fld, [ tp_expr ], _) -> tp_expr
-          | _ -> Error.type_error (Expr.to_loc e2) "Expected field identifier."
-        in
-
-        (* Resolve before deriving the heap's name: a callee's contract arrives
-           here with the instantiation substitution already applied
-           syntactically, so a manifest field would otherwise get a heap beside
-           the alias rather than beside the field it stands for. *)
-        let* field_name = Rewriter.resolve (Expr.to_qual_ident e2) in
-        let field_heap_name = field_heap_name field_name in
-        let field_heap_qual_ident = QualIdent.from_ident field_heap_name in
-        let field_heap_expr =
-          Expr.mk_var
-            ~typ:(Type.mk_map (Expr.to_loc e2) Type.ref field_type)
-            field_heap_qual_ident
-        in
-
-        let* (field_heapchunk_operator : qual_ident) =
-          ProgUtils.get_field_utils_heapchunk_compare field_name
-        in
-
-        let* (field_heap_valid_fn : qual_ident) =
-          ProgUtils.get_field_utils_valid field_name
-        in
-
-        let assume_stmt =
-          Stmt.mk_assume_expr ~loc
-            ~cmnt:
-              ((match cmnt with None -> "" | Some cmnt -> cmnt ^ "\n")
-              ^ "assume: "
-              ^ Stdlib.Format.asprintf "%a" Expr.pr
-                  (Expr.mk_binder Forall univ_vars_list
-                     (Expr.mk_impl (Expr.mk_and conds) expr)))
-            (Expr.mk_binder ~loc ~typ:Type.bool Forall univ_vars_list
-               (Expr.mk_impl ~loc (Expr.mk_and ~loc conds)
-                  (Expr.mk_app ~loc ~typ:Type.bool (Expr.Var field_heapchunk_operator)
-                     [ Expr.mk_maplookup ~loc field_heap_expr e1; e3 ])))
-        in
-
-        Rewriter.return assume_stmt
-    | App ((AUPred call_qual_ident as constr), token :: au_args, _)
-    | App ((AUPredCommit call_qual_ident as constr), token :: au_args, _) ->
-        let args =
-          match (constr, au_args) with
-          | AUPred _, [ args_tuple ] -> Expr.unfold_tuple args_tuple
-          | AUPredCommit _, [ args_tuple; ret_tuple ] ->
-              Expr.unfold_tuple args_tuple @ [ ret_tuple ]
-          | _ ->
-              (* Logs.debug(fun m -> m "TrnslInhale.trnsl_assume_a0: could not compute args"); *)
-              unsupported_expr_error expr
-        in
-        let* () =
-          Rewriter.Logs.debug (fun printers m ->
-              m "HeapsExplicitTrnsl.Trnslassume.trnsl_assume_a0: expr: %a"
-                printers.pr_expr expr)
-        in
-        let loc = Expr.to_loc expr in
-        let* heap_elem_type_qual_iden = ProgUtils.get_au_utils_rep_type call_qual_ident in
-
-        let heap_elem_type = Type.mk_var heap_elem_type_qual_iden in
-
-        let call_name = call_qual_ident in
-        let au_heap_name = au_heap_name call_name in
-        let au_heap_qual_ident = QualIdent.from_ident au_heap_name in
-        let au_heap_expr =
-          Expr.mk_var ~typ:(Type.mk_map loc Type.ref heap_elem_type) au_heap_qual_ident
-        in
-
-        let* (au_heapchunk_operator : qual_ident) =
-          ProgUtils.get_au_utils_heapchunk_compare call_name
-        in
-
-        let* au_ra_uncommitted_constr =
-          ProgUtils.au_ra_uncommitted_constr_qual_ident loc call_qual_ident
-        in
-        let* au_ra_committed_constr =
-          ProgUtils.au_ra_committed_constr_qual_ident loc call_qual_ident
-        in
-
-        let assume_stmt =
-          let new_chunk =
-            match constr with
-            | AUPred _ ->
-                Expr.mk_app ~loc ~typ:heap_elem_type
-                  (Expr.DataConstr au_ra_uncommitted_constr)
-                  [ Expr.mk_tuple args ]
-            | AUPredCommit _ ->
-                let ret_val = List.last_exn args in
-                let call_args = List.drop_last_exn args in
-
-                Expr.mk_app ~loc ~typ:heap_elem_type
-                  (Expr.DataConstr au_ra_committed_constr)
-                  [ Expr.mk_tuple call_args; ret_val ]
-            | _ ->
-                Error.internal_error loc
-                  "expected an atomic-update predicate expression (AUPred or \
-                   AUPredCommit)"
-          in
-
-          Stmt.mk_assume_expr ~loc
-            ~cmnt:
-              ((match cmnt with None -> "" | Some cmnt -> cmnt)
-              ^ "\nassume: "
-              ^ Stdlib.Format.asprintf "%a" Expr.pr
-                  (Expr.mk_binder Forall univ_vars_list
-                     (Expr.mk_impl (Expr.mk_and conds) expr)))
-            (Expr.mk_binder ~loc ~typ:Type.bool Forall univ_vars_list
-               (Expr.mk_impl ~loc (Expr.mk_and ~loc conds)
-                  (Expr.mk_app ~loc ~typ:Type.bool (Expr.Var au_heapchunk_operator)
-                     [ Expr.mk_maplookup ~loc au_heap_expr token; new_chunk ])))
-        in
-
-        Rewriter.return assume_stmt
-    | e when is_pure ->
-        let body_expr =
-          match conds with [] -> e | _ -> Expr.mk_impl (Expr.mk_and conds) e
-        in
-        let assume_expr =
-          Expr.mk_binder ~loc ~typ:Type.bool ~trigs:universal_quants.triggers Forall
-            (List.map univ_quants_list ~f:(fun (_, v_d) -> v_d))
-            body_expr
-        in
-        Rewriter.return
-          (Stmt.mk_assume_expr ~loc
-             ~cmnt:
-               ((match cmnt with None -> "" | Some cmnt -> cmnt)
-               ^ "\nassume: "
-               ^ Stdlib.Format.asprintf "%a" Expr.pr
-                   (Expr.mk_binder Forall univ_vars_list
-                      (Expr.mk_impl (Expr.mk_and conds) expr)))
-             assume_expr)
-    | App (Var qual_ident, args, _) ->
-        let* symbol = Rewriter.find qual_ident in
-        let c =
-          match Rewriter.Symbol.orig_symbol symbol with
-          | CallDef c -> c
-          | symbol ->
-              Error.type_error (QualIdent.to_loc qual_ident)
-                (Printf.sprintf "Expected callable but found %s" (Symbol.kind symbol))
-        in
-        let* heap_elem_type_qual_iden = ProgUtils.get_pred_utils_rep_type qual_ident in
-
-        let heap_elem_type = Type.mk_var heap_elem_type_qual_iden in
-
-        let pred_name = qual_ident in
-        let pred_heap_name = pred_heap_name pred_name in
-        let pred_heap_qual_ident = QualIdent.from_ident pred_heap_name in
-        let pred_heap_expr =
-          Expr.mk_var ~typ:(Type.mk_map loc Type.ref heap_elem_type) pred_heap_qual_ident
-        in
-
-        let* (pred_heapchunk_operator : qual_ident) =
-          ProgUtils.get_pred_utils_heapchunk_compare pred_name
-        in
-
-        let input_count = List.length c.call_decl.call_decl_formals in
-
-        let* pred_ra_constr = ProgUtils.pred_ra_constr_qual_ident loc qual_ident in
-
-        let assume_stmt =
-          let new_chunk =
-            ResourceDescriptor.predicate_chunk ~loc c.call_decl.call_decl_kind
-              heap_elem_type pred_ra_constr (List.drop args input_count)
-          in
-
-          Stmt.mk_assume_expr ~loc
-            ~cmnt:
-              ((match cmnt with None -> "" | Some cmnt -> cmnt)
-              ^ "\nassume: "
-              ^ Stdlib.Format.asprintf "%a" Expr.pr
-                  (Expr.mk_binder Forall univ_vars_list
-                     (Expr.mk_impl (Expr.mk_and conds) expr)))
-            (Expr.mk_binder ~loc ~typ:Type.bool Forall univ_vars_list
-               (Expr.mk_impl ~loc
-                  (* m1(a,b,c) && l == f1(a, b, c) *)
-                  (Expr.mk_and ~loc conds)
-                  (* pred$Heap2[l] == field.comp( field$Heap[l], f2(a, b, c) ) *)
-                  (Expr.mk_app ~loc ~typ:Type.bool (Expr.Var pred_heapchunk_operator)
-                     [
-                       Expr.mk_maplookup ~loc pred_heap_expr
-                         (Expr.mk_tuple (List.take args input_count));
-                       new_chunk;
-                     ])))
-        in
-        Rewriter.return assume_stmt
-    | _ ->
-        (* Logs.debug(fun m -> m "TrnslInhale.trnsl_assume_a0: unknown expr"); *)
-        unsupported_expr_error expr
+    if is_pure then
+      let body_expr =
+        match conds with [] -> expr | _ -> Expr.mk_impl (Expr.mk_and conds) expr
+      in
+      Rewriter.return
+        (Stmt.mk_assume_expr ~loc
+           ~cmnt:(QuantifiedTransfer.comment ?cmnt "assume" universal_quants conds expr)
+           (Expr.mk_binder ~loc ~typ:Type.bool ~trigs:universal_quants.triggers Forall
+              (List.map universal_quants.univ_vars ~f:snd)
+              body_expr))
+    else
+      let* atom = ResourceDescriptor.decode expr in
+      match atom with
+      | Some atom -> QuantifiedTransfer.assume ?cmnt ~loc universal_quants conds expr atom
+      | None -> unsupported_expr_error expr
 end
 
 module TrnslExhale = struct
@@ -2474,811 +1684,28 @@ module TrnslExhale = struct
       (universal_quants : universal_quants) (conds : conditions) (expr : expr) :
       Stmt.t Rewriter.t =
     let open Rewriter.Syntax in
-    let univ_quants_list = universal_quants.univ_vars in
-    let univ_vars_list = List.map univ_quants_list ~f:(fun (var, var_decl) -> var_decl) in
-
-    match expr with
-    | App (Own, [ e1; e2; e3 ], _) ->
-        (* forall a, b, c :: m1(a, b, c) ==> own(f1(a, b, c), field, f2(a, b, c))
-
-           ===>
-
-           // asserting injectivity of functions
-           assert forall a, b, c, a', b', c' :: m1(a, b, c) && m1(a', b', c') ==> f1(a, b, c) == f1(a', b', c') ==> (a == a' && b == b' && c == c')
-
-           havoc(field$Heap2);
-
-           assert forall l: Ref ::
-             m1(inv(l)#0, inv(l)#1, inv(l)#2) && l == f1(inv(l)#0, inv(l)#1, inv(l)#2) ?
-                 field$Heap2[l] == field.frame( field$Heap[l], f2(a, b, c) ) :
-               field$Heap2[l] == field$Heap[l]
-
-           field$Heap := field$Heap2
-           assert field.valid(field$Heap)
-        *)
-        let field_type =
-          match Expr.to_type e2 with
-          | App (Fld, [ tp_expr ], _) -> tp_expr
-          | _ -> Error.type_error (Expr.to_loc e2) "Expected field identifier."
-        in
-
-        (* Resolve before deriving the heap's name: a callee's contract arrives
-           here with the instantiation substitution already applied
-           syntactically, so a manifest field would otherwise get a heap beside
-           the alias rather than beside the field it stands for. *)
-        let* field_name = Rewriter.resolve (Expr.to_qual_ident e2) in
-        let field_heap_name = field_heap_name field_name in
-        let field_heap_qual_ident = QualIdent.from_ident field_heap_name in
-        let field_heap_expr =
-          Expr.mk_var
-            ~typ:(Type.mk_map (Expr.to_loc e2) Type.ref field_type)
-            field_heap_qual_ident
-        in
-
-        let field_heap2_name = field_heap_name2 field_name in
-        let field_heap2_qual_ident = QualIdent.from_ident field_heap2_name in
-        let field_heap2_expr =
-          Expr.mk_var
-            ~typ:(Type.mk_map (Expr.to_loc e2) Type.ref field_type)
-            field_heap2_qual_ident
-        in
-
-        let* (field_heapchunk_operator : qual_ident) =
-          ProgUtils.get_field_utils_frame field_name
-        in
-
-        let* (field_heap_valid_fn : qual_ident) =
-          ProgUtils.get_field_utils_valid field_name
-        in
-
-        let l_var =
-          Type.
-            {
-              var_name = Ident.fresh (Expr.to_loc expr) "l";
-              var_loc = Expr.to_loc expr;
-              var_type = Type.ref;
-              var_const = false;
-              var_ghost = false;
-              var_implicit = false;
-            }
-        in
-
-        let l_expr =
-          Expr.mk_var ~typ:l_var.var_type (QualIdent.from_ident l_var.var_name)
-        in
-
-        let conjunct_idx = next_conjunct_idx () in
-        let* inv_fn_expr, env_actual_exprs =
-          get_or_generate_inv_function ~loc universal_quants conds e1 ~arg_expr:l_expr
-            ~spec_source ~conjunct_idx
-        in
-
-        let inv_exprs =
-          List.mapi univ_vars_list ~f:(fun index var_decl ->
-              if Int.(List.length univ_vars_list = 1) then inv_fn_expr
-              else Expr.mk_tuple_lookup inv_fn_expr index)
-        in
-
-        (* exhale forall i, j :: { v(i,j) } own(f(i, j), fld, v(i, j))
-         *   ~~>
-         * forall i, j :: { v(i,j) }
-         *  v[
-         *      i <- inv(f(i, j), i, j)#0,
-         *      j <- inv(f(i, j), i, j)#1
-         *  ] (var substitution)
-         *    =
-         *  v(i, j) *)
-        let* forward_trigger_assertions =
-          let inv_fn_qi_opt =
-            match inv_fn_expr with
-            | App (Expr.Var inv_fn_qi, args, _) -> Some inv_fn_qi
-            | _ -> None
-          in
-
-          begin match inv_fn_qi_opt with
-          | None -> Rewriter.return []
-          | Some inv_fn_qi ->
-              let inv_expr =
-                Expr.mk_app ~loc
-                  ~typ:
-                    (Type.mk_prod loc
-                       (List.map univ_vars_list ~f:(fun var_decl -> var_decl.var_type)))
-                  (Expr.Var inv_fn_qi) (e1 :: env_actual_exprs)
-              in
-
-              (* i ~> inv(f(i, j), i, j)#0
-               * j ~> inv(f(i, j), i, j)#1*)
-              let renaming_map =
-                List.foldi univ_vars_list
-                  ~init:(Map.empty (module QualIdent))
-                  ~f:(fun index map var_decl ->
-                    Map.set map
-                      ~key:(QualIdent.from_ident var_decl.var_name)
-                      ~data:
-                        (if Int.(List.length univ_vars_list = 1) then inv_expr
-                         else Expr.mk_tuple_lookup ~loc inv_expr index))
-              in
-
-              Rewriter.return
-                (List.map (List.concat universal_quants.triggers) ~f:(fun trg_term ->
-                     let new_trg_term = Expr.alpha_renaming trg_term renaming_map in
-
-                     Stmt.mk_assume_expr ~loc ~cmnt:"forward_trigger_assertion"
-                       (Expr.mk_binder ~trigs:universal_quants.triggers ~loc
-                          ~typ:Type.bool Forall univ_vars_list
-                          (Expr.mk_impl (Expr.mk_and conds)
-                             (Expr.mk_eq ~loc trg_term new_trg_term)))))
-          end
-        in
-
-        let alpha_renaming_map =
-          List.fold2_exn univ_vars_list inv_exprs
-            ~init:(Map.empty (module QualIdent))
-            ~f:(fun map var_decl expr ->
-              Map.set map ~key:(QualIdent.from_ident var_decl.var_name) ~data:expr)
-        in
-
-        let e1_subst = Expr.alpha_renaming e1 alpha_renaming_map in
-        let e3_subst = Expr.alpha_renaming e3 alpha_renaming_map in
-        let conds_subst =
-          List.map conds ~f:(fun e -> Expr.alpha_renaming e alpha_renaming_map)
-        in
-        let new_trigs =
-          List.map universal_quants.triggers ~f:(fun trgs ->
-              List.map trgs ~f:(fun trg -> Expr.alpha_renaming trg alpha_renaming_map))
-        in
-
-        let havoc_stmt = Stmt.mk_havoc ~loc field_heap2_qual_ident in
-        let assume_stmt =
-          let l_eq_e1_expr = Expr.mk_eq l_expr e1_subst in
-
-          Stmt.mk_assume_expr ~loc
-            ~cmnt:
-              ((match cmnt with None -> "" | Some cmnt -> cmnt ^ "\n")
-              ^ "exhale: "
-              ^ Stdlib.Format.asprintf "%a" Expr.pr
-                  (Expr.mk_binder Forall univ_vars_list
-                     (Expr.mk_impl (Expr.mk_and conds) expr)))
-            (match univ_vars_list with
-            | [] ->
-                Expr.mk_eq ~loc field_heap2_expr
-                  (Expr.mk_ite ~loc
-                     (Expr.mk_and ~loc conds_subst)
-                     (* field$Heap2[l] == field.comp( field$Heap[l], f2(a, b, c) ) *)
-                     (Expr.mk_mapupdate ~loc field_heap_expr e1_subst
-                        (Expr.mk_app ~loc ~typ:field_type
-                           (Expr.Var field_heapchunk_operator)
-                           [ Expr.mk_maplookup ~loc field_heap_expr e1_subst; e3_subst ]))
-                     field_heap_expr)
-            | _ ->
-                Expr.mk_binder
-                  ~trigs:
-                    ([
-                       [ Expr.mk_maplookup ~loc field_heap2_expr l_expr ];
-                       [ Expr.mk_maplookup ~loc field_heap_expr l_expr ];
-                     ]
-                    @ new_trigs)
-                  ~loc ~typ:Type.bool Forall [ l_var ]
-                  (Expr.mk_app ~loc ~typ:Type.bool Expr.Ite
-                     [
-                       (* m1(a,b,c) && l == f1(a, b, c) *)
-                       Expr.mk_and ~loc (l_eq_e1_expr :: conds_subst);
-                       (* field$Heap2[l] == field.comp( field$Heap[l], f2(a, b, c) ) *)
-                       Expr.mk_eq ~loc
-                         (Expr.mk_maplookup ~loc field_heap2_expr e1_subst)
-                         (Expr.mk_app ~loc ~typ:field_type
-                            (Expr.Var field_heapchunk_operator)
-                            [ Expr.mk_maplookup ~loc field_heap_expr l_expr; e3_subst ]);
-                       (* field$Heap2[l] == field$Heap[l] *)
-                       Expr.mk_eq ~loc
-                         (Expr.mk_maplookup ~loc field_heap2_expr l_expr)
-                         (Expr.mk_maplookup ~loc field_heap_expr l_expr);
-                     ]))
-        in
-
-        (* field$Heap := field$Heap2 *)
-        let eq_stmt =
-          Stmt.mk_assign ~loc [ field_heap_expr |> Expr.to_qual_ident ] field_heap2_expr
-        in
-
-        let assert_heap_valid =
-          Stmt.mk_assert_expr ~loc
-            ~spec_error:
-              (spec_error
-              @ [
-                  Stmt.mk_const_spec_error
-                    (Error.RelatedLoc, Expr.to_loc expr, "This own predicate may not hold");
-                ])
-            (Expr.mk_app ~loc ~typ:Type.bool (Expr.Var field_heap_valid_fn)
-               [ field_heap_expr ])
-        in
-
-        let stmts_list =
-          [ havoc_stmt; assume_stmt ] @ forward_trigger_assertions
-          @ [ eq_stmt; assert_heap_valid ]
-        in
-
-        let stmt = Stmt.mk_block_stmt ~loc stmts_list in
-
-        Rewriter.return stmt
-    | App ((AUPred call_qual_ident as constr), token :: au_args, _)
-    | App ((AUPredCommit call_qual_ident as constr), token :: au_args, _) ->
-        let args =
-          match (constr, au_args) with
-          | AUPred _, [ args_tuple ] -> Expr.unfold_tuple args_tuple
-          | AUPredCommit _, [ args_tuple; ret_tuple ] ->
-              Expr.unfold_tuple args_tuple @ [ ret_tuple ]
-          | _ ->
-              (* Logs.debug(fun m -> m "TrnslInhale.trnsl_exhale_a0: could not compute args"); *)
-              unsupported_expr_error expr
-        in
-        let* heap_elem_type_qual_iden = ProgUtils.get_au_utils_rep_type call_qual_ident in
-
-        let heap_elem_type = Type.mk_var heap_elem_type_qual_iden in
-
-        let call_name = call_qual_ident in
-        let au_heap_name = au_heap_name call_name in
-        let au_heap_qual_ident = QualIdent.from_ident au_heap_name in
-        let au_heap_expr =
-          Expr.mk_var ~typ:(Type.mk_map loc Type.ref heap_elem_type) au_heap_qual_ident
-        in
-
-        let au_heap2_name = au_heap_name2 call_name in
-        let au_heap2_qual_ident = QualIdent.from_ident au_heap2_name in
-        let au_heap2_expr =
-          Expr.mk_var ~typ:(Type.mk_map loc Type.ref heap_elem_type) au_heap2_qual_ident
-        in
-
-        let* (au_heapchunk_operator : qual_ident) =
-          ProgUtils.get_au_utils_frame call_name
-        in
-
-        let* (au_heap_valid_fn : qual_ident) = ProgUtils.get_au_utils_valid call_name in
-
-        let* au_ra_uncommitted_constr =
-          ProgUtils.au_ra_uncommitted_constr_qual_ident loc call_qual_ident
-        in
-        let* au_ra_committed_constr =
-          ProgUtils.au_ra_committed_constr_qual_ident loc call_qual_ident
-        in
-
-        let havoc_stmt = Stmt.mk_havoc ~loc au_heap2_qual_ident in
-
-        let new_token_var =
-          {
-            Type.var_name = Ident.fresh loc "tok";
-            var_loc = loc;
-            var_type = Type.atomic_token call_name;
-            var_const = false;
-            var_ghost = true;
-            var_implicit = false;
-          }
-        in
-
-        let new_token_expr = Expr.from_var_decl new_token_var in
-
-        let conjunct_idx = next_conjunct_idx () in
-        let* inv_fn_expr, env_actual_exprs =
-          get_or_generate_inv_function ~loc universal_quants conds token
-            ~arg_expr:new_token_expr ~spec_source ~conjunct_idx
-        in
-
-        let inv_exprs =
-          List.mapi univ_vars_list ~f:(fun index var_decl ->
-              if Int.(List.length univ_vars_list = 1) then inv_fn_expr
-              else Expr.mk_tuple_lookup inv_fn_expr index)
-        in
-
-        (* exhale forall i, j :: { v(i,j) } AUPred(proc, gamma(i,j), (a_1, ... a_k)(i, j))
-         *   ~~>
-         * forall i, j :: { v(i,j) }
-         *  (a_1, ... a_k)[
-         *      i <- inv(f(i, j), i, j)#0,
-         *      j <- inv(f(i, j), i, j)#1
-         *  ] (var substitution)
-         *    =
-         *  (a_1, ... a_k)(i, j) *)
-        let* forward_trigger_assertions =
-          let inv_fn_qi_opt =
-            match inv_fn_expr with
-            | App (Expr.Var inv_fn_qi, args, _) -> Some inv_fn_qi
-            | _ -> None
-          in
-
-          begin match inv_fn_qi_opt with
-          | None -> Rewriter.return []
-          | Some inv_fn_qi ->
-              let inv_expr =
-                Expr.mk_app ~loc
-                  ~typ:
-                    (Type.mk_prod loc
-                       (List.map univ_vars_list ~f:(fun var_decl -> var_decl.var_type)))
-                  (Expr.Var inv_fn_qi) (token :: env_actual_exprs)
-              in
-
-              (* i ~> inv(f(i, j), i, j)#0
-               * j ~> inv(f(i, j), i, j)#1*)
-              let renaming_map =
-                List.foldi univ_vars_list
-                  ~init:(Map.empty (module QualIdent))
-                  ~f:(fun index map var_decl ->
-                    Map.set map
-                      ~key:(QualIdent.from_ident var_decl.var_name)
-                      ~data:
-                        (if Int.(List.length univ_vars_list = 1) then inv_expr
-                         else Expr.mk_tuple_lookup ~loc inv_expr index))
-              in
-
-              Rewriter.return
-                (List.map (List.concat universal_quants.triggers) ~f:(fun trg_term ->
-                     let new_trg_term = Expr.alpha_renaming trg_term renaming_map in
-
-                     Stmt.mk_assume_expr ~loc ~cmnt:"forward_trigger_assertion"
-                       (Expr.mk_binder ~trigs:universal_quants.triggers ~loc
-                          ~typ:Type.bool Forall univ_vars_list
-                          (Expr.mk_impl (Expr.mk_and conds)
-                             (Expr.mk_eq ~loc trg_term new_trg_term)))))
-          end
-        in
-
-        let alpha_renaming_map =
-          List.fold2_exn univ_vars_list inv_exprs
-            ~init:(Map.empty (module QualIdent))
-            ~f:(fun map var_decl expr ->
-              Map.set map ~key:(QualIdent.from_ident var_decl.var_name) ~data:expr)
-        in
-
-        let token_subst = Expr.alpha_renaming token alpha_renaming_map in
-        let args_subst =
-          List.map args ~f:(fun e -> Expr.alpha_renaming e alpha_renaming_map)
-        in
-        let conds_subst =
-          List.map conds ~f:(fun e -> Expr.alpha_renaming e alpha_renaming_map)
-        in
-        let new_trigs =
-          List.map universal_quants.triggers ~f:(fun trgs ->
-              List.map trgs ~f:(fun trg -> Expr.alpha_renaming trg alpha_renaming_map))
-        in
-
-        let assume_stmt =
-          let token_var_eq_given_token = Expr.mk_eq new_token_expr token_subst in
-
-          let new_chunk =
-            match constr with
-            | AUPred _ ->
-                Expr.mk_app ~loc ~typ:heap_elem_type
-                  (Expr.DataConstr au_ra_uncommitted_constr)
-                  [ Expr.mk_tuple args_subst ]
-            | AUPredCommit _ ->
-                let ret_val = List.last_exn args_subst in
-                let call_args = List.drop_last_exn args_subst in
-
-                Expr.mk_app ~loc ~typ:heap_elem_type
-                  (Expr.DataConstr au_ra_committed_constr)
-                  [ Expr.mk_tuple call_args; ret_val ]
-            | _ ->
-                Error.internal_error loc
-                  "expected an atomic-update predicate expression (AUPred or \
-                   AUPredCommit)"
-          in
-
-          Stmt.mk_assume_expr ~loc
-            ~cmnt:
-              ((match cmnt with None -> "" | Some cmnt -> cmnt)
-              ^ "\nexhale: "
-              ^ Stdlib.Format.asprintf "%a" Expr.pr
-                  (Expr.mk_binder Forall univ_vars_list
-                     (Expr.mk_impl (Expr.mk_and conds) expr)))
-            (match univ_vars_list with
-            | [] ->
-                Expr.mk_eq ~loc au_heap2_expr
-                  (Expr.mk_ite ~loc
-                     (Expr.mk_and ~loc conds_subst)
-                     (Expr.mk_mapupdate ~loc au_heap_expr token_subst
-                        (Expr.mk_app ~loc ~typ:heap_elem_type
-                           (Expr.Var au_heapchunk_operator)
-                           [ Expr.mk_maplookup ~loc au_heap_expr token_subst; new_chunk ]))
-                     au_heap_expr)
-            | _ ->
-                Expr.mk_binder
-                  ~trigs:
-                    ([
-                       [ Expr.mk_maplookup ~loc au_heap2_expr new_token_expr ];
-                       [ Expr.mk_maplookup ~loc au_heap_expr new_token_expr ];
-                     ]
-                    @ new_trigs)
-                  ~loc ~typ:Type.bool Forall [ new_token_var ]
-                  (Expr.mk_binder ~loc ~typ:Type.bool Forall univ_vars_list
-                     (Expr.mk_app ~loc ~typ:Type.bool Expr.Ite
-                        [
-                          (* m1(a,b,c) && l == f1(a, b, c) *)
-                          Expr.mk_and ~loc (token_var_eq_given_token :: conds_subst);
-                          (* au$Heap2[l] == field.comp( field$Heap[l], f2(a, b, c) ) *)
-                          Expr.mk_eq ~loc
-                            (Expr.mk_maplookup ~loc au_heap2_expr token_subst)
-                            (Expr.mk_app ~loc ~typ:heap_elem_type
-                               (Expr.Var au_heapchunk_operator)
-                               [
-                                 Expr.mk_maplookup ~loc au_heap_expr new_token_expr;
-                                 new_chunk;
-                               ]);
-                          (* pred$Heap2[l] == pred$Heap[l] *)
-                          Expr.mk_eq ~loc
-                            (Expr.mk_maplookup ~loc au_heap2_expr new_token_expr)
-                            (Expr.mk_maplookup ~loc au_heap_expr new_token_expr);
-                        ])))
-        in
-
-        (* pred$Heap := pred$Heap2 *)
-        let eq_stmt =
-          Stmt.mk_assign ~loc [ au_heap_expr |> Expr.to_qual_ident ] au_heap2_expr
-        in
-
-        (* Logs.debug (fun m -> m "heapsExplicitTrnsl.trnsl_exhale_a0: Found auPred/auPredCommit; loc=%s expr=%a; Length of spec_error: %i; errors=%a" 
-          (Loc.to_string_simple loc)
-          Expr.pr expr 
-          (List.length spec_error) 
-          (Util.Print.pr_list_nl Format.pp_print_string) (List.map spec_error ~f:(fun err -> err call_qual_ident  loc |> Error.to_string))
-        ); *)
-        let assert_heap_valid =
-          Stmt.mk_assert_expr ~loc
-            ~spec_error:
-              (spec_error
-              @ [
-                  Stmt.mk_const_spec_error
-                    ( Error.RelatedLoc,
-                      Expr.to_loc expr,
-                      "This atomic update predicate may not hold" );
-                ])
-            (Expr.mk_app ~loc ~typ:Type.bool (Expr.Var au_heap_valid_fn) [ au_heap_expr ])
-        in
-
-        (* let* injectivity_assertion =
-          generate_injectivity_assertions ~loc universal_quants conds token
-        in *)
-        let stmts_list =
-          match univ_quants_list with [] -> [] | _ -> [ (* injectivity_assertion *) ]
-        in
-
-        let stmts_list =
-          stmts_list @ [ havoc_stmt; assume_stmt ] @ forward_trigger_assertions
-          @ [ eq_stmt; assert_heap_valid ]
-        in
-
-        let stmt = Stmt.mk_block_stmt ~loc stmts_list in
-
-        Rewriter.return stmt
-    | e -> (
-        let* is_e_pure = ProgUtils.is_expr_pure e in
-        if is_e_pure then
-          let assert_expr =
-            Expr.mk_binder ~loc ~typ:Type.bool ~trigs:universal_quants.triggers Forall
-              (List.map univ_quants_list ~f:(fun (_, v_d) -> v_d))
-              (Expr.mk_impl (Expr.mk_and conds) e)
-          in
-
-          let assert_stmt =
-            Stmt.mk_assert_expr ~loc
-              ~cmnt:
-                ((match cmnt with None -> "" | Some cmnt -> cmnt)
-                ^ "\nexhale: "
-                ^ Stdlib.Format.asprintf "%a" Expr.pr
-                    (Expr.mk_binder Forall univ_vars_list
-                       (Expr.mk_impl (Expr.mk_and conds) expr)))
-              ~spec_error:
-                (spec_error
-                @ [
-                    Stmt.mk_const_spec_error
-                      (Error.RelatedLoc, Expr.to_loc e, "This assertion may not hold");
-                  ])
-              assert_expr
-          in
-          (* let assume_stmt = (Stmt.mk_assume_expr ~loc assert_expr) in *)
-          (* Rewriter.return (Stmt.mk_block_stmt ~loc [assume_stmt; assert_stmt]) *)
-          Rewriter.return assert_stmt
-        else
-          match e with
-          | App (Var qual_ident, args, _) -> (
-              let* symbol = Rewriter.find qual_ident in
-              match Rewriter.Symbol.orig_symbol symbol with
-              | CallDef c
-                when Poly.(c.call_decl.call_decl_kind = Invariant)
-                     && not (List.is_empty univ_vars_list) ->
-                  let _ = next_conjunct_idx () in
-                  let comment =
-                    (match cmnt with None -> "" | Some cmnt -> cmnt)
-                    ^ "\nexhale: "
-                    ^ Stdlib.Format.asprintf "%a" Expr.pr
-                        (Expr.mk_binder Forall univ_vars_list
-                           (Expr.mk_impl (Expr.mk_and conds) expr))
-                  in
-                  exhale_iterated_invariant ~loc ~comment
-                    ~spec_error:
-                      (spec_error
-                      @ [
-                          Stmt.mk_const_spec_error
-                            ( Error.RelatedLoc,
-                              Expr.to_loc e,
-                              "This predicate may not hold" );
-                        ])
-                    universal_quants conds c qual_ident args
-              | CallDef c
-                when Poly.(
-                       c.call_decl.call_decl_kind = Pred
-                       || c.call_decl.call_decl_kind = Invariant) ->
-                  let* heap_elem_type_qual_iden =
-                    ProgUtils.get_pred_utils_rep_type qual_ident
-                  in
-
-                  let heap_elem_type = Type.mk_var heap_elem_type_qual_iden in
-
-                  let pred_name = qual_ident in
-                  let pred_heap_name = pred_heap_name pred_name in
-                  let pred_heap_qual_ident = QualIdent.from_ident pred_heap_name in
-                  let pred_heap_expr =
-                    Expr.mk_var
-                      ~typ:(Type.mk_map loc Type.ref heap_elem_type)
-                      pred_heap_qual_ident
-                  in
-
-                  let pred_heap2_name = pred_heap_name2 pred_name in
-                  let pred_heap2_qual_ident = QualIdent.from_ident pred_heap2_name in
-                  let pred_heap2_expr =
-                    Expr.mk_var
-                      ~typ:(Type.mk_map loc Type.ref heap_elem_type)
-                      pred_heap2_qual_ident
-                  in
-
-                  let* (pred_heapchunk_operator : qual_ident) =
-                    ProgUtils.get_pred_utils_frame pred_name
-                  in
-
-                  let* (pred_heap_valid_fn : qual_ident) =
-                    ProgUtils.get_pred_utils_valid pred_name
-                  in
-
-                  let* pred_in_types = ProgUtils.pred_in_types qual_ident in
-
-                  let* pred_ra_constr =
-                    ProgUtils.pred_ra_constr_qual_ident loc qual_ident
-                  in
-
-                  let in_vars =
-                    List.map pred_in_types ~f:(fun tp ->
-                        {
-                          Type.var_name = Ident.fresh loc "in";
-                          var_loc = Expr.to_loc e;
-                          var_type = tp |> Type.set_ghost false;
-                          var_const = false;
-                          var_ghost = false;
-                          var_implicit = false;
-                        })
-                  in
-
-                  let in_vars_exprs =
-                    List.map in_vars ~f:(fun v -> Expr.from_var_decl v)
-                  in
-                  let in_vars_tuple = Expr.mk_tuple in_vars_exprs in
-
-                  let actual_arg_in_exprs = List.take args (List.length pred_in_types) in
-                  let actual_arg_out_exprs = List.drop args (List.length pred_in_types) in
-
-                  let conjunct_idx = next_conjunct_idx () in
-                  let* inv_fn_expr, env_actual_exprs =
-                    get_or_generate_inv_function ~loc universal_quants conds
-                      (Expr.mk_tuple actual_arg_in_exprs)
-                      ~arg_expr:in_vars_tuple ~spec_source ~conjunct_idx
-                  in
-
-                  let inv_exprs =
-                    List.mapi univ_vars_list ~f:(fun index var_decl ->
-                        if Int.(List.length univ_vars_list = 1) then inv_fn_expr
-                        else Expr.mk_tuple_lookup inv_fn_expr index)
-                  in
-
-                  (* exhale forall i, j :: { v(i,j) } pred(ins(i, j); outs(i, j))
-                   *   ~~>
-                   * forall i, j :: { v(i,j) }
-                   *  outs[
-                   *      i <- inv(f(i, j), i, j)#0,
-                   *      j <- inv(f(i, j), i, j)#1
-                   *  ] (var substitution)
-                   *    =
-                   *  outs(i, j) *)
-                  let* forward_trigger_assertions =
-                    let inv_fn_qi_opt =
-                      match inv_fn_expr with
-                      | App (Expr.Var inv_fn_qi, args, _) -> Some inv_fn_qi
-                      | _ -> None
-                    in
-
-                    begin match inv_fn_qi_opt with
-                    | None -> Rewriter.return []
-                    | Some inv_fn_qi ->
-                        let inv_expr =
-                          Expr.mk_app ~loc
-                            ~typ:
-                              (Type.mk_prod loc
-                                 (List.map univ_vars_list ~f:(fun var_decl ->
-                                      var_decl.var_type)))
-                            (Expr.Var inv_fn_qi)
-                            (Expr.mk_tuple actual_arg_in_exprs :: env_actual_exprs)
-                        in
-
-                        (* i ~> inv(f(i, j), i, j)#0
-                         * j ~> inv(f(i, j), i, j)#1*)
-                        let renaming_map =
-                          List.foldi univ_vars_list
-                            ~init:(Map.empty (module QualIdent))
-                            ~f:(fun index map var_decl ->
-                              Map.set map
-                                ~key:(QualIdent.from_ident var_decl.var_name)
-                                ~data:
-                                  (if Int.(List.length univ_vars_list = 1) then inv_expr
-                                   else Expr.mk_tuple_lookup ~loc inv_expr index))
-                        in
-
-                        Rewriter.return
-                          (List.map (List.concat universal_quants.triggers)
-                             ~f:(fun trg_term ->
-                               let new_trg_term =
-                                 Expr.alpha_renaming trg_term renaming_map
-                               in
-
-                               Stmt.mk_assume_expr ~loc ~cmnt:"forward_trigger_assertion"
-                                 (Expr.mk_binder ~trigs:universal_quants.triggers ~loc
-                                    ~typ:Type.bool Forall univ_vars_list
-                                    (Expr.mk_impl (Expr.mk_and conds)
-                                       (Expr.mk_eq ~loc trg_term new_trg_term)))))
-                    end
-                  in
-
-                  let alpha_renaming_map =
-                    List.fold2_exn univ_vars_list inv_exprs
-                      ~init:(Map.empty (module QualIdent))
-                      ~f:(fun map var_decl expr ->
-                        Map.set map
-                          ~key:(QualIdent.from_ident var_decl.var_name)
-                          ~data:expr)
-                  in
-
-                  let actual_arg_in_exprs_subst =
-                    List.map actual_arg_in_exprs ~f:(fun e ->
-                        Expr.alpha_renaming e alpha_renaming_map)
-                  in
-                  let actual_arg_in_exprs_subst_tuple =
-                    Expr.mk_tuple actual_arg_in_exprs_subst
-                  in
-                  let actual_arg_out_exprs_subst =
-                    List.map actual_arg_out_exprs ~f:(fun e ->
-                        Expr.alpha_renaming e alpha_renaming_map)
-                  in
-                  let conds_subst =
-                    List.map conds ~f:(fun e -> Expr.alpha_renaming e alpha_renaming_map)
-                  in
-                  let new_trigs =
-                    List.map universal_quants.triggers ~f:(fun trgs ->
-                        List.map trgs ~f:(fun trg ->
-                            Expr.alpha_renaming trg alpha_renaming_map))
-                  in
-
-                  let havoc_stmt = Stmt.mk_havoc ~loc pred_heap2_qual_ident in
-
-                  let assume_stmt =
-                    let in_vars_eq_args =
-                      Expr.mk_eq in_vars_tuple actual_arg_in_exprs_subst_tuple
-                      (* List.map2_exn in_vars actual_arg_in_exprs_subst ~f:(fun var_decl arg ->
-                           Expr.mk_eq (Expr.from_var_decl var_decl) arg
-                         ) *)
-                    in
-
-                    let new_chunk =
-                      ResourceDescriptor.predicate_chunk ~loc c.call_decl.call_decl_kind
-                        heap_elem_type pred_ra_constr actual_arg_out_exprs_subst
-                    in
-
-                    Stmt.mk_assume_expr ~loc
-                      ~cmnt:
-                        ((match cmnt with None -> "" | Some cmnt -> cmnt)
-                        ^ "\nexhale: "
-                        ^ Stdlib.Format.asprintf "%a" Expr.pr
-                            (Expr.mk_binder Forall univ_vars_list
-                               (Expr.mk_impl (Expr.mk_and conds) expr)))
-                      (match univ_vars_list with
-                      | [] ->
-                          Expr.mk_eq ~loc pred_heap2_expr
-                            (Expr.mk_ite ~loc
-                               (Expr.mk_and ~loc conds_subst)
-                               (Expr.mk_mapupdate ~loc pred_heap_expr
-                                  actual_arg_in_exprs_subst_tuple
-                                  (Expr.mk_app ~loc ~typ:heap_elem_type
-                                     (Expr.Var pred_heapchunk_operator)
-                                     [
-                                       Expr.mk_maplookup ~loc pred_heap_expr
-                                         actual_arg_in_exprs_subst_tuple;
-                                       new_chunk;
-                                     ]))
-                               pred_heap_expr)
-                      | _ ->
-                          Expr.mk_binder
-                            ~trigs:
-                              ([
-                                 [ Expr.mk_maplookup ~loc pred_heap2_expr in_vars_tuple ];
-                                 [ Expr.mk_maplookup ~loc pred_heap_expr in_vars_tuple ];
-                               ]
-                              @ new_trigs)
-                            ~loc ~typ:Type.bool Forall in_vars
-                            (Expr.mk_app ~loc ~typ:Type.bool Expr.Ite
-                               [
-                                 (* m1(a,b,c) && l == f1(a, b, c) *)
-                                 Expr.mk_and ~loc (in_vars_eq_args :: conds_subst);
-                                 (* pred$Heap2[l] == field.comp( field$Heap[l], f2(a, b, c) ) *)
-                                 Expr.mk_eq ~loc
-                                   (Expr.mk_maplookup ~loc pred_heap2_expr
-                                      actual_arg_in_exprs_subst_tuple)
-                                   (Expr.mk_app ~loc ~typ:heap_elem_type
-                                      (Expr.Var pred_heapchunk_operator)
-                                      [
-                                        Expr.mk_maplookup ~loc pred_heap_expr
-                                          in_vars_tuple;
-                                        new_chunk;
-                                      ]);
-                                 (* pred$Heap2[l] == pred$Heap[l] *)
-                                 Expr.mk_eq ~loc
-                                   (Expr.mk_maplookup ~loc pred_heap2_expr in_vars_tuple)
-                                   (Expr.mk_maplookup ~loc pred_heap_expr in_vars_tuple);
-                               ]))
-                  in
-
-                  (* pred$Heap := pred$Heap2 *)
-                  let eq_stmt =
-                    Stmt.mk_assign ~loc
-                      [ pred_heap_expr |> Expr.to_qual_ident ]
-                      pred_heap2_expr
-                  in
-
-                  (* Logs.debug (fun m -> m "heapsExplicitTrnsl.trnsl_exhale_a0: Found pred/inv; loc=%s expr=%a; Length of spec_error: %i; errors=%a" 
-                    (Loc.to_string_simple loc)
-                    Expr.pr expr 
-                    (List.length spec_error) 
-                    (Util.Print.pr_list_nl Format.pp_print_string) (List.map spec_error ~f:(fun err -> err qual_ident  loc |> Error.to_string))
-                  ); *)
-                  let assert_heap_valid =
-                    Stmt.mk_assert_expr ~loc
-                      ~spec_error:
-                        (spec_error
-                        @ [
-                            Stmt.mk_const_spec_error
-                              ( Error.RelatedLoc,
-                                Expr.to_loc e,
-                                "This predicate may not hold" );
-                          ])
-                      (Expr.mk_app ~loc ~typ:Type.bool (Expr.Var pred_heap_valid_fn)
-                         [ pred_heap_expr ])
-                  in
-
-                  (* let* injectivity_assertion =
-                    generate_injectivity_assertions ~loc universal_quants conds
-                      (Expr.mk_tuple actual_arg_in_exprs)
-                  in *)
-                  let stmts_list =
-                    match univ_quants_list with
-                    | [] -> []
-                    | _ -> [ (* injectivity_assertion *) ]
-                  in
-
-                  let stmts_list =
-                    stmts_list @ [ havoc_stmt; assume_stmt ] @ forward_trigger_assertions
-                    @ [ eq_stmt; assert_heap_valid ]
-                  in
-
-                  let stmt = Stmt.mk_block_stmt ~loc stmts_list in
-
-                  Rewriter.return stmt
-              | _ -> Error.internal_error loc "expected a predicate definition")
-          | _ ->
-              (* Logs.debug(fun m -> m "TrnslInhale.trnsl_exhale_a0: unknown expr"); *)
-              unsupported_expr_error expr)
+    let* is_pure = ProgUtils.is_expr_pure expr in
+    if is_pure then
+      Rewriter.return
+        (Stmt.mk_assert_expr ~loc
+           ~cmnt:(QuantifiedTransfer.comment ?cmnt "exhale" universal_quants conds expr)
+           ~spec_error:
+             (spec_error
+             @ [
+                 Stmt.mk_const_spec_error
+                   (Error.RelatedLoc, Expr.to_loc expr, "This assertion may not hold");
+               ])
+           (Expr.mk_binder ~loc ~typ:Type.bool ~trigs:universal_quants.triggers Forall
+              (List.map universal_quants.univ_vars ~f:snd)
+              (Expr.mk_impl (Expr.mk_and conds) expr)))
+    else
+      let* atom = ResourceDescriptor.decode expr in
+      match atom with
+      | Some atom ->
+          let conjunct_idx = next_conjunct_idx () in
+          QuantifiedTransfer.translate ?cmnt ~spec_error ?spec_source ~loc ~conjunct_idx
+            Exhale universal_quants conds expr atom
+      | None -> unsupported_expr_error expr
 end
 
 let flatten_resource_blocks stmts =
