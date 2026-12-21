@@ -1491,22 +1491,10 @@ module QuantifiedTransfer = struct
         let subst e = Expr.alpha_renaming e substitution in
         let key = subst atom.key in
         let chunk = subst (ResourceDescriptor.chunk ~loc ~typ:element_type atom) in
-        let lookup heap key = Expr.mk_maplookup ~loc heap key in
-        let op = match kind with Inhale -> r.comp | Exhale -> r.frame in
-        let frame =
-          Expr.mk_binder ~loc
-            ~trigs:
-              ([ [ lookup r.scratch key_at ]; [ lookup r.heap key_at ] ]
-              @ List.map universal_quants.triggers ~f:(List.map ~f:subst))
-            ~typ:Type.bool Forall key_vars
-            (Expr.mk_app ~loc ~typ:Type.bool Ite
-               [
-                 Expr.mk_and ~loc (Expr.mk_eq ~loc key_at key :: List.map conds ~f:subst);
-                 Expr.mk_eq ~loc (lookup r.scratch key)
-                   (Expr.mk_app ~loc ~typ:element_type (Var op)
-                      [ lookup r.heap key_at; chunk ]);
-                 Expr.mk_eq ~loc (lookup r.scratch key_at) (lookup r.heap key_at);
-               ])
+        let op, transfer_kind =
+          match kind with
+          | Inhale -> (r.comp, HeapUpdateMerging.Inhale)
+          | Exhale -> (r.frame, HeapUpdateMerging.Exhale)
         in
         let validity =
           match kind with
@@ -1523,15 +1511,24 @@ module QuantifiedTransfer = struct
                     ])
                 (Expr.mk_app ~loc ~typ:Type.bool (Var r.valid) [ r.heap ])
         in
-        Stmt.mk_block_stmt ~loc
-          ([
-             Stmt.mk_havoc ~loc (Expr.to_qual_ident r.scratch);
-             Stmt.mk_assume_expr ~loc
-               ~cmnt:(comment ?cmnt (action_name kind) universal_quants conds expr)
-               frame;
-           ]
-          @ forward
-          @ [ Stmt.mk_assign ~loc [ Expr.to_qual_ident r.heap ] r.scratch; validity ])
+        HeapUpdateMerging.Transfer.to_stmt ~loc
+          {
+            heap = r.heap;
+            scratch = r.scratch;
+            vars = key_vars;
+            key = key_at;
+            image = key;
+            in_image =
+              Expr.mk_and ~loc (Expr.mk_eq ~loc key_at key :: List.map conds ~f:subst);
+            op;
+            element_type;
+            chunk;
+            triggers = List.map universal_quants.triggers ~f:(List.map ~f:subst);
+            forward;
+            kind = transfer_kind;
+            validity;
+            comment = comment ?cmnt (action_name kind) universal_quants conds expr;
+          }
 
   (** Assumes [forall x :: conds(x) ==> r(key(x), chunk(x))] is held, without changing the
       heap. *)

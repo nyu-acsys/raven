@@ -29,6 +29,26 @@ let project_key vd key =
   | _ when Expr.alpha_equal variable key -> Some Key
   | _ -> None
 
+(** Whether the keys [key1] over [vars1] and [key2] over [vars2] agree up to their
+    arguments that depend on these variables. Transfers of keys of different shapes, like
+    the elements of two arrays, are not merged: the triggers of each would create the
+    terms of the other's inverse. *)
+let same_shape (vars1, key1) (vars2, key2) =
+  let depends vars e = not (Set.are_disjoint (Expr.symbols e) vars) in
+  match (key1, key2) with
+  | Expr.App (c1, args1, _), Expr.App (c2, args2, _) ->
+      begin match List.zip args1 args2 with
+      | Ok pairs ->
+          Expr.equal_constr c1 c2
+          && List.for_all pairs ~f:(fun (a1, a2) ->
+              match (depends vars1 a1, depends vars2 a2) with
+              | true, true -> true
+              | false, false -> Expr.alpha_equal a1 a2
+              | _ -> false)
+      | Unequal_lengths -> false
+      end
+  | _ -> Expr.alpha_equal key1 key2
+
 (** An index containing each bound variable as a component is injective on any guard. *)
 let trivially_injective (universal_quants : universal_quants) key =
   List.for_all universal_quants.univ_vars ~f:(fun (_, vd) ->

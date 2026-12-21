@@ -28,6 +28,7 @@ All notable changes to this project will be documented in this file.
 - Ghost binds and omitted implicit arguments take the witness computed for them, such as a held fragment's value.
 - Witnesses no longer come from held resources that were already given up, such as to a call's precondition.
 - Witnesses also fall back to the arguments of predicate instances held under a quantifier.
+- Consecutive transfers of alike iterated separating conjunctions share one heap version, which speeds up proofs moving many.
 - Sequence equality triggers extensionality only where a program compares sequences; `Seq.equal` is now `Seq.==`.
 - `Seq.append_take2` and `Seq.append_drop1` are no longer automatic; the new `Seq.append_slice` is.
 
