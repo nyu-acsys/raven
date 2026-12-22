@@ -113,11 +113,38 @@ module Collections {
     s[..off] ++ x ++ s[off + Seq.length(x)..]
   }
 
+  // A splice within s keeps its length.
+  lemma splice_length(s: Seq[Int], off: Int, x: Seq[Int])
+    requires 0 <= off && off + Seq.length(x) <= Seq.length(s)
+    ensures Seq.length(splice(s, off, x)) == Seq.length(s)
+  {}
+
   // The segment at off of a splice there.
   lemma splice_segment(s: Seq[Int], off: Int, x: Seq[Int])
     requires 0 <= off && off + Seq.length(x) <= Seq.length(s)
     ensures splice(s, off, x)[off..off + Seq.length(x)] == x
   {}
+
+  // A slice of a slice.
+  lemma double_subslice(s: Seq[Int], a: Int, b: Int, c: Int, d: Int)
+    requires 0 <= a && a <= b && b <= Seq.length(s) && 0 <= c && c <= d && d <= b - a
+    ensures s[a..b][c..d] == s[a + c..a + d]
+  {}
+
+  // Adjacent slices.
+  lemma subslice_app(s: Seq[Int], a: Int, b: Int, c: Int)
+    requires 0 <= a && a <= b && b <= c && c <= Seq.length(s)
+    ensures s[a..b] ++ s[b..c] == s[a..c]
+  {}
+
+  // Dafny's seq(n, f), of f given by the map m.
+  opaque func seq_of(n: Int, m: Map[Int, Int]) returns (s: Seq[Int])
+    ensures Seq.length(s) == (n <= 0 ? 0 : n)
+    ensures forall i: Int :: {s[i]} 0 <= i && i < n ==> s[i] == m[i]
+    decreases n
+  {
+    n <= 0 ? [] : seq_of(n - 1, m) ++ [m[n - 1]]
+  }
 }
 
 module Marshal {
@@ -280,6 +307,17 @@ module Marshal {
 }
 
 module ByteHelpers {
+  // CopyTo: bs at off in bs0.
+  proc copy_to(bs0: Ref, off: Int, bs: Ref, implicit ghost d0: Seq[Int],
+               implicit ghost d: Seq[Int])
+    requires own(bs0.Bytes.bytes, d0) && Bytes.valid(bs, d)
+    requires 0 <= off && off + Seq.length(d) <= Seq.length(d0)
+    ensures own(bs0.Bytes.bytes, Collections.splice(d0, off, d)) && Bytes.valid(bs, d)
+  {
+    val len: Int := Bytes.len(bs);
+    Bytes.copy_segment(bs0, off, bs, 0, len);
+  }
+
   // isZero: whether all bytes are 0.
   proc is_zero(bs: Ref, implicit ghost d: Seq[Int])
     returns (yes: Bool)

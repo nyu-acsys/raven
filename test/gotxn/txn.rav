@@ -33,18 +33,39 @@ interface TxnClient {
   durable pred ex(a: Int, v: Int)
   durable pred lent(a: Int, v: Int, g: G)
 
+  // The mirror of an object's resources at value v and ghost value g, on the borrows e:
+  // volatile, held by the object's lock or by the transaction holding the object.
+  pred lk(e: Ref, a: Int, v: Int, g: G)
+
+  // The mirrors on fresh borrows e, which recovery fills from the objects' parts.
+  pred fresh(e: Ref)
+
+  lemma mirror(e: Ref, ks: Set[Int], vm: Map[Int, Int], gm: Map[Int, G])
+    requires fresh(e)
+    requires forall a: Int :: a in ks ==> ex(a, vm[a]) && lent(a, vm[a], gm[a])
+    ensures forall a: Int :: a in ks ==>
+      ex(a, vm[a]) && lent(a, vm[a], gm[a]) && lk(e, a, vm[a], gm[a])
+
   // The commit of the objects s from the values mc to mm: its permission, and what the
-  // commit gives back.
-  pred step(s: Set[Int], mc: Map[Int, Int], mm: Map[Int, Int], mg: Map[Int, G])
+  // commit gives back. The permission gives the mirrors back if the commit fails.
+  pred step(e: Ref, s: Set[Int], mc: Map[Int, Int], mm: Map[Int, Int], mg: Map[Int, G])
   pred done(s: Set[Int], mc: Map[Int, Int], mm: Map[Int, Int], mg: Map[Int, G])
 
-  lemma commit_step(s: Set[Int], mc: Map[Int, Int], mm: Map[Int, Int], mg: Map[Int, G])
+  lemma commit_step(e: Ref, s: Set[Int], mc: Map[Int, Int], mm: Map[Int, Int],
+                    mg: Map[Int, G])
     returns (ghost mg1: Map[Int, G])
-    requires step(s, mc, mm, mg)
+    requires step(e, s, mc, mm, mg)
     requires forall a: Int :: a in s ==> ex(a, mc[a]) && lent(a, mc[a], mg[a])
     ensures done(s, mc, mm, mg)
-    ensures forall a: Int :: a in s ==> ex(a, mm[a]) && lent(a, mm[a], mg1[a])
-    opens step(s, mc, mm, mg)
+    ensures forall a: Int :: a in s ==>
+      ex(a, mm[a]) && lent(a, mm[a], mg1[a]) && lk(e, a, mm[a], mg1[a])
+    opens step(e, s, mc, mm, mg)
+
+  lemma undo_step(e: Ref, s: Set[Int], mc: Map[Int, Int], mm: Map[Int, Int],
+                  mg: Map[Int, G])
+    requires step(e, s, mc, mm, mg)
+    ensures forall a: Int :: a in s ==> lk(e, a, mc[a], mg[a])
+    opens step(e, s, mc, mm, mg)
 
   // What the resources of the objects s at the values mc and ghost values mg tell: a
   // transaction knows it of the objects it holds.
@@ -83,7 +104,7 @@ module Blocks[K: KindSchema, C: TxnClient] : AddrResource {
 
   free proc alloc()
     returns (e: Ref)
-    ensures own(e.out, { a: Int :: false }) && own(e.tok, true)
+    ensures own(e.out, { a: Int :: false }) && own(e.tok, true) && C.fresh(e)
     ensures forall a: Int :: {slot(e, a)}
       own(slot(e, a).av, 0) && (exists g: C.G :: own(slot(e, a).ag, g)) &&
       own(slot(e, a).ln, false)
@@ -107,8 +128,9 @@ module Blocks[K: KindSchema, C: TxnClient] : AddrResource {
     tokens(e, a, v, g)
   }
 
+  // A lock's resource: the access to its object's borrow, and the object's mirror.
   pred res(e: Ref, a: Int) {
-    exists v: Int, g: C.G :: access(e, a, v, g)
+    exists v: Int, g: C.G :: access(e, a, v, g) && C.lk(e, a, v, g)
   }
 
   // Object a's ghost state while its holder borrows it.
@@ -290,13 +312,14 @@ module Blocks[K: KindSchema, C: TxnClient] : AddrResource {
     }
   }
 
-  // The borrows of all objects, from their crash parts, with the access to each.
+  // The borrows of all objects, from their crash parts, with the access to each and its
+  // mirror.
   lemma make(e: Ref)
     requires forall a: Int :: covered(a) ==> crash(a)
     requires forall a: Int :: {slot(e, a)}
       own(slot(e, a).av, 0) && (exists g: C.G :: own(slot(e, a).ag, g)) &&
       own(slot(e, a).ln, false)
-    requires own(e.out, { a: Int :: false })
+    requires own(e.out, { a: Int :: false }) && C.fresh(e)
     ensures bor(e) && (forall a: Int :: {slot(e, a)} covered(a) ==> res(e, a))
   {
     assert forall a: Int :: {slot(e, a)} covered(a) ==>
@@ -314,12 +337,22 @@ module Blocks[K: KindSchema, C: TxnClient] : AddrResource {
     ghost var gm: Map[Int, C.G];
     vm, gm :| forall a: Int :: {slot(e, a)} covered(a) ==>
       own(slot(e, a).av, vm[a]) && own(slot(e, a).ag, gm[a]);
-    assert forall a: Int :: {slot(e, a)} covered(a) ==>
-      res(e, a) && own(slot(e, a).av, vm[a], 0.5) && own(slot(e, a).ag, gm[a], 0.5) &&
-      own(slot(e, a).ln, false, 0.5)
-      requires own(slot(e, a).av, vm[a]) && own(slot(e, a).ag, gm[a]) &&
-        own(slot(e, a).ln, false)
+    ghost val ks: Set[Int] := { a: Int :: covered(a) };
+    assert forall a: Int :: a in ks ==>
+      dpt(a, vm[a]) && C.ex(a, vm[a]) && C.lent(a, vm[a], gm[a])
+      requires contents(a, vm[a], gm[a])
       with {
+      unfold contents(a, vm[a], gm[a]);
+    }
+    C.mirror(e, ks, vm, gm);
+    assert forall a: Int :: {slot(e, a)} covered(a) ==>
+      res(e, a) && contents(a, vm[a], gm[a]) && own(slot(e, a).av, vm[a], 0.5) &&
+      own(slot(e, a).ag, gm[a], 0.5) && own(slot(e, a).ln, false, 0.5)
+      requires own(slot(e, a).av, vm[a]) && own(slot(e, a).ag, gm[a]) &&
+        own(slot(e, a).ln, false) && dpt(a, vm[a]) && C.ex(a, vm[a]) &&
+        C.lent(a, vm[a], gm[a]) && C.lk(e, a, vm[a], gm[a])
+      with {
+      fold contents(a, vm[a], gm[a]);
       fold access(e, a, vm[a], gm[a]);
       fold res(e, a);
     }
@@ -353,10 +386,9 @@ module Txn[K: KindSchema, C: TxnClient] {
   field locks: Map[Int, Ref]
   ghost field borrows: Ref
 
-  inv log_inv(p: Ref, l: Ref, sh: Map[Int, Ref]) {
-    exists e: Ref ::
-      own(p.log, l) && own(p.locks, sh) && own(p.borrows, e) && is_lockmap(sh, e) &&
-      B.bor(e)
+  inv log_inv(p: Ref, l: Ref, sh: Map[Int, Ref], e: Ref) {
+    own(p.log, l) && own(p.locks, sh) && own(p.borrows, e) && is_lockmap(sh, e) &&
+    B.bor(e)
   }
 
   // txn.Txn: its journal operation, the lock map, the borrows, and the acquired objects.
@@ -364,11 +396,11 @@ module Txn[K: KindSchema, C: TxnClient] {
   field acquired: Map[Int, Bool]
   ghost field tborrows: Ref
 
-  // The held locks of the objects s, and the access to their borrows at the committed
+  // The held locks of the objects s, and the access to their borrows e at the committed
   // values mc and ghost values mg: Perennial's is_twophase_locks.
-  pred locks_rep(t: Ref, sh: Map[Int, Ref], s: Set[Int], mc: Map[Int, Int],
+  pred locks_rep(t: Ref, sh: Map[Int, Ref], e: Ref, s: Set[Int], mc: Map[Int, Int],
                  mg: Map[Int, C.G]) {
-    exists h: Map[Int, Bool], e: Ref ::
+    exists h: Map[Int, Bool] ::
       own(t.locks, sh) && own(t.acquired, h) && own(t.tborrows, e) &&
       is_lockmap(sh, e) && B.bor(e) &&
       (forall a: Int :: {h[a]} h[a] == (a in s)) &&
@@ -384,9 +416,14 @@ module Txn[K: KindSchema, C: TxnClient] {
       (forall a: Int :: {Views.cell(vs, a)} a in s ==> view(vs, a, mm[a]))
   }
 
-  inline pred txn(t: Ref, l: Ref, sh: Map[Int, Ref], s: Set[Int], mc: Map[Int, Int],
-                  mm: Map[Int, Int], mg: Map[Int, C.G]) {
-    locks_rep(t, sh, s, mc, mg) && jrnl_rep(t, l, s, mc, mm) && C.facts(s, mc, mg)
+  inline pred txn(t: Ref, l: Ref, sh: Map[Int, Ref], e: Ref, s: Set[Int],
+                  mc: Map[Int, Int], mm: Map[Int, Int], mg: Map[Int, C.G]) {
+    locks_rep(t, sh, e, s, mc, mg) && jrnl_rep(t, l, s, mc, mm) && C.facts(s, mc, mg)
+  }
+
+  // The mirrors of the objects s at the values mc and ghost values mg.
+  inline pred lks(e: Ref, s: Set[Int], mc: Map[Int, Int], mg: Map[Int, C.G]) {
+    forall a: Int :: a in s ==> C.lk(e, a, mc[a], mg[a])
   }
 
   // The durable points-to of the objects s with values m, one by one and as a footprint.
@@ -415,7 +452,7 @@ module Txn[K: KindSchema, C: TxnClient] {
              ghost e: Ref)
     requires JWal.wal_crash() && Circ.circ_crash()
     requires forall a: Int :: covered(a) ==> B.crash(a)
-    ensures log_inv(p, l, sh) && Obj.is_obj(l, w)
+    ensures log_inv(p, l, sh, e) && Obj.is_obj(l, w)
     ensures own(w.WalSpec.ctoks, WalSpec.Keys.set({WalSpec.wkey}))
     ensures Circ.circ_inv(c) && own(c.Circ.ctok, true)
     ensures B.bor(e) && own(e.B.tok, true)
@@ -444,7 +481,7 @@ module Txn[K: KindSchema, C: TxnClient] {
     assert forall i: Int, j: Int :: {sh[i], sh[j]}
       0 <= i && i < j && j < Locks.nshards ==> sh[i] != sh[j];
     p := new(log: ol, locks: shs, borrows: e);
-    fold log_inv(p, l, sh);
+    fold log_inv(p, l, sh, e);
     crash with {
       crash from JWal.wal_inv(w)[WalSpec.wkey];
       crash from Circ.circ_inv(c);
@@ -452,35 +489,35 @@ module Txn[K: KindSchema, C: TxnClient] {
     }
   }
 
-  proc begin(p: Ref, implicit ghost l: Ref, implicit ghost sh: Map[Int, Ref])
+  proc begin(p: Ref, implicit ghost l: Ref, implicit ghost sh: Map[Int, Ref],
+             implicit ghost e: Ref)
     returns (t: Ref, ghost mg: Map[Int, C.G])
-    requires log_inv(p, l, sh)
-    ensures txn(t, l, sh, {}, { a: Int :: 0 }, { a: Int :: 0 }, mg)
+    requires log_inv(p, l, sh, e)
+    ensures txn(t, l, sh, e, {}, { a: Int :: 0 }, { a: Int :: 0 }, mg)
   {
-    unfold log_inv(p, l, sh);
+    unfold log_inv(p, l, sh, e);
     val lo: Ref := p.log;
-    fold log_inv(p, l, sh);
-    unfold log_inv(p, l, sh);
+    fold log_inv(p, l, sh, e);
+    unfold log_inv(p, l, sh, e);
     val shs: Map[Int, Ref] := p.locks;
-    ghost val e: Ref := p.borrows;
-    fold log_inv(p, l, sh);
+    fold log_inv(p, l, sh, e);
     var op: Ref;
     var vs: Views.T;
     op, vs := Jrnl.begin(lo);
     t := new(buftxn: op, locks: shs, acquired: { a: Int :: false }, tborrows: e);
-    fold locks_rep(t, sh, {}, { a: Int :: 0 }, mg);
+    fold locks_rep(t, sh, e, {}, { a: Int :: 0 }, mg);
     C.learn({}, { a: Int :: 0 }, mg);
     fold jrnl_rep(t, l, {}, { a: Int :: 0 }, { a: Int :: 0 });
   }
 
   // Flush: flushes the object log.
   proc flush(p: Ref, implicit ghost l: Ref, implicit ghost sh: Map[Int, Ref],
-             implicit ghost w: Ref)
-    requires log_inv(p, l, sh) && Obj.is_obj(l, w)
+             implicit ghost e: Ref, implicit ghost w: Ref)
+    requires log_inv(p, l, sh, e) && Obj.is_obj(l, w)
   {
-    unfold log_inv(p, l, sh);
+    unfold log_inv(p, l, sh, e);
     val lo: Ref := p.log;
-    fold log_inv(p, l, sh);
+    fold log_inv(p, l, sh, e);
     val r: Bool := Obj.flush(lo, w);
   }
 
@@ -497,18 +534,20 @@ module Txn[K: KindSchema, C: TxnClient] {
     fold jrnl_rep(t, l, s, mc, mm);
   }
 
-  // Acquire: locks a unless the transaction holds it, and lifts it with its value v.
+  // Acquire: locks a unless the transaction holds it, and lifts it with its value v; the
+  // lock gives its mirror.
   proc acquire(t: Ref, a: Int, implicit ghost l: Ref, implicit ghost sh: Map[Int, Ref],
-               implicit ghost s: Set[Int], implicit ghost mc: Map[Int, Int],
-               implicit ghost mm: Map[Int, Int], implicit ghost mg: Map[Int, C.G])
+               implicit ghost e: Ref, implicit ghost s: Set[Int],
+               implicit ghost mc: Map[Int, Int], implicit ghost mm: Map[Int, Int],
+               implicit ghost mg: Map[Int, C.G])
     returns (ghost v: Int, ghost mc1: Map[Int, Int], ghost mg1: Map[Int, C.G])
-    requires covered(a) && txn(t, l, sh, s, mc, mm, mg)
-    ensures txn(t, l, sh, s ++ {a}, mc1, mm[a := v], mg1)
+    requires covered(a) && txn(t, l, sh, e, s, mc, mm, mg)
+    ensures txn(t, l, sh, e, s ++ {a}, mc1, mm[a := v], mg1)
     ensures a in s
       ? v == mm[a] && mc1 == mc && mg1 == mg
-      : mc1 == mc[a := v] && mg1 == mg[a := mg1[a]]
+      : mc1 == mc[a := v] && mg1 == mg[a := mg1[a]] && C.lk(e, a, v, mg1[a])
   {
-    unfold locks_rep(t, sh, s, mc, mg)[ghost val e := e];
+    unfold locks_rep(t, sh, e, s, mc, mg);
     val h: Map[Int, Bool] := t.acquired;
     if (h[a]) {
       v := mm[a];
@@ -516,7 +555,7 @@ module Txn[K: KindSchema, C: TxnClient] {
       mg1 := mg;
       assert s ++ {a} == s;
       assert mm[a := v] == mm;
-      fold locks_rep(t, sh, s ++ {a}, mc1, mg1);
+      fold locks_rep(t, sh, e, s ++ {a}, mc1, mg1);
     } else {
       val shs: Map[Int, Ref] := t.locks;
       Locks.acquire(shs, a, e);
@@ -525,7 +564,7 @@ module Txn[K: KindSchema, C: TxnClient] {
       mc1 := mc[a := v];
       mg1 := mg[a := g];
       B.learn_facts(e, s ++ {a}, mc1, mg1);
-      fold locks_rep(t, sh, s ++ {a}, mc1, mg1);
+      fold locks_rep(t, sh, e, s ++ {a}, mc1, mg1);
       unfold jrnl_rep(t, l, s, mc, mm)[ghost val op := op, ghost val vs := vs];
       val o: Ref := t.buftxn;
       lift(o, a, v);
@@ -535,17 +574,17 @@ module Txn[K: KindSchema, C: TxnClient] {
 
   // ReadBuf of an object the transaction holds: a miss reads it under its borrow.
   proc read_buf_no_acquire(t: Ref, blkno: Int, off: Int, sz: Int, implicit ghost l: Ref,
-                           implicit ghost sh: Map[Int, Ref], implicit ghost s: Set[Int],
-                           implicit ghost mc: Map[Int, Int],
+                           implicit ghost sh: Map[Int, Ref], implicit ghost e: Ref,
+                           implicit ghost s: Set[Int], implicit ghost mc: Map[Int, Int],
                            implicit ghost mm: Map[Int, Int],
                            implicit ghost mg: Map[Int, C.G], implicit ghost w: Ref)
     returns (r: Int)
-    requires Obj.is_obj(l, w) && txn(t, l, sh, s, mc, mm, mg)
+    requires Obj.is_obj(l, w) && txn(t, l, sh, e, s, mc, mm, mg)
     requires 0 <= off && off < nbits && sz == kind(blkno) && flat(blkno, off) in s
-    ensures txn(t, l, sh, s, mc, mm, mg) && r == mm[flat(blkno, off)]
+    ensures txn(t, l, sh, e, s, mc, mm, mg) && r == mm[flat(blkno, off)]
   {
     ghost val a: Int := flat(blkno, off);
-    unfold locks_rep(t, sh, s, mc, mg)[ghost val e := e];
+    unfold locks_rep(t, sh, e, s, mc, mg);
     B.lend_set(e, {a}, mc, mg);
     unfold B.contents(a, mc[a], mg[a]);
     unfold jrnl_rep(t, l, s, mc, mm)[ghost val op := op, ghost val vs := vs];
@@ -558,47 +597,51 @@ module Txn[K: KindSchema, C: TxnClient] {
     fold jrnl_rep(t, l, s, mc, mm);
     fold B.contents(a, mc[a], mg[a]);
     B.repay_set(e, {a}, mc, mg);
-    fold locks_rep(t, sh, s, mc, mg);
+    fold locks_rep(t, sh, e, s, mc, mg);
   }
 
   // ReadBuf of the object at blkno, off: its value in the transaction.
   proc read_buf(t: Ref, blkno: Int, off: Int, sz: Int, implicit ghost l: Ref,
-                implicit ghost sh: Map[Int, Ref], implicit ghost s: Set[Int],
-                implicit ghost mc: Map[Int, Int], implicit ghost mm: Map[Int, Int],
-                implicit ghost mg: Map[Int, C.G], implicit ghost w: Ref)
+                implicit ghost sh: Map[Int, Ref], implicit ghost e: Ref,
+                implicit ghost s: Set[Int], implicit ghost mc: Map[Int, Int],
+                implicit ghost mm: Map[Int, Int], implicit ghost mg: Map[Int, C.G],
+                implicit ghost w: Ref)
     returns (r: Int, ghost mc1: Map[Int, Int], ghost mg1: Map[Int, C.G])
-    requires Obj.is_obj(l, w) && txn(t, l, sh, s, mc, mm, mg)
+    requires Obj.is_obj(l, w) && txn(t, l, sh, e, s, mc, mm, mg)
     requires 0 <= off && off < nbits && sz == kind(blkno) && covered(flat(blkno, off))
-    ensures txn(t, l, sh, s ++ {flat(blkno, off)}, mc1, mm[flat(blkno, off) := r], mg1)
+    ensures txn(t, l, sh, e, s ++ {flat(blkno, off)}, mc1, mm[flat(blkno, off) := r], mg1)
     ensures flat(blkno, off) in s
       ? r == mm[flat(blkno, off)] && mc1 == mc && mg1 == mg
       : mc1 == mc[flat(blkno, off) := r] &&
-        mg1 == mg[flat(blkno, off) := mg1[flat(blkno, off)]]
+        mg1 == mg[flat(blkno, off) := mg1[flat(blkno, off)]] &&
+        C.lk(e, flat(blkno, off), r, mg1[flat(blkno, off)])
   {
     val a: Int := flat(blkno, off);
     ghost var v: Int;
-    v, mc1, mg1 := acquire(t, a, l, sh, s, mc, mm, mg);
-    r := read_buf_no_acquire(t, blkno, off, sz, l, sh, s ++ {a}, mc1, mm[a := v], mg1, w);
+    v, mc1, mg1 := acquire(t, a, l, sh, e, s, mc, mm, mg);
+    r := read_buf_no_acquire(t, blkno, off, sz, l, sh, e, s ++ {a}, mc1, mm[a := v], mg1,
+                             w);
   }
 
   // OverWrite of the object at blkno, off with the data x.
   proc overwrite(t: Ref, blkno: Int, off: Int, sz: Int, x: Int, implicit ghost l: Ref,
-                 implicit ghost sh: Map[Int, Ref], implicit ghost s: Set[Int],
-                 implicit ghost mc: Map[Int, Int], implicit ghost mm: Map[Int, Int],
-                 implicit ghost mg: Map[Int, C.G])
+                 implicit ghost sh: Map[Int, Ref], implicit ghost e: Ref,
+                 implicit ghost s: Set[Int], implicit ghost mc: Map[Int, Int],
+                 implicit ghost mm: Map[Int, Int], implicit ghost mg: Map[Int, C.G])
     returns (ghost mc1: Map[Int, Int], ghost mg1: Map[Int, C.G])
-    requires txn(t, l, sh, s, mc, mm, mg)
+    requires txn(t, l, sh, e, s, mc, mm, mg)
     requires 0 <= off && off < nbits && sz == kind(blkno) && covered(flat(blkno, off))
     requires fits(x, flat(blkno, off))
-    ensures txn(t, l, sh, s ++ {flat(blkno, off)}, mc1, mm[flat(blkno, off) := x], mg1)
+    ensures txn(t, l, sh, e, s ++ {flat(blkno, off)}, mc1, mm[flat(blkno, off) := x], mg1)
     ensures flat(blkno, off) in s
       ? mc1 == mc && mg1 == mg
       : mc1 == mc[flat(blkno, off) := mc1[flat(blkno, off)]] &&
-        mg1 == mg[flat(blkno, off) := mg1[flat(blkno, off)]]
+        mg1 == mg[flat(blkno, off) := mg1[flat(blkno, off)]] &&
+        C.lk(e, flat(blkno, off), mc1[flat(blkno, off)], mg1[flat(blkno, off)])
   {
     val a: Int := flat(blkno, off);
     ghost var v: Int;
-    v, mc1, mg1 := acquire(t, a, l, sh, s, mc, mm, mg);
+    v, mc1, mg1 := acquire(t, a, l, sh, e, s, mc, mm, mg);
     ghost val s1: Set[Int] := s ++ {a};
     unfold jrnl_rep(t, l, s1, mc1, mm[a := v])[ghost val op := op, ghost val vs := vs];
     val o: Ref := t.buftxn;
@@ -608,43 +651,46 @@ module Txn[K: KindSchema, C: TxnClient] {
 
   // ReadBufBit: a bit object's value r as a Bool.
   proc read_buf_bit(t: Ref, blkno: Int, off: Int, implicit ghost l: Ref,
-                    implicit ghost sh: Map[Int, Ref], implicit ghost s: Set[Int],
-                    implicit ghost mc: Map[Int, Int], implicit ghost mm: Map[Int, Int],
-                    implicit ghost mg: Map[Int, C.G], implicit ghost w: Ref)
+                    implicit ghost sh: Map[Int, Ref], implicit ghost e: Ref,
+                    implicit ghost s: Set[Int], implicit ghost mc: Map[Int, Int],
+                    implicit ghost mm: Map[Int, Int], implicit ghost mg: Map[Int, C.G],
+                    implicit ghost w: Ref)
     returns (b: Bool, ghost r: Int, ghost mc1: Map[Int, Int], ghost mg1: Map[Int, C.G])
-    requires Obj.is_obj(l, w) && txn(t, l, sh, s, mc, mm, mg)
+    requires Obj.is_obj(l, w) && txn(t, l, sh, e, s, mc, mm, mg)
     requires 0 <= off && off < nbits && kind(blkno) == 1 && covered(flat(blkno, off))
-    ensures txn(t, l, sh, s ++ {flat(blkno, off)}, mc1, mm[flat(blkno, off) := r], mg1)
+    ensures txn(t, l, sh, e, s ++ {flat(blkno, off)}, mc1, mm[flat(blkno, off) := r], mg1)
     ensures b == (r == 1)
     ensures flat(blkno, off) in s
       ? r == mm[flat(blkno, off)] && mc1 == mc && mg1 == mg
       : mc1 == mc[flat(blkno, off) := r] &&
-        mg1 == mg[flat(blkno, off) := mg1[flat(blkno, off)]]
+        mg1 == mg[flat(blkno, off) := mg1[flat(blkno, off)]] &&
+        C.lk(e, flat(blkno, off), r, mg1[flat(blkno, off)])
   {
     var d: Int;
-    d, mc1, mg1 := read_buf(t, blkno, off, 1, l, sh, s, mc, mm, mg, w);
+    d, mc1, mg1 := read_buf(t, blkno, off, 1, l, sh, e, s, mc, mm, mg, w);
     r := d;
     b := d == 1;
   }
 
   // OverWriteBit: a bit object's value x from a Bool.
   proc overwrite_bit(t: Ref, blkno: Int, off: Int, bit: Bool, implicit ghost l: Ref,
-                     implicit ghost sh: Map[Int, Ref], implicit ghost s: Set[Int],
-                     implicit ghost mc: Map[Int, Int], implicit ghost mm: Map[Int, Int],
-                     implicit ghost mg: Map[Int, C.G])
+                     implicit ghost sh: Map[Int, Ref], implicit ghost e: Ref,
+                     implicit ghost s: Set[Int], implicit ghost mc: Map[Int, Int],
+                     implicit ghost mm: Map[Int, Int], implicit ghost mg: Map[Int, C.G])
     returns (ghost x: Int, ghost mc1: Map[Int, Int], ghost mg1: Map[Int, C.G])
-    requires txn(t, l, sh, s, mc, mm, mg)
+    requires txn(t, l, sh, e, s, mc, mm, mg)
     requires 0 <= off && off < nbits && kind(blkno) == 1 && covered(flat(blkno, off))
-    ensures txn(t, l, sh, s ++ {flat(blkno, off)}, mc1, mm[flat(blkno, off) := x], mg1)
+    ensures txn(t, l, sh, e, s ++ {flat(blkno, off)}, mc1, mm[flat(blkno, off) := x], mg1)
     ensures x == (bit ? 1 : 0)
     ensures flat(blkno, off) in s
       ? mc1 == mc && mg1 == mg
       : mc1 == mc[flat(blkno, off) := mc1[flat(blkno, off)]] &&
-        mg1 == mg[flat(blkno, off) := mg1[flat(blkno, off)]]
+        mg1 == mg[flat(blkno, off) := mg1[flat(blkno, off)]] &&
+        C.lk(e, flat(blkno, off), mc1[flat(blkno, off)], mg1[flat(blkno, off)])
   {
     val d: Int := bit ? 1 : 0;
     x := d;
-    mc1, mg1 := overwrite(t, blkno, off, 1, d, l, sh, s, mc, mm, mg);
+    mc1, mg1 := overwrite(t, blkno, off, 1, d, l, sh, e, s, mc, mm, mg);
   }
 
   // Go's range over a map: whether keys of m remain to visit among rest, and one of them;
@@ -653,12 +699,13 @@ module Txn[K: KindSchema, C: TxnClient] {
     returns (more: Bool, k: Int)
     ensures more == !(rest == {}) && (more ==> k in rest)
 
-  // ReleaseAll: releases each acquired object.
-  proc release_all(t: Ref, implicit ghost sh: Map[Int, Ref], implicit ghost s: Set[Int],
-                   implicit ghost mc: Map[Int, Int], implicit ghost mg: Map[Int, C.G])
-    requires locks_rep(t, sh, s, mc, mg)
+  // ReleaseAll: releases each acquired object, with its mirror.
+  proc release_all(t: Ref, implicit ghost sh: Map[Int, Ref], implicit ghost e: Ref,
+                   implicit ghost s: Set[Int], implicit ghost mc: Map[Int, Int],
+                   implicit ghost mg: Map[Int, C.G])
+    requires locks_rep(t, sh, e, s, mc, mg) && lks(e, s, mc, mg)
   {
-    unfold locks_rep(t, sh, s, mc, mg)[ghost val e := e];
+    unfold locks_rep(t, sh, e, s, mc, mg);
     val shs: Map[Int, Ref] := t.locks;
     val h: Map[Int, Bool] := t.acquired;
     ghost var rest: Set[Int] := s;
@@ -670,6 +717,7 @@ module Txn[K: KindSchema, C: TxnClient] {
       invariant more == !(rest == {}) && (more ==> k in rest)
       invariant forall a: Int :: {covered(a)} a in rest ==> covered(a)
       invariant forall a: Int :: {B.slot(e, a)} a in rest ==> access(e, a, mc[a], mg[a])
+      invariant lks(e, rest, mc, mg)
     {
       fold B.res(e, k);
       Locks.release(shs, k, e);
@@ -679,10 +727,10 @@ module Txn[K: KindSchema, C: TxnClient] {
   }
 
   // A ghost step: an aborted transaction keeps its locks with their committed values.
-  lemma abort(t: Ref, l: Ref, sh: Map[Int, Ref], s: Set[Int], mc: Map[Int, Int],
+  lemma abort(t: Ref, l: Ref, sh: Map[Int, Ref], e: Ref, s: Set[Int], mc: Map[Int, Int],
               mm: Map[Int, Int], mg: Map[Int, C.G])
-    requires txn(t, l, sh, s, mc, mm, mg)
-    ensures locks_rep(t, sh, s, mc, mg)
+    requires txn(t, l, sh, e, s, mc, mm, mg)
+    ensures locks_rep(t, sh, e, s, mc, mg)
   {
   }
 
@@ -731,17 +779,18 @@ module Txn[K: KindSchema, C: TxnClient] {
   // commitNoRelease, for wait = true: the journal's CommitWait under the borrows of the
   // held objects, with the client's step at the commit.
   proc commit_no_release(t: Ref, wait: Bool, implicit ghost l: Ref,
-                         implicit ghost sh: Map[Int, Ref], implicit ghost s: Set[Int],
-                         implicit ghost mc: Map[Int, Int], implicit ghost mm: Map[Int, Int],
-                         implicit ghost mg: Map[Int, C.G], implicit ghost w: Ref)
+                         implicit ghost sh: Map[Int, Ref], implicit ghost e: Ref,
+                         implicit ghost s: Set[Int], implicit ghost mc: Map[Int, Int],
+                         implicit ghost mm: Map[Int, Int], implicit ghost mg: Map[Int, C.G],
+                         implicit ghost w: Ref)
     returns (ok: Bool, ghost mc1: Map[Int, Int], ghost mg1: Map[Int, C.G])
-    requires Obj.is_obj(l, w) && txn(t, l, sh, s, mc, mm, mg) && wait
-    requires C.step(s, mc, mm, mg)
-    ensures locks_rep(t, sh, s, mc1, mg1)
-    ensures ok ? C.done(s, mc, mm, mg) : C.step(s, mc, mm, mg)
-    opens Obj.is_obj(l, w), C.step(s, mc, mm, mg), B.bor(_)
+    requires Obj.is_obj(l, w) && txn(t, l, sh, e, s, mc, mm, mg) && wait
+    requires C.step(e, s, mc, mm, mg)
+    ensures locks_rep(t, sh, e, s, mc1, mg1) && lks(e, s, mc1, mg1)
+    ensures ok ==> C.done(s, mc, mm, mg)
+    opens Obj.is_obj(l, w), C.step(e, s, mc, mm, mg), B.bor(_)
   {
-    unfold locks_rep(t, sh, s, mc, mg)[ghost val e := e];
+    unfold locks_rep(t, sh, e, s, mc, mg);
     B.lend_set(e, s, mc, mg);
     open_contents(s, mc, mg);
     unfold jrnl_rep(t, l, s, mc, mm)[ghost val op := op, ghost val vs := vs];
@@ -752,7 +801,7 @@ module Txn[K: KindSchema, C: TxnClient] {
       if (cc) {
         fold durables(s, mm);
         ghost var mg2: Map[Int, C.G];
-        mg2 := C.commit_step(s, mc, mm, mg);
+        mg2 := C.commit_step(e, s, mc, mm, mg);
         durables_crash(s, mm, mg2);
       } else {
         fold durables(s, mc);
@@ -762,34 +811,35 @@ module Txn[K: KindSchema, C: TxnClient] {
     ok := Jrnl.commit_wait(o, wait, l, vs, s, mc, mm, w);
     if (ok) {
       mc1 := mm;
-      mg1 := C.commit_step(s, mc, mm, mg);
+      mg1 := C.commit_step(e, s, mc, mm, mg);
       durables_dpts(s, mm);
     } else {
       mc1 := mc;
       mg1 := mg;
+      C.undo_step(e, s, mc, mm, mg);
       durables_dpts(s, mc);
     }
     close_contents(s, mc1, mg1);
     B.set_held(e, s, mc, mg, mc1, mg1);
     B.repay_set(e, s, mc1, mg1);
-    fold locks_rep(t, sh, s, mc1, mg1);
+    fold locks_rep(t, sh, e, s, mc1, mg1);
   }
 
   // Commit: commitNoRelease, then ReleaseAll.
   proc commit(t: Ref, wait: Bool, implicit ghost l: Ref, implicit ghost sh: Map[Int, Ref],
-              implicit ghost s: Set[Int], implicit ghost mc: Map[Int, Int],
-              implicit ghost mm: Map[Int, Int], implicit ghost mg: Map[Int, C.G],
-              implicit ghost w: Ref)
+              implicit ghost e: Ref, implicit ghost s: Set[Int],
+              implicit ghost mc: Map[Int, Int], implicit ghost mm: Map[Int, Int],
+              implicit ghost mg: Map[Int, C.G], implicit ghost w: Ref)
     returns (ok: Bool)
-    requires Obj.is_obj(l, w) && txn(t, l, sh, s, mc, mm, mg) && wait
-    requires C.step(s, mc, mm, mg)
-    ensures ok ? C.done(s, mc, mm, mg) : C.step(s, mc, mm, mg)
-    opens Obj.is_obj(l, w), C.step(s, mc, mm, mg), B.bor(_), Locks.shard_inv(_, _, _)
+    requires Obj.is_obj(l, w) && txn(t, l, sh, e, s, mc, mm, mg) && wait
+    requires C.step(e, s, mc, mm, mg)
+    ensures ok ==> C.done(s, mc, mm, mg)
+    opens Obj.is_obj(l, w), C.step(e, s, mc, mm, mg), B.bor(_), Locks.shard_inv(_, _, _)
   {
     ghost var mc1: Map[Int, Int];
     ghost var mg1: Map[Int, C.G];
     ok, mc1, mg1 := commit_no_release(t, wait);
-    release_all(t, sh, s, mc1, mg1);
+    release_all(t, sh, e, s, mc1, mg1);
   }
 }
 
@@ -806,7 +856,30 @@ module Nats : TxnClient {
     0 <= v
   }
 
-  pred step(s: Set[Int], mc: Map[Int, Int], mm: Map[Int, Int], mg: Map[Int, G]) {
+  pred lk(e: Ref, a: Int, v: Int, g: G) {
+    true
+  }
+
+  pred fresh(e: Ref) {
+    true
+  }
+
+  lemma mirror(e: Ref, ks: Set[Int], vm: Map[Int, Int], gm: Map[Int, G]) {
+    lks(e, ks, vm, gm);
+  }
+
+  // The mirrors of the objects s.
+  lemma lks(e: Ref, s: Set[Int], mc: Map[Int, Int], mg: Map[Int, G])
+    ensures forall a: Int :: a in s ==> lk(e, a, mc[a], mg[a])
+  {
+    assert forall a: Int :: a in s ==> lk(e, a, mc[a], mg[a])
+      requires true
+      with {
+      fold lk(e, a, mc[a], mg[a]);
+    }
+  }
+
+  pred step(e: Ref, s: Set[Int], mc: Map[Int, Int], mm: Map[Int, Int], mg: Map[Int, G]) {
     forall a: Int :: {mm[a]} a in s ==> 0 <= mm[a]
   }
 
@@ -814,11 +887,12 @@ module Nats : TxnClient {
     true
   }
 
-  lemma commit_step(s: Set[Int], mc: Map[Int, Int], mm: Map[Int, Int], mg: Map[Int, G])
+  lemma commit_step(e: Ref, s: Set[Int], mc: Map[Int, Int], mm: Map[Int, Int],
+                    mg: Map[Int, G])
     returns (ghost mg1: Map[Int, G])
   {
     mg1 := mg;
-    unfold step(s, mc, mm, mg);
+    unfold step(e, s, mc, mm, mg);
     assert forall a: Int :: a in s ==> ex(a, mm[a]) && lent(a, mm[a], mg[a])
       requires ex(a, mc[a]) && lent(a, mc[a], mg[a])
       with {
@@ -827,7 +901,14 @@ module Nats : TxnClient {
       fold ex(a, mm[a]);
       fold lent(a, mm[a], mg[a]);
     }
+    lks(e, s, mm, mg);
     fold done(s, mc, mm, mg);
+  }
+
+  lemma undo_step(e: Ref, s: Set[Int], mc: Map[Int, Int], mm: Map[Int, Int],
+                  mg: Map[Int, G]) {
+    unfold step(e, s, mc, mm, mg);
+    lks(e, s, mc, mg);
   }
 
   func facts(s: Set[Int], mc: Map[Int, Int], mg: Map[Int, G]) returns (r: Bool) {
@@ -857,46 +938,49 @@ module Bank[K: KindSchema] {
   import Objs.nbits
 
   proc transfer(p: Ref, ab: Int, ao: Int, bb: Int, bo: Int, x: Int, implicit ghost l: Ref,
-                implicit ghost sh: Map[Int, Ref], implicit ghost w: Ref)
+                implicit ghost sh: Map[Int, Ref], implicit ghost e: Ref,
+                implicit ghost w: Ref)
     returns (ok: Bool)
-    requires T.log_inv(p, l, sh) && Obj.is_obj(l, w) && 0 <= x
+    requires T.log_inv(p, l, sh, e) && Obj.is_obj(l, w) && 0 <= x
     requires 0 <= ao && ao < nbits && 0 <= bo && bo < nbits
     requires covered(flat(ab, ao)) && covered(flat(bb, bo)) && flat(ab, ao) != flat(bb, bo)
+    opens T.log_inv(p, l, sh, e), Obj.is_obj(l, w), Nats.step, T.B.bor(_),
+      T.Locks.shard_inv(_, _, _)
   {
     val a: Int := flat(ab, ao);
     val b: Int := flat(bb, bo);
     var t: Ref;
     ghost var g0: Map[Int, Int];
-    t, g0 := T.begin(p, l, sh);
+    t, g0 := T.begin(p, l, sh, e);
     ghost val m: Map[Int, Int] := { k: Int :: 0 };
     ghost val s0: Set[Int] := {};
     var ra: Int;
     ghost var mc1: Map[Int, Int];
     ghost var g1: Map[Int, Int];
-    ra, mc1, g1 := T.read_buf(t, ab, ao, kind(ab), l, sh, s0, m, m, g0, w);
+    ra, mc1, g1 := T.read_buf(t, ab, ao, kind(ab), l, sh, e, s0, m, m, g0, w);
     ghost val s1: Set[Int] := s0 ++ {a};
     var rb: Int;
     ghost var mc2: Map[Int, Int];
     ghost var g2: Map[Int, Int];
-    rb, mc2, g2 := T.read_buf(t, bb, bo, kind(bb), l, sh, s1, mc1, m[a := ra], g1, w);
+    rb, mc2, g2 := T.read_buf(t, bb, bo, kind(bb), l, sh, e, s1, mc1, m[a := ra], g1, w);
     ghost val s2: Set[Int] := s1 ++ {b};
     ghost val m2: Map[Int, Int] := m[a := ra][b := rb];
     if (ra < x || !fits(ra - x, a) || !fits(rb + x, b)) {
-      T.abort(t, l, sh, s2, mc2, m2, g2);
-      T.release_all(t, sh, s2, mc2, g2);
+      T.abort(t, l, sh, e, s2, mc2, m2, g2);
+      T.release_all(t, sh, e, s2, mc2, g2);
       ok := false;
     } else {
       ghost var mc3: Map[Int, Int];
       ghost var g3: Map[Int, Int];
-      mc3, g3 := T.overwrite(t, ab, ao, kind(ab), ra - x, l, sh, s2, mc2, m2, g2);
+      mc3, g3 := T.overwrite(t, ab, ao, kind(ab), ra - x, l, sh, e, s2, mc2, m2, g2);
       ghost var mc4: Map[Int, Int];
       ghost var g4: Map[Int, Int];
-      mc4, g4 := T.overwrite(t, bb, bo, kind(bb), rb + x, l, sh, s2 ++ {a}, mc3,
+      mc4, g4 := T.overwrite(t, bb, bo, kind(bb), rb + x, l, sh, e, s2 ++ {a}, mc3,
                              m2[a := ra - x], g3);
       ghost val m4: Map[Int, Int] := m2[a := ra - x][b := rb + x];
       ghost val s4: Set[Int] := (s2 ++ {a}) ++ {b};
-      fold Nats.step(s4, mc4, m4, g4);
-      ok := T.commit(t, true, l, sh, s4, mc4, m4, g4, w);
+      fold Nats.step(e, s4, mc4, m4, g4);
+      ok := T.commit(t, true, l, sh, e, s4, mc4, m4, g4, w);
     }
   }
 }
