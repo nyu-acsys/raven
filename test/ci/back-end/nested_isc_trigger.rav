@@ -1,0 +1,23 @@
+// The triggers of a nested iterated conjunction whose outer quantifier has none.
+
+field f: Int
+
+lemma frame(s: Set[Int], m: Map[Int, Set[Int]], r: Map[Int, Ref])
+  requires forall a: Int :: a in s ==>
+    (forall b: Int :: {r[b]} b in m[a] ==> own(r[b].f, 1, 0.75))
+  ensures forall a: Int :: a in s ==>
+    (forall b: Int :: {r[b]} b in m[a] ==> own(r[b].f, 1, 0.75))
+{
+}
+
+proc read(s: Set[Int], m: Map[Int, Set[Int]], r: Map[Int, Ref], a: Int, c: Int)
+  returns (v: Int)
+  requires forall a: Int :: a in s ==>
+    (forall b: Int :: {r[b]} b in m[a] ==> own(r[b].f, 1, 0.75))
+  requires a in s && c in m[a]
+  ensures forall a: Int :: a in s ==>
+    (forall b: Int :: {r[b]} b in m[a] ==> own(r[b].f, 1, 0.75))
+  ensures v == 1
+{
+  v := r[c].f;
+}

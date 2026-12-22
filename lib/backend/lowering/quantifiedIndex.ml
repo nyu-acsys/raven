@@ -129,30 +129,33 @@ let rec covering_terms vars e =
       end
   | Binder _ -> []
 
-(** Triggers of [term] mentioning all [vars]: [term], with terms of [guard] for the
-    variables it misses, which only the guard may determine. Guard terms that also mention
-    the variables of [term] come first: they match together with [term] instead of with
-    every instance of it. *)
-let triggers_with_guard vars ~guard term =
-  let symbols = Expr.symbols term in
+(** Triggers extending [trigger] to mention all [vars]: [trigger], with terms of [guard]
+    for the variables it misses, which only the guard may determine. Guard terms that also
+    mention the variables of [trigger] come first: they match together with [trigger]
+    instead of with every instance of it. *)
+let complete_trigger vars ~guard trigger =
+  let symbols = Set.union_list (module QualIdent) (List.map trigger ~f:Expr.symbols) in
   let missing =
     List.filter vars ~f:(fun vd ->
         not (Set.mem symbols (QualIdent.from_ident vd.Type.var_name)))
   in
   let dedup terms = List.dedup_and_sort terms ~compare:Expr.compare in
   let covering vars = dedup (covering_terms vars guard) in
-  if List.is_empty missing then [ [ term ] ]
+  if List.is_empty missing then [ trigger ]
   else
     match List.find [ covering vars; covering missing ] ~f:(Fn.non List.is_empty) with
-    | Some terms -> List.map terms ~f:(fun t -> [ term; t ])
+    | Some terms -> List.map terms ~f:(fun t -> trigger @ [ t ])
     | None ->
         (* One term for each missing variable. *)
         let per_var =
           List.map missing ~f:(fun vd -> List.hd (covering_terms [ vd ] guard))
         in
         if List.for_all per_var ~f:Option.is_some then
-          [ term :: dedup (List.filter_opt per_var) ]
+          [ trigger @ dedup (List.filter_opt per_var) ]
         else []
+
+(** Triggers of [term] mentioning all [vars], completed by terms of [guard]. *)
+let triggers_with_guard vars ~guard term = complete_trigger vars ~guard [ term ]
 
 (** The injectivity of [expr] in the variables of [universal_quants] under [conditions].
     With [compatible], only of instances for which it holds, given a renaming from one

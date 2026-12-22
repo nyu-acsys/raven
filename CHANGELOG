@@ -61,6 +61,7 @@ All notable changes to this project will be documented in this file.
 - An iterated separating conjunction no longer reuses an inverse that would capture its bound variable, which failed with an unknown identifier.
 - Printed quantifiers no longer break the line before `::`, where the printed program would not parse.
 - Checks no longer receive auto lemmas they cannot trigger, such as other procedures' inverses of iterated conjunctions.
+- Nested iterated separating conjunctions whose outer quantifier has no trigger no longer emit solver warnings about incomplete patterns.
 
 ## [1.8.0] - 2026-12-12
 

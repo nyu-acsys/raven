@@ -1472,9 +1472,13 @@ module QuantifiedTransfer = struct
               (QuantifiedIndex.covering_terms vars (Expr.mk_and conds))
           else []
         in
-        List.map
-          (List.concat universal_quants.triggers)
-          ~f:(fact universal_quants.triggers)
+        (* Triggers of nested quantifiers may miss the outer variables. *)
+        let trigs =
+          List.concat_map universal_quants.triggers
+            ~f:(complete_trigger vars ~guard:(Expr.mk_and conds))
+        in
+        (if List.is_empty trigs then []
+         else List.map (List.concat universal_quants.triggers) ~f:(fact trigs))
         @
         if List.is_empty guard_terms then []
         else [ fact (List.map guard_terms ~f:List.return) key ]
