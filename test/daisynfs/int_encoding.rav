@@ -119,12 +119,6 @@ module Collections {
     ensures Seq.length(splice(s, off, x)) == Seq.length(s)
   {}
 
-  // The segment at off of a splice there.
-  lemma splice_segment(s: Seq[Int], off: Int, x: Seq[Int])
-    requires 0 <= off && off + Seq.length(x) <= Seq.length(s)
-    ensures splice(s, off, x)[off..off + Seq.length(x)] == x
-  {}
-
   // A slice of a slice.
   lemma double_subslice(s: Seq[Int], a: Int, b: Int, c: Int, d: Int)
     requires 0 <= a && a <= b && b <= Seq.length(s) && 0 <= c && c <= d && d <= b - a
@@ -135,6 +129,36 @@ module Collections {
   lemma subslice_app(s: Seq[Int], a: Int, b: Int, c: Int)
     requires 0 <= a && a <= b && b <= c && c <= Seq.length(s)
     ensures s[a..b] ++ s[b..c] == s[a..c]
+  {}
+
+  // A slice of a prefix.
+  lemma prefix_slice(s: Seq[Int], n: Int, a: Int, b: Int)
+    requires 0 <= a && a <= b && b <= n && n <= Seq.length(s)
+    ensures s[..n][a..b] == s[a..b]
+  {}
+
+  // A prefix of a prefix.
+  lemma prefix_prefix(s: Seq[Int], n: Int, m: Int)
+    requires 0 <= m && m <= n && n <= Seq.length(s)
+    ensures s[..n][..m] == s[..m]
+  {}
+
+  // A prefix and the slice after it.
+  lemma prefix_app(s: Seq[Int], a: Int, b: Int)
+    requires 0 <= a && a <= b && b <= Seq.length(s)
+    ensures s[..a] ++ s[a..b] == s[..b]
+  {}
+
+  // A prefix of a splice within it.
+  lemma splice_prefix(s: Seq[Int], off: Int, x: Seq[Int], n: Int)
+    requires 0 <= off && off + Seq.length(x) <= n && n <= Seq.length(s)
+    ensures splice(s, off, x)[..n] == splice(s[..n], off, x)
+  {}
+
+  // Two adjacent splices.
+  lemma splice_splice(s: Seq[Int], off: Int, x: Seq[Int], y: Seq[Int])
+    requires 0 <= off && off + Seq.length(x) + Seq.length(y) <= Seq.length(s)
+    ensures splice(splice(s, off, x), off + Seq.length(x), y) == splice(s, off, x ++ y)
   {}
 
   // Dafny's seq(n, f), of f given by the map m.

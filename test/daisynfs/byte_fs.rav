@@ -227,7 +227,7 @@ module ByteFs {
 
   // Dafny's data: the bytes up to the inode's size.
   func file_data(st: View) returns (d: Seq[Int]) {
-    C.seq_of(st.iv.meta.sz, raw_bytes(st.iv, st.bm))
+    raw_data(st)[..st.iv.meta.sz]
   }
 
   // The opened inode's size and attributes are valid.
@@ -240,13 +240,11 @@ module ByteFs {
     IndFs.inode_tree(ino);
   }
 
-  // Blocks and a size that are the same keep the bytes.
+  // Blocks that are the same keep the raw bytes.
   lemma bytes_frame(st: View, st1: View)
     requires forall m: Int :: {blk(st1, m)}
       BlockFs.is_lba(m) ==> blk(st1, m) == blk(st, m)
-    requires st1.iv.meta.sz == st.iv.meta.sz
-    requires 0 <= st.iv.meta.sz && st.iv.meta.sz <= max_sz
-    ensures raw_data(st1) == raw_data(st) && file_data(st1) == file_data(st)
+    ensures raw_data(st1) == raw_data(st)
   {
     ghost val r: Seq[Int] := raw_data(st);
     ghost val r1: Seq[Int] := raw_data(st1);
@@ -255,19 +253,7 @@ module ByteFs {
       assert BlockFs.is_lba(k / 4096);
     }
     assert r1 == r;
-    ghost val d: Seq[Int] := file_data(st);
-    ghost val d1: Seq[Int] := file_data(st1);
-    assert forall k: Int :: {d1[k]} 0 <= k && k < Seq.length(d1) ==> d1[k] == d[k]
-      with {
-      assert BlockFs.is_lba(k / 4096);
-    }
   }
-
-  // The data are a prefix of the raw data.
-  lemma data_raw(st: View, a: Int, b: Int)
-    requires 0 <= a && a <= b && b <= st.iv.meta.sz && st.iv.meta.sz <= max_sz
-    ensures file_data(st)[a..b] == raw_data(st)[a..b]
-  {}
 
   // alignedRead: the block at the byte offset off.
   proc aligned_read(fs: Ref, tx: Ref, ghost ino: Int, i: Ref, off: Int,
@@ -342,18 +328,7 @@ module ByteFs {
     ok, st1 := aligned_raw_write(fs, tx, ino, i, bs, off);
     {!
       if (ok) {
-        ghost val r: Seq[Int] := raw_data(st);
-        ghost val r1: Seq[Int] := raw_data(st1);
-        ghost val f: Seq[Int] := file_data(st);
-        ghost val f1: Seq[Int] := file_data(st1);
-        assert forall k: Int :: {f1[k]}
-          0 <= k && k < Seq.length(f1) ==>
-            f1[k] == (off <= k && k < off + 4096 ? d[k - off] : f[k])
-          with {
-          assert f1[k] == r1[k] && f[k] == r[k];
-        }
-        assert Seq.length(C.splice(f, off, d)) == Seq.length(f1);
-        assert f1 == C.splice(f, off, d);
+        C.splice_prefix(raw_data(st), off, d, st.iv.meta.sz);
       }
     !}
   }
@@ -371,7 +346,7 @@ module ByteFs {
   {
     sz_bound(ino);
     ghost val raw: Seq[Int] := raw_data(st);
-    data_raw(st, off, off + len);
+    C.prefix_slice(raw, st.iv.meta.sz, off, off + len);
     Round.div_mod(off);
     val off0: Int := off / 4096 * 4096;
     bs := aligned_read(fs, tx, ino, i, off0);
@@ -441,6 +416,7 @@ module ByteFs {
     ensures ok ==> off + len <= Seq.length(file_data(st)) &&
       own(bs.Bytes.bytes, file_data(st)[off..off + len])
   {
+    sz_bound(ino);
     val m: Inodes.Meta := MemInodes.meta(i);
     if (off + len > Bytes.u64_max || off + len > m.sz) {
       ok := false;
@@ -504,7 +480,7 @@ module ByteFs {
         ghost val r: Seq[Int] := raw_data(st);
         assert forall k: Int :: {f[k]} off <= k && k < Seq.length(f) ==> f[k] == 0
           with {
-          assert f[k] == r[k] && r[off..off + len][k - off] == r[k];
+          assert r[off..off + len][k - off] == r[k];
         }
         assert Seq.length(f[off..]) == Seq.length(Bytes.repeat(0, Seq.length(f) - off));
         assert f[off..] == Bytes.repeat(0, Seq.length(f) - off);
@@ -529,18 +505,10 @@ module ByteFs {
     st1 := IndFs.write_inode_meta(i, ino, Inodes.mk_meta(sz1, m.attrs));
     junk := raw_data(st)[m.sz..sz1];
     {!
-      ghost val f: Seq[Int] := file_data(st);
-      ghost val f1: Seq[Int] := file_data(st1);
-      ghost val r: Seq[Int] := raw_data(st);
-      assert forall k: Int :: {f1[k]}
-        0 <= k && k < sz1 ==> f1[k] == (k < m.sz ? f[k] : junk[k - m.sz])
-        with {
-        assert BlockFs.is_lba(k / 4096);
-        assert blk(st1, k / 4096) == blk(st, k / 4096);
-        assert f1[k] == r[k];
-      }
-      assert Seq.length(f ++ junk) == sz1;
-      assert f1 == f ++ junk;
+      assert forall n: Int :: {blk(st1, n)}
+        BlockFs.is_lba(n) ==> blk(st1, n) == blk(st, n);
+      bytes_frame(st, st1);
+      C.prefix_app(raw_data(st), m.sz, sz1);
     !}
   }
 
@@ -599,17 +567,7 @@ module ByteFs {
     st1 := st;
     if (unused_start < max_sz) {
       done, st1 := zero_from_raw(fs, tx, ino, i, unused_start, sz_hint);
-      {!
-        ghost val f: Seq[Int] := file_data(st);
-        ghost val f1: Seq[Int] := file_data(st1);
-        ghost val r: Seq[Int] := raw_data(st);
-        ghost val r1: Seq[Int] := raw_data(st1);
-        assert forall k: Int :: {f1[k]} 0 <= k && k < Seq.length(f1) ==> f1[k] == f[k]
-          with {
-          assert f1[k] == r1[k] && f[k] == r[k];
-        }
-        assert f1 == f;
-      !}
+      assert file_data(st1) == file_data(st);
     }
   }
 
@@ -630,13 +588,10 @@ module ByteFs {
     ghost var st2: View;
     st2 := IndFs.write_inode_meta(i, ino, Inodes.mk_meta(sz1, m.attrs));
     {!
-      ghost val f: Seq[Int] := file_data(st);
-      ghost val f2: Seq[Int] := file_data(st2);
-      assert forall k: Int :: {f2[k]} 0 <= k && k < sz1 ==> f2[k] == f[k]
-        with {
-        assert BlockFs.is_lba(k / 4096);
-      }
-      assert f2 == f[..sz1];
+      assert forall n: Int :: {blk(st2, n)}
+        BlockFs.is_lba(n) ==> blk(st2, n) == blk(st, n);
+      bytes_frame(st, st2);
+      C.prefix_prefix(raw_data(st), m.sz, sz1);
     !}
     // zero a limited amount of free space right away, within the same transaction
     var size_to_zero: Int := old_sz;
@@ -683,20 +638,15 @@ module ByteFs {
       Round.div_mod(off);
       val aligned_off: Int := off / 4096 * 4096;
       val blk: Ref := aligned_read(fs, tx, ino, i, aligned_off);
-      ghost val r: Seq[Int] := raw_data(st);
       ghost val f: Seq[Int] := file_data(st);
       ByteHelpers.copy_to(blk, off % 4096, bs);
       ok, st1 := aligned_raw_write(fs, tx, ino, i, blk, aligned_off);
       {!
         if (ok) {
-          ghost val r1: Seq[Int] := raw_data(st1);
           ghost val f1: Seq[Int] := file_data(st1);
           assert forall k: Int :: {f1[k]}
             0 <= k && k < Seq.length(f1) ==>
-              f1[k] == (off <= k && k < off + n ? d[k - off] : f[k])
-            with {
-            assert f1[k] == r1[k] && f[k] == r[k];
-          }
+              f1[k] == (off <= k && k < off + n ? d[k - off] : f[k]);
           C.splice_length(f, off, d);
           assert f1 == C.splice(f, off, d);
         }
@@ -733,20 +683,11 @@ module ByteFs {
       ok, st1 := update_in_place(fs, tx, ino, i, off, bs);
       if (ok) {
         ghost val f: Seq[Int] := file_data(st);
-        ghost val f2: Seq[Int] := file_data(st1);
         ok, st1 := update_in_place(fs, tx, ino, i, off + len1, bs2);
         {!
           if (ok) {
-            ghost val f1: Seq[Int] := file_data(st1);
-            assert forall k: Int :: {f1[k]}
-              0 <= k && k < Seq.length(f1) ==>
-                f1[k] == (off <= k && k < off + n ? d[k - off] : f[k])
-              with {
-              assert f1[k] ==
-                (off + len1 <= k && k < off + n ? d2[k - off - len1] : f2[k]);
-            }
-            assert Seq.length(C.splice(f, off, d)) == Seq.length(f1);
-            assert f1 == C.splice(f, off, d);
+            C.splice_splice(f, off, d[..len1], d2);
+            assert d[..len1] ++ d2 == d;
           }
         !}
       }
