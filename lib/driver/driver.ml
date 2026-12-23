@@ -717,7 +717,8 @@ let check_program ?on_typed ?on_scheduled ?on_progress ?select_member ?library_s
       in
       Stdlib.Fun.protect ~finally:(fun () -> Smt.SmtSolver.stop solver_session)
       @@ fun () ->
-      Backend.SmtPreamble.initialize solver_session ~diagnostics:config.smt_diagnostics;
+      Backend.SmtPreamble.initialize solver_session ~diagnostics:config.smt_diagnostics
+        ~bitvectors:(Backend.SmtPreamble.declares_bitvectors (Map.data tbl.tbl_symbols));
       Backend.SmtPreamble.declare_tuple_sorts solver_session arities;
       let fingerprinting =
         if config.fingerprints || Option.is_some config.cache_dir then

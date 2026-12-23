@@ -8,8 +8,8 @@
                 ^^^^^^^^^^^^^^^^^^^^^^^^^
   Related Location: This assertion may not hold.
   [Error] Counterexample:
-    x = 128bv8
-    y = 0bv8
+    x = 16bv8
+    y = 17bv8
   [Error] File "./bitvectors.rav", line 9, columns 2-2:
   9 | {}
         ^
