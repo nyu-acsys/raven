@@ -246,6 +246,12 @@ module InodeFs[O: InodeContent] {
     ensures J.in_data(inode_addr(ino))
   {}
 
+  // The bit of the block bn is in the journal's data.
+  lemma bit_in_data(bn: Int)
+    requires blkno_ok(bn)
+    ensures J.in_data(data_bit_addr(bn)) && J.size(data_bit_addr(bn)) == 1
+  {}
+
   // finishInode: writes back the open inode, of value iv with a tree over the blocks it
   // owns, and closes it.
   proc finish_inode(fs: Ref, tx: Ref, ino: Int, i: Ref, implicit ghost iv: Inode,
@@ -345,6 +351,7 @@ module InodeFs[O: InodeContent] {
     unfold txn(tx, e, h, o)[ghost val t := t, ghost val c := c];
       var used: Bool;
       ghost var t1: TS;
+      bit_in_data(bn);
       used, t1 := J.read_bit(tx, data_bit_addr(bn), e.l, e.sh, e.b, t, e.w);
       ghost var c2: St := c;
       {!
@@ -366,6 +373,7 @@ module InodeFs[O: InodeContent] {
         A.free_num(bal, bn, mx / 8);
       } else {
         ghost var t2: TS;
+        bit_in_data(bn);
         t2 := J.write_bit(tx, data_bit_addr(bn), true, e.l, e.sh, e.b, t1);
         ghost val c3: St := BClient.set_bit(c2, a, bn);
         {!
@@ -398,6 +406,7 @@ module InodeFs[O: InodeContent] {
     BClient.objs();
     unfold txn(tx, e, h, o)[ghost val t := t, ghost val c := c];
     ghost var t1: TS;
+    bit_in_data(bn);
     t1 := J.write_bit(tx, data_bit_addr(bn), false, e.l, e.sh, e.b, t);
     ghost var c2: St := c;
     {!
