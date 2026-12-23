@@ -1,8 +1,69 @@
-// The NFS specification of DaisyNFS (its module Nfs).
+// The NFS specification of DaisyNFS (its module Nfs): files, and what the operations
+// return. Dafny's map of files has all inode numbers here, with no_file for those it
+// leaves out.
+//
+// Not yet ported: what the operations other than GETATTR and READ use, and the numbers
+// of the results on the wire.
 
-include "int_encoding.rav"
+include "inode.rav"
 
 module Nfs {
+  import Inodes.Attrs
+
+  // A directory maps the names to inode numbers, 0 if there is no such name.
+  type File = data {
+    case no_file
+    case byte_file(bytes: Seq[Int], battrs: Attrs)
+    case dir_file(dir: Map[Seq[Int], Int], dattrs: Attrs)
+  }
+
+  func file_attrs(f: File) returns (a: Attrs) {
+    f is dir_file ? f.dattrs : f.battrs
+  }
+
+  type Error = data {
+    case noent
+    case exist
+    case not_dir
+    case is_dir
+    case inval
+    case fbig
+    case no_spc
+    case name_too_long
+    case not_empty
+    case bad_handle
+    case server_fault
+    case juke_box(sz_hint: Int)
+    // Internal to the server.
+    case lock_order_violated(locks: Seq[Int])
+  }
+
+  type Ftype3 = data {
+    case nfs3_reg
+    case nfs3_dir
+    case nfs3_blk
+    case nfs3_chr
+    case nfs3_lnk
+    case nfs3_sock
+    case nfs3_fifo
+  }
+
+  type Fattr3 = data {
+    case fattr3(ftype: Ftype3, size: Int, attrs: Attrs)
+  }
+
+  // The size of a directory is a detail of its encoding.
+  func is_file_attrs(f: File, a: Fattr3) returns (r: Bool) {
+    f != no_file && (f is byte_file) == (a.ftype == nfs3_reg) &&
+    (f is dir_file) == (a.ftype == nfs3_dir) && file_attrs(f) == a.attrs &&
+    (f is byte_file ==> Seq.length(f.bytes) == a.size)
+  }
+
+  // The bytes read are in the buffer buf.
+  type ReadResult = data {
+    case read_result(buf: Ref, eof: Bool)
+  }
+
   // bs is what a read of len bytes at off gives of f, and eof whether it reaches the
   // end.
   func is_read_data(f: Seq[Int], off: Int, len: Int, bs: Seq[Int], eof: Bool)
@@ -12,5 +73,18 @@ module Nfs {
     (off + Seq.length(bs) <= Seq.length(f) ==>
        bs == f[off..off + Seq.length(bs)]) &&
     eof == (off + Seq.length(bs) >= Seq.length(f))
+  }
+}
+
+// Dafny's Result<T>.
+module Result[V: Library.Type] : Library.Type {
+  rep type T = data {
+    case ok(v: V)
+    case err(e: Nfs.Error)
+  }
+
+  // IsDirToInval: READ and WRITE are to return inval for a directory.
+  func is_dir_to_inval(r: T) returns (r1: T) {
+    r == err(Nfs.is_dir) ? err(Nfs.inval) : r
   }
 }

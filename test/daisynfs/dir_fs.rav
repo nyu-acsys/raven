@@ -1,0 +1,263 @@
+// DaisyNFS's directory file system (DirFs), whose operations are those of NFS. Dafny's
+// DirFilesys keeps a ghost map of all files; here a transaction has one of the files it
+// has seen, each owned as its closed inode. An operation adds the files it opens to the
+// map, and changes the map as Dafny's changes the ghost one.
+//
+// Not yet ported: the operations but GETATTR and READ, that the root is a directory, how
+// transactions end, and Init and Recover.
+
+include "mem_dirent.rav"
+
+module DirFs {
+  module TypedFs = MemDirEntries.TypedFs
+  module F = TypedFs.F
+  module IndFs = TypedFs.IndFs
+  import Nfs._
+  import MemInodes.mem_inode
+  import Inodes.InodeType
+  import Inodes.invalid_type
+  import Inodes.file_type
+  import Inodes.dir_type
+  import FsKinds.ino_ok
+  import FsView.inode_id
+  import IndFs.View
+  import IndFs.closed
+  import TypedFs.Env
+  import TypedFs.is_tfs
+  import TypedFs.valid_ino
+  import TypedFs.ty
+  import TypedFs.ByteFs.file_data
+  import Machine.is_u64
+
+  // The files that a transaction has seen, by their inode numbers.
+  type Files = Map[Int, Option[File]]
+
+  val unseen: Option[File] = Option.none
+
+  // The file that an inode of view st is.
+  func file_of(st: View) returns (f: File) {
+    ty(st) == invalid_type ? no_file
+      : ty(st) == file_type ? byte_file(file_data(st), st.iv.meta.attrs)
+      : dir_file(DirEntries.dir(DirEntries.dec(file_data(st))), st.iv.meta.attrs)
+  }
+
+  // The closed inode ino, which is the file f.
+  pred file(h: Ref, ino: Int, f: File) {
+    exists st: View :: closed(h, ino, st) && file_of(st) == f
+  }
+
+  // The files m, of the inodes o.
+  pred files(h: Ref, o: Set[Int], m: Files) {
+    (forall ino: Int :: {m[ino]}
+       ino_ok(ino) ==> (inode_id(ino) in o) == (m[ino] is some)) &&
+    (forall ino: Int :: {m[ino]}
+       ino_ok(ino) && m[ino] is some ==> file(h, ino, m[ino].value))
+  }
+
+  // A transaction with its tokens h, which has seen the files m.
+  pred txn(tx: Ref, e: F.Env, h: Ref, m: Files) {
+    exists o: Set[Int] :: F.txn(tx, e, h, o) && files(h, o, m)
+  }
+
+  // The transaction of which the inode ino is open, and which has seen m otherwise.
+  inline pred txn_open(tx: Ref, e: F.Env, h: Ref, o: Set[Int], m: Files, ino: Int) {
+    F.txn(tx, e, h, o) && inode_id(ino) in o &&
+    files(h, o -- {inode_id(ino)}, m[ino := unseen])
+  }
+
+  // A transaction that can only be aborted.
+  pred failed(tx: Ref, e: F.Env, h: Ref) {
+    exists o: Set[Int] :: F.txn(tx, e, h, o)
+  }
+
+  // A transaction that has seen m finds the file f at ino: the one in m, if any.
+  func finds(m: Files, ino: Int, f: File) returns (r: Bool) {
+    ino_ok(ino) ? (m[ino] is some ==> m[ino].value == f) : f == no_file
+  }
+
+  // The files m, and f at ino.
+  func with_file(m: Files, ino: Int, f: File) returns (m1: Files) {
+    ino_ok(ino) ? m[ino := Option.some(f)] : m
+  }
+
+  // Begin: a transaction that has seen no files.
+  proc begin(t: Ref, implicit ghost g: Env)
+    returns (tx: Ref, ghost h: Ref)
+    requires is_tfs(t, g)
+    ensures txn(tx, g.e, h, { ino: Int :: unseen })
+  {
+    val fs: Ref := TypedFs.get_bfs(t, g.fs, g.a);
+    tx, h := F.begin(fs, g.e);
+    fold files(h, {}, { ino: Int :: unseen });
+    fold txn(tx, g.e, h, { ino: Int :: unseen })[o := {}];
+  }
+
+  // The closed inode ino joins the files, as f.
+  lemma close(ghost ino: Int, implicit ghost tx: Ref, implicit ghost e: F.Env,
+      implicit ghost h: Ref, implicit ghost o: Set[Int], implicit ghost m: Files,
+      implicit ghost st: View)
+    requires txn_open(tx, e, h, o, m, ino) && ino_ok(ino) && closed(h, ino, st)
+    ensures txn(tx, e, h, m[ino := Option.some(file_of(st))])
+  {
+    ghost val m1: Files := m[ino := Option.some(file_of(st))];
+    unfold files(h, o -- {inode_id(ino)}, m[ino := unseen]);
+    FsState.inode_obj(ino);
+    fold file(h, ino, file_of(st));
+    fold files(h, o, m1);
+    fold txn(tx, e, h, m1);
+  }
+
+  // Dafny's startInode of TypedFs: opens the inode ino, if it is allocated.
+  proc start_inode(t: Ref, tx: Ref, ino: Int, implicit ghost h: Ref,
+      implicit ghost m: Files, implicit ghost g: Env)
+    returns (ok: Bool, i: Ref, implicit ghost st: View, implicit ghost o: Set[Int])
+    requires is_tfs(t, g) && txn(tx, g.e, h, m) && ino_ok(ino)
+    ensures finds(m, ino, file_of(st)) && ok == (file_of(st) != no_file)
+    ensures ok ? txn_open(tx, g.e, h, o, m, ino) && valid_ino(h, ino, i, st) && st.w &&
+                 DirContent.ok(ty(st), file_data(st))
+               : txn(tx, g.e, h, with_file(m, ino, no_file))
+  {
+    unfold txn(tx, g.e, h, m)[ghost val o0 := o];
+    unfold files(h, o0, m);
+    FsState.inode_obj(ino);
+    ghost var st0: View;
+    {!
+      if (m[ino] is some) {
+        unfold file(h, ino, m[ino].value)[st0 := st];
+      }
+    !}
+    o := o0 ++ {inode_id(ino)};
+    fold files(h, o -- {inode_id(ino)}, m[ino := unseen]);
+    ok, i, st := TypedFs.start_inode(t, tx, ino, h, o0, g, st0);
+    {!
+      if (!ok) {
+        close(ino);
+      }
+    !}
+  }
+
+  // inodeFattr3: the attributes of the opened inode ino.
+  proc inode_fattr3(ghost ino: Int, i: Ref, implicit ghost h: Ref,
+      implicit ghost st: View)
+    returns (a: Fattr3)
+    requires valid_ino(h, ino, i, st)
+    ensures valid_ino(h, ino, i, st) && is_file_attrs(file_of(st), a)
+  {
+    TypedFs.ByteFs.sz_bound(ino);
+    val mt: Inodes.Meta := MemInodes.meta(i);
+    a := fattr3(mt.attrs.ty == dir_type ? nfs3_dir : nfs3_reg, mt.sz, mt.attrs);
+  }
+
+  // GETATTR: the attributes of the file f at ino.
+  proc getattr(t: Ref, tx: Ref, ino: Int, implicit ghost h: Ref, implicit ghost m: Files,
+      implicit ghost g: Env)
+    returns (r: Result[Fattr3], implicit ghost f: File)
+    requires is_tfs(t, g) && txn(tx, g.e, h, m) && is_u64(ino)
+    ensures txn(tx, g.e, h, with_file(m, ino, f)) && finds(m, ino, f)
+    ensures r == Result.err(bad_handle) ==> f == no_file
+    ensures r is ok ==> is_file_attrs(f, r.v)
+  {
+    f := no_file;
+    r := Result.err(bad_handle);
+    val bounds_ok: Bool := FsKinds.is_ino_ok(ino);
+    if (bounds_ok) {
+      var ok: Bool;
+      var i: Ref;
+      ghost var st: View;
+      ok, i, st := start_inode(t, tx, ino);
+      f := file_of(st);
+      if (ok) {
+        val a: Fattr3 := inode_fattr3(ino, i);
+        TypedFs.finish_inode_readonly(ino, i);
+        close(ino);
+        r := Result.ok(a);
+      }
+    }
+  }
+
+  // openFile: opens the inode ino, if it is a file with bytes.
+  proc open_file(t: Ref, tx: Ref, ino: Int, implicit ghost h: Ref,
+      implicit ghost m: Files, implicit ghost g: Env)
+    returns (r: Result[Ref], implicit ghost st: View, implicit ghost o: Set[Int])
+    requires is_tfs(t, g) && txn(tx, g.e, h, m) && ino_ok(ino)
+    ensures finds(m, ino, file_of(st))
+    ensures r is ok ? txn_open(tx, g.e, h, o, m, ino) && valid_ino(h, ino, r.v, st) &&
+                      st.w && ty(st) == file_type
+                    : txn(tx, g.e, h, with_file(m, ino, file_of(st)))
+    ensures r is err ==> r.e == bad_handle || r.e == is_dir
+    ensures r == Result.err(bad_handle) ==> file_of(st) == no_file
+    ensures r == Result.err(is_dir) ==> file_of(st) is dir_file
+  {
+    var ok: Bool;
+    var i: Ref;
+    ok, i, st, o := start_inode(t, tx, ino);
+    if (!ok) {
+      r := Result.err(bad_handle);
+    } else {
+      val ty0: InodeType := MemInodes.ty(i);
+      if (ty0 == dir_type) {
+        TypedFs.finish_inode_readonly(ino, i);
+        close(ino);
+        r := Result.err(is_dir);
+      } else {
+        r := Result.ok(i);
+      }
+    }
+  }
+
+  // READ: at most len bytes d at off of the file f at ino.
+  proc read(t: Ref, tx: Ref, ino: Int, off: Int, len: Int, implicit ghost h: Ref,
+      implicit ghost m: Files, implicit ghost g: Env)
+    returns (r: Result[ReadResult], implicit ghost f: File, implicit ghost d: Seq[Int])
+    requires is_tfs(t, g) && txn(tx, g.e, h, m)
+    requires is_u64(ino) && is_u64(off) && is_u64(len)
+    ensures r is ok ? txn(tx, g.e, h, with_file(m, ino, f)) : failed(tx, g.e, h)
+    ensures r != Result.err(server_fault) ==> finds(m, ino, f)
+    ensures r == Result.err(bad_handle) ==> f == no_file
+    ensures r == Result.err(inval) ==> f is dir_file
+    ensures r is ok ==> f is byte_file && own(r.v.buf.Bytes.bytes, d) &&
+      is_read_data(f.bytes, off, len, d, r.v.eof)
+  {
+    f := no_file;
+    val bounds_ok: Bool := FsKinds.is_ino_ok(ino);
+    if (len > TypedFs.rd_max) {
+      r := Result.err(server_fault);
+      fail(tx);
+    } else if (!bounds_ok) {
+      r := Result.err(bad_handle);
+      fail(tx);
+    } else {
+      var i_r: Result[Ref];
+      ghost var st: View;
+      i_r, st := open_file(t, tx, ino);
+      f := file_of(st);
+      i_r := Result.is_dir_to_inval(i_r);
+      if (i_r is err) {
+        r := Result.err(i_r.e);
+        fail(tx);
+      } else {
+        var bs: Ref;
+        var ok: Bool;
+        var eof: Bool;
+        bs, ok, eof, d := TypedFs.read(t, tx, ino, i_r.v, off, len);
+        TypedFs.finish_inode_readonly(ino, i_r.v);
+        close(ino);
+        if (ok) {
+          r := Result.ok(read_result(bs, eof));
+        } else {
+          r := Result.err(server_fault);
+          fail(tx);
+        }
+      }
+    }
+  }
+
+  lemma fail(ghost tx: Ref, implicit ghost e: F.Env, implicit ghost h: Ref,
+      implicit ghost m: Files)
+    requires txn(tx, e, h, m)
+    ensures failed(tx, e, h)
+  {
+    unfold txn(tx, e, h, m);
+    fold failed(tx, e, h);
+  }
+}
