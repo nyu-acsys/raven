@@ -36,8 +36,8 @@ module BlknoCache {
   }
 }
 
-module IndFs {
-  module F = InodeFs
+module IndFs[O: InodeContent] {
+  module F = InodeFs[O]
   import IndirectPos._
   import FsTree.to_blkno
   import FsTree.zl
@@ -422,7 +422,7 @@ module IndFs {
     requires F.is_fs(fs, e) && F.txn(tx, e, h, o) && ino_ok(ino)
     requires !(inode_id(ino) in o)
     ensures F.txn(tx, e, h, o ++ {inode_id(ino)}) && inode(h, ino, st) && st.w
-    ensures mem_inode(i, st.iv)
+    ensures mem_inode(i, st.iv) && O.ok(st.iv, st.bm)
   {
     ghost var iv: Inode;
     ghost var bm: Map[Int, Seq[Int]];
@@ -438,6 +438,7 @@ module IndFs {
     returns (i: Ref)
     requires F.is_fs(fs, e) && F.txn(tx, e, h, o) && closed(h, ino, st)
     ensures F.txn(tx, e, h, o) && inode(h, ino, st) && st.w && mem_inode(i, st.iv)
+    ensures O.ok(st.iv, st.bm)
   {
     unfold closed(h, ino, st);
     i := F.reopen(fs, tx, ino);
@@ -448,7 +449,7 @@ module IndFs {
   proc finish_inode(fs: Ref, tx: Ref, ino: Int, i: Ref, implicit ghost h: Ref,
       implicit ghost o: Set[Int], implicit ghost st: View, implicit ghost e: F.Env)
     requires F.is_fs(fs, e) && F.txn(tx, e, h, o) && inode(h, ino, st)
-    requires mem_inode(i, st.iv)
+    requires mem_inode(i, st.iv) && O.ok(st.iv, st.bm)
     ensures F.txn(tx, e, h, o) && closed(h, ino, view(st.iv, st.bm, st.us, true))
   {
     unfold pinode(h, ino, st, 0);
@@ -460,7 +461,7 @@ module IndFs {
   lemma finish_inode_readonly(ghost ino: Int, implicit ghost tx: Ref,
       implicit ghost e: F.Env, implicit ghost h: Ref, implicit ghost o: Set[Int],
       implicit ghost st: View)
-    requires F.txn(tx, e, h, o) && inode(h, ino, st) && st.w
+    requires F.txn(tx, e, h, o) && inode(h, ino, st) && st.w && O.ok(st.iv, st.bm)
     ensures F.txn(tx, e, h, o) && closed(h, ino, st)
   {
     unfold pinode(h, ino, st, 0);

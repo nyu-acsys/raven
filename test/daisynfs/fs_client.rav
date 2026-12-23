@@ -292,7 +292,13 @@ module BCells {
       own(vl(h, b).hb, { q: Int :: [] }, 1.0) && own(vl(h, b).hu, {}, 1.0)
 }
 
-module BClient : TxnClient {
+// What the layers above maintain of each inode that no transaction has open.
+interface InodeContent {
+  // The inode iv may have the contents bm of its blocks.
+  func ok(iv: Inodes.Inode, bm: Map[Int, Seq[Int]]) returns (r: Bool)
+}
+
+module BClient[O: InodeContent] : TxnClient {
   module ObjBytes = ObjBytes[FsKinds]
   import FsKinds.blkno_ok
   import FsView.data_at
@@ -315,11 +321,12 @@ module BClient : TxnClient {
 
   type G = FsState.G
 
-  // The inode a's value v: valid, with a tree over the contents bm of its blocks us.
+  // The inode a's value v: valid, with a tree over the contents bm of its blocks us, and
+  // with a content that the layers above allow.
   opaque func tree_at(a: Int, v: Int, bm: Map[Int, Seq[Int]], us: Set[Int])
     returns (r: Bool)
   {
-    inode_v_ok(a, v) && tree_ok(inode_of(a, v), bm, us)
+    inode_v_ok(a, v) && tree_ok(inode_of(a, v), bm, us) && O.ok(inode_of(a, v), bm)
   }
 
   durable pred ex(a: Int, v: Int) {
@@ -782,6 +789,27 @@ module BClient : TxnClient {
     }
   }
 
+  // The durable parts of the objects s from those of their blocks, at the values mm and
+  // ghost values mg1.
+  lemma fold_lent(s: Set[Int], mm: Map[Int, Int], mg1: Map[Int, G])
+    requires forall a: Int :: {ino_in(s, a)}
+      ino_in(s, a) ==> tree_at(a, mm[a], mg1[a].tb, mg1[a].tset)
+    requires forall a: Int :: ino_in(s, a) ==> d_ino(a, mg1[a].tset, mg1[a].tb)
+    requires forall b: Int :: dat_in(s, b) ==> d_dat(b, data_at(mm, b))
+    requires forall b: Int :: bit_in(s, b) && mm[ba(b)] != 1 ==> d_bit(b, mg1[ba(b)].fd)
+    ensures forall a: Int :: a in s ==> lent(a, mm[a], mg1[a])
+  {
+    objs();
+    assert forall a: Int :: a in s ==> lent(a, mm[a], mg1[a])
+      requires
+        (is_inode_obj(a) ==> d_ino(a, mg1[a].tset, mg1[a].tb)) &&
+        (is_data_obj(a) ==> d_dat(data_bn(a), ObjBytes.obj_bytes(mm[a], a))) &&
+        (is_bit_obj(a) && mm[a] != 1 ==> d_bit(bit_bn(a), mg1[a].fd))
+      with {
+      fold lent(a, mm[a], mg1[a]);
+    }
+  }
+
   // The durable parts after the commit.
   lemma commit_d(c: St)
     requires forall a: Int :: a in c.s ==> lent(a, c.mc[a], c.mg[a])
@@ -826,14 +854,7 @@ module BClient : TxnClient {
       with {
       fold d_ino(a, c.us1[a], c.bm1[a]);
     }
-    assert forall a: Int :: a in c.s ==> lent(a, c.mm[a], mg1[a])
-      requires
-        (is_inode_obj(a) ==> d_ino(a, c.us1[a], c.bm1[a])) &&
-        (is_data_obj(a) ==> d_dat(data_bn(a), ObjBytes.obj_bytes(c.mm[a], a))) &&
-        (is_bit_obj(a) && c.mm[a] != 1 ==> d_bit(bit_bn(a), c.z1[bit_bn(a)]))
-      with {
-      fold lent(a, c.mm[a], mg1[a]);
-    }
+    fold_lent(c.s, c.mm, mg1);
   }
 
   // The mirrors after the commit, from the pool and the data blocks' mirrors.

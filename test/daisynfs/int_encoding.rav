@@ -113,12 +113,6 @@ module Collections {
     s[..off] ++ x ++ s[off + Seq.length(x)..]
   }
 
-  // A splice within s keeps its length.
-  lemma splice_length(s: Seq[Int], off: Int, x: Seq[Int])
-    requires 0 <= off && off + Seq.length(x) <= Seq.length(s)
-    ensures Seq.length(splice(s, off, x)) == Seq.length(s)
-  {}
-
   // A slice of a slice.
   lemma double_subslice(s: Seq[Int], a: Int, b: Int, c: Int, d: Int)
     requires 0 <= a && a <= b && b <= Seq.length(s) && 0 <= c && c <= d && d <= b - a
@@ -153,6 +147,13 @@ module Collections {
   lemma splice_prefix(s: Seq[Int], off: Int, x: Seq[Int], n: Int)
     requires 0 <= off && off + Seq.length(x) <= n && n <= Seq.length(s)
     ensures splice(s, off, x)[..n] == splice(s[..n], off, x)
+  {}
+
+  // Writing a spliced slice back.
+  lemma double_splice(s: Seq[Int], a: Int, b: Int, off: Int, x: Seq[Int])
+    requires 0 <= a && a <= b && b <= Seq.length(s)
+    requires 0 <= off && off + Seq.length(x) <= b - a
+    ensures splice(s, a, splice(s[a..b], off, x)) == splice(s, a + off, x)
   {}
 
   // Two adjacent splices.

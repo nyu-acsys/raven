@@ -19,7 +19,8 @@ module AnyNum : AllocResource {
   }
 }
 
-module InodeFs {
+module InodeFs[O: InodeContent] {
+  module BClient = BClient[O]
   module J = JrnlSpec[FsKinds, BClient]
   module A = Alloc[AnyNum]
   import JrnlTypes.Addr
@@ -103,7 +104,8 @@ module InodeFs {
   // The closed inode ino, which the transaction with tokens h holds: its valid value iv
   // in the journal, with a tree over the contents bm of the blocks us it owns.
   pred closed(h: Ref, ino: Int, iv: Inode, bm: Map[Int, Seq[Int]], us: Set[Int]) {
-    held(h, ino, iv, bm, us) && Inodes.inode_valid(iv) && tree_ok(iv, bm, us)
+    held(h, ino, iv, bm, us) && Inodes.inode_valid(iv) && tree_ok(iv, bm, us) &&
+    O.ok(iv, bm)
   }
 
   proc get_jrnl(fs: Ref, implicit ghost j: Ref, implicit ghost a: Ref,
@@ -165,6 +167,7 @@ module InodeFs {
     requires is_fs(fs, e) && txn(tx, e, h, o) && ino_ok(ino) && !(inode_id(ino) in o)
     ensures txn(tx, e, h, o ++ {inode_id(ino)}) && held(h, ino, iv, bm, us)
     ensures mem_inode(i, iv) && Inodes.inode_valid(iv) && tree_ok(iv, bm, us)
+    ensures O.ok(iv, bm)
   {
     ghost val a: Int := inode_id(ino);
     FsState.inode_obj(ino);
@@ -213,6 +216,7 @@ module InodeFs {
     requires is_fs(fs, e) && txn(tx, e, h, o) && closed(h, ino, iv, bm, us)
     ensures txn(tx, e, h, o) && held(h, ino, iv, bm, us) && ino_ok(ino)
     ensures mem_inode(i, iv) && Inodes.inode_valid(iv) && tree_ok(iv, bm, us)
+    ensures O.ok(iv, bm)
   {
     ghost val a: Int := inode_id(ino);
     unfold closed(h, ino, iv, bm, us);
@@ -250,7 +254,7 @@ module InodeFs {
                     implicit ghost bm: Map[Int, Seq[Int]],
                     implicit ghost us: Set[Int])
     requires is_fs(fs, e) && txn(tx, e, h, o) && held(h, ino, ivd, bm, us)
-    requires mem_inode(i, iv) && tree_ok(iv, bm, us)
+    requires mem_inode(i, iv) && tree_ok(iv, bm, us) && O.ok(iv, bm)
     ensures txn(tx, e, h, o) && closed(h, ino, iv, bm, us)
   {
     ghost val a: Int := inode_id(ino);
@@ -288,7 +292,7 @@ module InodeFs {
                               implicit ghost bm: Map[Int, Seq[Int]],
                               implicit ghost us: Set[Int])
     requires txn(tx, e, h, o) && held(h, ino, iv, bm, us)
-    requires Inodes.inode_valid(iv) && tree_ok(iv, bm, us)
+    requires Inodes.inode_valid(iv) && tree_ok(iv, bm, us) && O.ok(iv, bm)
     ensures txn(tx, e, h, o) && closed(h, ino, iv, bm, us)
   {
     ghost val a: Int := inode_id(ino);

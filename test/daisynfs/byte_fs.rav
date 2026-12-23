@@ -5,8 +5,49 @@
 
 include "indirect_fs.rav"
 
-module BlockFs {
-  module F = InodeFs
+// The bytes of an inode as functions of its value and the contents of its blocks.
+module FileData {
+  import Inodes.Inode
+  import IndirectPos.idx_from_flat
+
+  // Dafny's write_data: data with bs at off, at most at its end.
+  func write_data(d: Seq[Int], off: Int, bs: Seq[Int]) returns (r: Seq[Int]) {
+    d[..off] ++ bs ++
+    (off + Seq.length(bs) <= Seq.length(d) ? d[off + Seq.length(bs)..] : [])
+  }
+
+  // Dafny's setSize_with_zeros.
+  func set_size_with_zeros(d: Seq[Int], sz: Int) returns (r: Seq[Int]) {
+    sz <= Seq.length(d) ? d[..sz] : d ++ Bytes.repeat(0, sz - Seq.length(d))
+  }
+
+  // The byte at k of the blocks of the inode iv over the contents bm.
+  func raw_bytes(iv: Inode, bm: Map[Int, Seq[Int]]) returns (m: Map[Int, Int]) {
+    { k: Int ::
+        FsTree.zl(bm, FsTree.to_blkno(iv, bm, idx_from_flat(k / 4096)))[k % 4096] }
+  }
+
+  // The bytes of all blocks.
+  func raw(iv: Inode, bm: Map[Int, Seq[Int]]) returns (d: Seq[Int]) {
+    Collections.seq_of(Inodes.max_sz, raw_bytes(iv, bm))
+  }
+
+  // The bytes up to the inode's size.
+  func bytes_of(iv: Inode, bm: Map[Int, Seq[Int]]) returns (d: Seq[Int]) {
+    raw(iv, bm)[..iv.meta.sz]
+  }
+
+  // Writes at adjacent offsets.
+  lemma write_data_app(d: Seq[Int], off: Int, x: Seq[Int], y: Seq[Int])
+    requires 0 <= off && off <= Seq.length(d)
+    ensures write_data(write_data(d, off, x), off + Seq.length(x), y) ==
+      write_data(d, off, x ++ y)
+  {}
+}
+
+module BlockFs[O: InodeContent] {
+  module IndFs = IndFs[O]
+  module F = IndFs.F
   import IndirectPos._
   import MemInodes.mem_inode
   import Inodes.Inode
@@ -184,8 +225,10 @@ module Round {
   }
 }
 
-module ByteFs {
-  module F = InodeFs
+module ByteFs[O: InodeContent] {
+  module BlockFs = BlockFs[O]
+  module IndFs = BlockFs.IndFs
+  module F = IndFs.F
   module C = Collections
   import IndirectPos._
   import MemInodes.mem_inode
@@ -194,6 +237,9 @@ module ByteFs {
   import IndFs.View
   import IndFs.closed
   import BlockFs.blk
+  import FileData.raw_bytes
+  import FileData.write_data
+  import FileData.set_size_with_zeros
 
   val max_sz: Int = Inodes.max_sz
 
@@ -203,26 +249,9 @@ module ByteFs {
     case set_size_no_spc
   }
 
-  // Dafny's write_data: data with bs at off, at most at its end.
-  func write_data(d: Seq[Int], off: Int, bs: Seq[Int]) returns (r: Seq[Int]) {
-    d[..off] ++ bs ++
-    (off + Seq.length(bs) <= Seq.length(d) ? d[off + Seq.length(bs)..] : [])
-  }
-
-  // Dafny's setSize_with_zeros.
-  func set_size_with_zeros(d: Seq[Int], sz: Int) returns (r: Seq[Int]) {
-    sz <= Seq.length(d) ? d[..sz] : d ++ Bytes.repeat(0, sz - Seq.length(d))
-  }
-
-  // The byte at k of the blocks of the inode iv over the contents bm.
-  func raw_bytes(iv: Inode, bm: Map[Int, Seq[Int]]) returns (m: Map[Int, Int]) {
-    { k: Int ::
-        FsTree.zl(bm, FsTree.to_blkno(iv, bm, idx_from_flat(k / 4096)))[k % 4096] }
-  }
-
   // Dafny's raw_data: the bytes of all blocks.
   func raw_data(st: View) returns (d: Seq[Int]) {
-    C.seq_of(max_sz, raw_bytes(st.iv, st.bm))
+    FileData.raw(st.iv, st.bm)
   }
 
   // Dafny's data: the bytes up to the inode's size.
@@ -638,17 +667,12 @@ module ByteFs {
       Round.div_mod(off);
       val aligned_off: Int := off / 4096 * 4096;
       val blk: Ref := aligned_read(fs, tx, ino, i, aligned_off);
-      ghost val f: Seq[Int] := file_data(st);
       ByteHelpers.copy_to(blk, off % 4096, bs);
       ok, st1 := aligned_raw_write(fs, tx, ino, i, blk, aligned_off);
       {!
         if (ok) {
-          ghost val f1: Seq[Int] := file_data(st1);
-          assert forall k: Int :: {f1[k]}
-            0 <= k && k < Seq.length(f1) ==>
-              f1[k] == (off <= k && k < off + n ? d[k - off] : f[k]);
-          C.splice_length(f, off, d);
-          assert f1 == C.splice(f, off, d);
+          C.double_splice(raw_data(st), aligned_off, aligned_off + 4096, off % 4096, d);
+          C.splice_prefix(raw_data(st), off, d, st.iv.meta.sz);
         }
       !}
     }
@@ -955,7 +979,7 @@ module ByteFs {
     requires F.is_fs(fs, e) && F.txn(tx, e, h, o) && FsKinds.ino_ok(ino)
     requires !(FsView.inode_id(ino) in o)
     ensures F.txn(tx, e, h, o ++ {FsView.inode_id(ino)})
-    ensures inode(h, ino, st) && st.w && mem_inode(i, st.iv)
+    ensures inode(h, ino, st) && st.w && mem_inode(i, st.iv) && O.ok(st.iv, st.bm)
   {
     i, st := IndFs.start_inode(fs, tx, ino);
   }
@@ -965,7 +989,7 @@ module ByteFs {
   proc finish_inode(fs: Ref, tx: Ref, ino: Int, i: Ref, implicit ghost h: Ref,
       implicit ghost o: Set[Int], implicit ghost st: View, implicit ghost e: F.Env)
     requires F.is_fs(fs, e) && F.txn(tx, e, h, o) && inode(h, ino, st)
-    requires mem_inode(i, st.iv)
+    requires mem_inode(i, st.iv) && O.ok(st.iv, st.bm)
     ensures F.txn(tx, e, h, o) && closed(h, ino, IndFs.view(st.iv, st.bm, st.us, true))
   {
     IndFs.finish_inode(fs, tx, ino, i);
@@ -977,6 +1001,7 @@ module ByteFs {
     returns (i: Ref)
     requires F.is_fs(fs, e) && F.txn(tx, e, h, o) && closed(h, ino, st)
     ensures F.txn(tx, e, h, o) && inode(h, ino, st) && st.w && mem_inode(i, st.iv)
+    ensures O.ok(st.iv, st.bm)
   {
     i := IndFs.reopen(fs, tx, ino);
   }
@@ -985,20 +1010,22 @@ module ByteFs {
   lemma finish_inode_readonly(ghost ino: Int, implicit ghost tx: Ref,
       implicit ghost e: F.Env, implicit ghost h: Ref, implicit ghost o: Set[Int],
       implicit ghost st: View)
-    requires F.txn(tx, e, h, o) && inode(h, ino, st) && st.w
+    requires F.txn(tx, e, h, o) && inode(h, ino, st) && st.w && O.ok(st.iv, st.bm)
     ensures F.txn(tx, e, h, o) && closed(h, ino, st)
   {
     IndFs.finish_inode_readonly(ino);
   }
 
   // append_txn: appends bs, of contents d, to the closed inode ino in a larger
-  // transaction.
+  // transaction. With the inode's attributes, any content is allowed.
   proc append_txn(fs: Ref, tx: Ref, ino: Int, bs: Ref, implicit ghost d: Seq[Int],
       implicit ghost h: Ref, implicit ghost o: Set[Int], implicit ghost e: F.Env,
       implicit ghost st: View)
     returns (ok: Bool, implicit ghost st1: View)
     requires F.is_fs(fs, e) && F.txn(tx, e, h, o) && closed(h, ino, st)
     requires Bytes.valid(bs, d) && Bytes.is_bytes(d) && Seq.length(d) <= 4096
+    requires forall iv: Inode, bm: Map[Int, Seq[Int]] :: {O.ok(iv, bm)}
+      iv.meta.attrs == st.iv.meta.attrs ==> O.ok(iv, bm)
     ensures F.txn(tx, e, h, o) && closed(h, ino, st1)
     ensures st1.iv.meta.attrs == st.iv.meta.attrs
     ensures ok ==> file_data(st1) == file_data(st) ++ d
