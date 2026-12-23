@@ -4,8 +4,8 @@
 // map, and changes the map as Dafny's changes the ghost one.
 //
 // Not modeled: the prints of invalid names and of files that exist already.
-// Not yet ported: the operations but GETATTR, SETATTR, READ, WRITE and CREATE, that the
-// root is a directory, how transactions end, and Init and Recover.
+// Not yet ported: the operations but GETATTR, SETATTR, READ, WRITE, CREATE, MKDIR
+// and LOOKUP, that the root is a directory, how transactions end, and Init and Recover.
 
 include "mem_dirent.rav"
 
@@ -746,6 +746,206 @@ module DirFs {
                 r := Result.err(no_spc);
               }
             }
+          }
+        }
+      }
+    }
+  }
+
+  // MkdirAttributes
+  proc mkdir_attributes(s: Sattr3)
+    returns (a: Attrs)
+    requires sattr_valid(s)
+    ensures has_mkdir_attrs(a, s) && Inodes.attrs_valid(a)
+  {
+    // Also if the client asks for no change.
+    val s1: Sattr3 := s.smtime == dont_change ?
+      sattr3(s.smode, s.suid, s.sgid, s.ssize, s.satime, set_to_server_time) : s;
+    a := setattr_attributes(s1, Inodes.attrs_zero_dir);
+  }
+
+  // allocDir, with writeEmptyDirToFs: a new empty directory, with attributes a, in no
+  // directory.
+  proc alloc_dir(t: Ref, tx: Ref, a: Attrs, implicit ghost h: Ref,
+      implicit ghost m: Files, implicit ghost g: Env)
+    returns (ok: Bool, ino: Int)
+    requires is_tfs(t, g) && txn(tx, g.e, h, m)
+    requires Inodes.attrs_valid(a) && a.ty == dir_type
+    ensures ok
+      ? txn(tx, g.e, h, with_file(m, ino, dir_file(DirEntries.empty_dir, a)))
+      : failed(tx, g.e, h)
+    ensures ok ==> ino_ok(ino) && ino != 0 && finds(m, ino, no_file)
+  {
+    var i: Ref;
+    ghost var st: View;
+    ghost var o: Set[Int];
+    var found: Bool;
+    found, ino, i, st, o := alloc_inode(t, tx, dir_type);
+    ok := false;
+    if (found) {
+      val bs: Ref := Bytes.new_bytes(4096);
+      ok, st := TypedFs.write(t, tx, ino, i, 0, bs);
+      if (ok) {
+        assert file_data(st) == Bytes.repeat(0, 4096);
+        DirEntries.zero_dir();
+        st := TypedFs.set_attrs(ino, i, a);
+        st := TypedFs.finish_inode(t, tx, ino, i);
+        close(ino);
+      } else {
+        fold failed(tx, g.e, h)[o := o];
+      }
+    }
+  }
+
+  // MKDIR: a new empty directory f with the name p in the directory f0 at d, which
+  // becomes f1, with the same attributes.
+  proc mkdir(t: Ref, tx: Ref, d: Int, name: Ref, sa: Sattr3, implicit ghost p: Seq[Int],
+      implicit ghost h: Ref, implicit ghost m: Files, implicit ghost g: Env)
+    returns (r: Result[CreateResult], implicit ghost f: File, implicit ghost f0: File,
+             implicit ghost f1: File)
+    requires is_tfs(t, g) && txn(tx, g.e, h, m) && is_u64(d) && sattr_valid(sa)
+    requires Bytes.valid(name, p) && Bytes.is_bytes(p)
+    ensures r is ok ? txn(tx, g.e, h, with_file(with_file(m, r.v.ino, f), d, f1))
+                    : failed(tx, g.e, h)
+    ensures r is ok || r == Result.err(exist) ==>
+      ino_ok(d) && finds(m, d, f0) && f0 is dir_file
+    ensures r == Result.err(exist) ==> DirEntries.is_pathc(p) && f0.dir[p] != 0
+    ensures r is ok ==> valid_name(p) && ino_ok(r.v.ino) &&
+      finds(with_file(m, d, f0), r.v.ino, no_file) &&
+      f == dir_file(DirEntries.empty_dir, r.v.cattrs.attrs) &&
+      has_mkdir_attrs(r.v.cattrs.attrs, sa)
+    ensures r is ok ==> has_before_attrs(f0.dattrs, r.v.dir_before) &&
+      f1 == dir_file(f0.dir[p := r.v.ino], f0.dattrs)
+  {
+    val name_r: Result[()] := validate_path(name);
+    val bounds_ok: Bool := FsKinds.is_ino_ok(d);
+    if (name_r is err) {
+      r := Result.err(name_r.e);
+      fail(tx);
+    } else if (!bounds_ok) {
+      r := Result.err(bad_handle);
+      fail(tx);
+    } else {
+      val a: Attrs := mkdir_attributes(sa);
+      var ok: Bool;
+      var ino: Int;
+      ok, ino := alloc_dir(t, tx, a);
+      f := dir_file(DirEntries.empty_dir, a);
+      if (!ok) {
+        r := Result.err(no_spc);
+      } else if (d == ino) {
+        // The client guessed the number of the new directory.
+        r := Result.err(inval);
+        fail(tx);
+      } else {
+        var ds_r: Result[Ref];
+        ghost var st: View;
+        ghost var s: Seq[DirEnt];
+        ghost var o: Set[Int];
+        ds_r, st, s, o := read_dirents(t, tx, d);
+        f0 := file_of(st);
+        if (ds_r is err) {
+          r := Result.err(ds_r.e);
+          fail(tx);
+        } else {
+          val ds: Ref := ds_r.v;
+          val sz0: Int := MemDirEntries.get_size_bytes(ds);
+          val a0: Attrs := MemDirEntries.get_attrs(ds);
+          var k: Int;
+          var ino0: Int;
+          k, ino0 := MemDirEntries.get_entry(ds, tx, name);
+          if (ino0 != 0) {
+            r := Result.err(exist);
+            fold failed(tx, g.e, h)[o := o];
+          } else {
+            ok := link_inode(t, tx, d, ds, name, ino);
+            if (ok) {
+              f1 := dir_file(f0.dir[p := ino], a0);
+              r := Result.ok(create_result(ino, fattr3(nfs3_dir, 0, a),
+                before_attr(sz0, a0.mtime), fattr3(nfs3_dir, sz0, a0)));
+            } else {
+              r := Result.err(no_spc);
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // dirFattr3: the attributes of an opened directory.
+  proc dir_fattr3(ds: Ref, implicit ghost t: Ref, implicit ghost h: Ref,
+      implicit ghost d: Int, implicit ghost st: View, implicit ghost s: Seq[DirEnt])
+    returns (a: Fattr3)
+    requires mem_dirents(ds, t, h, d, st, s)
+    ensures mem_dirents(ds, t, h, d, st, s)
+    ensures is_file_attrs(dir_file(DirEntries.dir(s), st.iv.meta.attrs), a)
+  {
+    val a0: Attrs := MemDirEntries.get_attrs(ds);
+    val sz: Int := MemDirEntries.get_size_bytes(ds);
+    a := fattr3(nfs3_dir, sz, a0);
+  }
+
+  // LOOKUP: the file f with the name p in the directory f0 at d, and the attributes of
+  // both, those of f0 often also on errors.
+  proc lookup(t: Ref, tx: Ref, d: Int, name: Ref, implicit ghost p: Seq[Int],
+      implicit ghost h: Ref, implicit ghost m: Files, implicit ghost g: Env)
+    returns (r: Result[InoResult], da: Option[Fattr3], implicit ghost f0: File,
+             implicit ghost f: File, implicit ghost m1: Files)
+    requires is_tfs(t, g) && txn(tx, g.e, h, m) && is_u64(d) && Bytes.valid(name, p)
+    ensures txn(tx, g.e, h, m1) && Bytes.valid(name, p)
+    ensures m1 == (r == Result.err(name_too_long) ? m
+      : f0 is dir_file && f0.dir[p] != 0
+        ? with_file(with_file(m, d, f0), f0.dir[p], f) : with_file(m, d, f0))
+    ensures r != Result.err(name_too_long) ==> finds(m, d, f0) &&
+      (f0 is dir_file && f0.dir[p] != 0 ==> finds(with_file(m, d, f0), f0.dir[p], f))
+    ensures r == Result.err(bad_handle) ==> f0 == no_file
+    ensures r == Result.err(noent) ==>
+      ino_ok(d) && f0 is dir_file && (f0.dir[p] == 0 || f == no_file)
+    ensures da is some ==> is_file_attrs(f0, da.value)
+    ensures r is ok ==> DirEntries.is_pathc(p) && ino_ok(d) && f0 is dir_file &&
+      r.v.iino == f0.dir[p] && r.v.iino != 0 && is_file_attrs(f, r.v.iattrs) && da is some
+  {
+    da := Option.none;
+    f0 := no_file;
+    m1 := m;
+    val pathc: Bool := Paths.check_pathc(name);
+    val bounds_ok: Bool := FsKinds.is_ino_ok(d);
+    if (!pathc) {
+      r := Result.err(name_too_long);
+    } else if (!bounds_ok) {
+      r := Result.err(bad_handle);
+    } else {
+      var ds_r: Result[Ref];
+      ghost var st: View;
+      ghost var s: Seq[DirEnt];
+      ghost var o: Set[Int];
+      ds_r, st, s, o := read_dirents(t, tx, d);
+      f0 := file_of(st);
+      m1 := with_file(m, d, f0);
+      if (ds_r is err) {
+        r := Result.err(ds_r.e);
+      } else {
+        val ds: Ref := ds_r.v;
+        val a0: Fattr3 := dir_fattr3(ds);
+        da := Option.some(a0);
+        var k: Int;
+        var ino: Int;
+        k, ino := MemDirEntries.get_entry(ds, tx, name);
+        MemDirEntries.dirents_facts(ds, k);
+        MemDirEntries.finish_readonly(ds);
+        close(d);
+        r := Result.err(noent);
+        if (ino != 0) {
+          var ok: Bool;
+          var i: Ref;
+          ok, i, st, o := start_inode(t, tx, ino);
+          f := file_of(st);
+          m1 := with_file(m1, ino, f);
+          if (ok) {
+            val a: Fattr3 := inode_fattr3(ino, i);
+            TypedFs.finish_inode_readonly(ino, i);
+            close(ino);
+            r := Result.ok(ino_result(ino, a));
           }
         }
       }

@@ -134,6 +134,16 @@ module Nfs {
                        dir_attrs: Fattr3)
   }
 
+  type InoResult = data {
+    case ino_result(iino: Int, iattrs: Fattr3)
+  }
+
+  func has_mkdir_attrs(a: Attrs, s: Sattr3) returns (r: Bool) {
+    a.ty == Inodes.dir_type && a.mode == get_default(s.smode, 0) &&
+    a.uid == get_default(s.suid, 0) && a.gid == get_default(s.sgid, 0) &&
+    (s.smtime is set_to_client_time ==> a.mtime == s.smtime.time)
+  }
+
   // Only the modification time may change.
   func has_modify_attrs(a0: Attrs, a: Attrs) returns (r: Bool) {
     a.ty == a0.ty && a.mode == a0.mode && a.uid == a0.uid && a.gid == a0.gid
