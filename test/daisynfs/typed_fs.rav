@@ -1,0 +1,429 @@
+// DaisyNFS's typed file system (TypedFs): ByteFs with an inode allocator, whose
+// operations are on allocated inodes. Dafny's TypedFilesys keeps ghost maps of all
+// inodes' data and types; here they are those of the opened inode's view.
+//
+// An unallocated inode has no data, and an allocated one a content that the layer above
+// allows for its type (FileContent). It holds of every inode that no transaction has
+// open.
+//
+// Not modeled: the allocator's print of "inode allocator returned used inode".
+// Not yet ported: Init and Recover.
+
+include "byte_fs.rav"
+include "nfs.rav"
+
+// What the layer above maintains of an allocated inode's data d, by its type.
+interface FileContent {
+  func ok(ty: Inodes.InodeType, d: Seq[Int]) returns (r: Bool)
+}
+
+module TypedContent[O: FileContent] : InodeContent {
+  func ok(iv: Inodes.Inode, bm: Map[Int, Seq[Int]]) returns (r: Bool) {
+    iv.meta.attrs.ty == Inodes.invalid_type
+      ? FileData.bytes_of(iv, bm) == []
+      : O.ok(iv.meta.attrs.ty, FileData.bytes_of(iv, bm))
+  }
+}
+
+module TypedFs[O: FileContent] {
+  module T = TypedContent[O]
+  module ByteFs = ByteFs[T]
+  module IndFs = ByteFs.IndFs
+  module F = ByteFs.F
+  module A = Alloc[AnyNum]
+  import MemInodes.mem_inode
+  import Inodes.InodeType
+  import Inodes.Attrs
+  import Inodes.invalid_type
+  import FsKinds.ino_ok
+  import FsKinds.nr_inodes
+  import FsView.inode_id
+  import FileData.write_data
+  import IndFs.View
+  import IndFs.inode
+  import IndFs.closed
+  import ByteFs.file_data
+  import ByteFs.max_sz
+
+  val wt_max: Int = 256 * 4096
+  val rd_max: Int = 32 * 4096
+
+  field bfs: Ref
+  field ialloc: Ref
+
+  inv tfs_inv(t: Ref, fs: Ref, a: Ref) {
+    own(t.bfs, fs) && own(t.ialloc, a)
+  }
+
+  // The ghost environment: the file system below and its own, and the inode allocator.
+  type Env = data {
+    case env(fs: Ref, e: F.Env, a: Ref)
+  }
+
+  inline pred is_tfs(t: Ref, g: Env) {
+    tfs_inv(t, g.fs, g.a) && F.is_fs(g.fs, g.e) && A.alloc_lock(g.a, nr_inodes / 8)
+  }
+
+  func ty(st: View) returns (t: InodeType) {
+    st.iv.meta.attrs.ty
+  }
+
+  // The attributes a with the type t.
+  func with_ty(a: Attrs, t: InodeType) returns (a1: Attrs) {
+    Inodes.mk_attrs(t, a.mode, a.uid, a.gid, a.mtime)
+  }
+
+  // Dafny's ValidIno: the opened, allocated inode ino, in memory at i.
+  inline pred valid_ino(h: Ref, ino: Int, i: Ref, st: View) {
+    inode(h, ino, st) && mem_inode(i, st.iv) && ty(st) != invalid_type
+  }
+
+  proc get_bfs(t: Ref, implicit ghost fs: Ref, implicit ghost a: Ref)
+    returns (fs1: Ref)
+    requires tfs_inv(t, fs, a)
+    ensures fs1 == fs
+  {
+    unfold tfs_inv(t, fs, a);
+    fs1 := t.bfs;
+    fold tfs_inv(t, fs, a);
+  }
+
+  proc get_ialloc(t: Ref, implicit ghost fs: Ref, implicit ghost a: Ref)
+    returns (a1: Ref)
+    requires tfs_inv(t, fs, a)
+    ensures a1 == a
+  {
+    unfold tfs_inv(t, fs, a);
+    a1 := t.ialloc;
+    fold tfs_inv(t, fs, a);
+  }
+
+  // startInode: opens the inode ino, if it is allocated.
+  proc start_inode(t: Ref, tx: Ref, ino: Int, implicit ghost h: Ref,
+      implicit ghost o: Set[Int], implicit ghost g: Env)
+    returns (ok: Bool, i: Ref, implicit ghost st: View)
+    requires is_tfs(t, g) && F.txn(tx, g.e, h, o) && ino_ok(ino)
+    requires !(inode_id(ino) in o)
+    ensures F.txn(tx, g.e, h, o ++ {inode_id(ino)})
+    ensures ok ? valid_ino(h, ino, i, st) && st.w && O.ok(ty(st), file_data(st))
+               : closed(h, ino, st) && ty(st) == invalid_type
+  {
+    val fs: Ref := get_bfs(t, g.fs, g.a);
+    i, st := ByteFs.start_inode(fs, tx, ino);
+    val ty0: InodeType := MemInodes.ty(i);
+    ok := ty0 != invalid_type;
+    if (!ok) {
+      ByteFs.finish_inode_readonly(ino);
+    }
+  }
+
+  // getInodeType: the inode ino's type.
+  proc get_inode_type(t: Ref, tx: Ref, ino: Int, implicit ghost h: Ref,
+      implicit ghost o: Set[Int], implicit ghost g: Env)
+    returns (ty0: InodeType, implicit ghost st: View)
+    requires is_tfs(t, g) && F.txn(tx, g.e, h, o) && ino_ok(ino)
+    requires !(inode_id(ino) in o)
+    ensures F.txn(tx, g.e, h, o ++ {inode_id(ino)}) && closed(h, ino, st)
+    ensures ty0 == ty(st)
+  {
+    val fs: Ref := get_bfs(t, g.fs, g.a);
+    var i: Ref;
+    i, st := ByteFs.start_inode(fs, tx, ino);
+    ty0 := MemInodes.ty(i);
+    ByteFs.finish_inode_readonly(ino);
+  }
+
+  // finishInodeReadonly: closes the opened inode ino, which is unchanged.
+  lemma finish_inode_readonly(ghost ino: Int, ghost i: Ref, implicit ghost tx: Ref,
+      implicit ghost e: F.Env, implicit ghost h: Ref, implicit ghost o: Set[Int],
+      implicit ghost st: View)
+    requires F.txn(tx, e, h, o) && valid_ino(h, ino, i, st) && st.w
+    requires O.ok(ty(st), file_data(st))
+    ensures F.txn(tx, e, h, o) && closed(h, ino, st)
+  {
+    ByteFs.finish_inode_readonly(ino);
+  }
+
+  // finishInode: writes the opened inode ino back, and closes it.
+  proc finish_inode(t: Ref, tx: Ref, ino: Int, i: Ref, implicit ghost h: Ref,
+      implicit ghost o: Set[Int], implicit ghost st: View, implicit ghost g: Env)
+    returns (implicit ghost st1: View)
+    requires is_tfs(t, g) && F.txn(tx, g.e, h, o) && valid_ino(h, ino, i, st)
+    requires O.ok(ty(st), file_data(st))
+    ensures F.txn(tx, g.e, h, o) && closed(h, ino, st1)
+    ensures st1.iv == st.iv && file_data(st1) == file_data(st)
+  {
+    val fs: Ref := get_bfs(t, g.fs, g.a);
+    ByteFs.finish_inode(fs, tx, ino, i);
+    st1 := IndFs.view(st.iv, st.bm, st.us, true);
+  }
+
+  // allocInode: opens an unallocated inode, of attributes a0, and gives it the type ty1.
+  proc alloc_inode(t: Ref, tx: Ref, ty1: InodeType, implicit ghost h: Ref,
+      implicit ghost g: Env)
+    returns (ok: Bool, ino: Int, i: Ref, implicit ghost st: View,
+             implicit ghost a0: Attrs)
+    requires is_tfs(t, g) && F.txn(tx, g.e, h, {}) && ty1 != invalid_type
+    ensures F.txn(tx, g.e, h, ino == 0 ? {} : {inode_id(ino)})
+    ensures ok ==> valid_ino(h, ino, i, st) && ino_ok(ino) && ino != 0
+    ensures ok ==> a0.ty == invalid_type && st.iv.meta.attrs == with_ty(a0, ty1) &&
+      file_data(st) == []
+  {
+    val a: Ref := get_ialloc(t, g.fs, g.a);
+    i := null;
+    ok := false;
+    ino := A.alloc_num(a, nr_inodes / 8);
+    if (ino != 0) {
+      FsKinds.super_size();
+      val fs: Ref := get_bfs(t, g.fs, g.a);
+      i, st := ByteFs.start_inode(fs, tx, ino);
+      a0 := st.iv.meta.attrs;
+      val ty0: InodeType := MemInodes.ty(i);
+      if (ty0 == invalid_type) {
+        ok := true;
+        st := ByteFs.set_type(ino, i, ty1);
+      }
+    }
+  }
+
+  // allocateAt: opens the closed, unallocated inode ino and gives it the type ty1.
+  proc allocate_at(t: Ref, tx: Ref, ino: Int, ty1: InodeType, implicit ghost h: Ref,
+      implicit ghost o: Set[Int], implicit ghost g: Env, implicit ghost st: View)
+    returns (i: Ref, implicit ghost st1: View)
+    requires is_tfs(t, g) && F.txn(tx, g.e, h, o) && closed(h, ino, st)
+    requires ty(st) == invalid_type && ty1 != invalid_type
+    ensures F.txn(tx, g.e, h, o) && valid_ino(h, ino, i, st1)
+    ensures st1.iv.meta.attrs == with_ty(st.iv.meta.attrs, ty1) && file_data(st1) == []
+  {
+    val fs: Ref := get_bfs(t, g.fs, g.a);
+    i := ByteFs.reopen(fs, tx, ino);
+    st1 := ByteFs.set_type(ino, i, ty1);
+  }
+
+  // freeSafe: the number ino goes back to the allocator.
+  proc free_safe(t: Ref, ino: Int, implicit ghost g: Env)
+    requires is_tfs(t, g) && ino_ok(ino)
+  {
+    if (ino != 0) {
+      FsKinds.super_size();
+      val a: Ref := get_ialloc(t, g.fs, g.a);
+      fold AnyNum.p(ino);
+      A.free_num(a, ino, nr_inodes / 8);
+    }
+  }
+
+  // freeInode: the opened inode ino becomes unallocated, and is closed.
+  proc free_inode(t: Ref, tx: Ref, ino: Int, i: Ref, implicit ghost h: Ref,
+      implicit ghost o: Set[Int], implicit ghost st: View, implicit ghost g: Env)
+    returns (implicit ghost st1: View)
+    requires is_tfs(t, g) && F.txn(tx, g.e, h, o) && valid_ino(h, ino, i, st)
+    requires ino_ok(ino)
+    ensures F.txn(tx, g.e, h, o) && closed(h, ino, st1) && file_data(st1) == []
+    ensures st1.iv.meta.attrs == with_ty(st.iv.meta.attrs, invalid_type)
+  {
+    val fs: Ref := get_bfs(t, g.fs, g.a);
+    st1 := ByteFs.set_type(ino, i, invalid_type);
+    st1 := ByteFs.shrink_to_empty(fs, tx, ino, i);
+    ByteFs.finish_inode(fs, tx, ino, i);
+    st1 := IndFs.view(st1.iv, st1.bm, st1.us, true);
+    free_safe(t, ino);
+  }
+
+  // writeBlock: the block at the byte offset off becomes bs, of contents d.
+  proc write_block(t: Ref, tx: Ref, ghost ino: Int, i: Ref, off: Int, bs: Ref,
+      implicit ghost d: Seq[Int], implicit ghost h: Ref, implicit ghost o: Set[Int],
+      implicit ghost st: View, implicit ghost g: Env)
+    returns (ok: Bool, implicit ghost st1: View)
+    requires is_tfs(t, g) && F.txn(tx, g.e, h, o) && valid_ino(h, ino, i, st)
+    requires Bytes.valid(bs, d) && JrnlTypes.is_block(d) && Bytes.is_bytes(d)
+    requires 0 <= off && off % 4096 == 0 && off + 4096 <= Seq.length(file_data(st))
+    ensures F.txn(tx, g.e, h, o) && valid_ino(h, ino, i, st1)
+    ensures st1.iv.meta.attrs == st.iv.meta.attrs
+    ensures ok ==> file_data(st1) == Collections.splice(file_data(st), off, d)
+  {
+    val fs: Ref := get_bfs(t, g.fs, g.a);
+    ok, st1 := ByteFs.aligned_write(fs, tx, ino, i, bs, off);
+  }
+
+  // write: bs, of contents d, at off, at most at the inode's end, by blocks.
+  proc write(t: Ref, tx: Ref, ino: Int, i: Ref, off: Int, bs: Ref,
+      implicit ghost d: Seq[Int], implicit ghost h: Ref, implicit ghost o: Set[Int],
+      implicit ghost st: View, implicit ghost g: Env)
+    returns (ok: Bool, implicit ghost st1: View)
+    requires is_tfs(t, g) && F.txn(tx, g.e, h, o) && valid_ino(h, ino, i, st)
+    requires Bytes.valid(bs, d) && Bytes.is_bytes(d) && Seq.length(d) <= wt_max
+    requires 0 <= off && off <= Seq.length(file_data(st))
+    requires off + Seq.length(d) <= max_sz
+    ensures F.txn(tx, g.e, h, o) && valid_ino(h, ino, i, st1)
+    ensures st1.iv.meta.attrs == st.iv.meta.attrs
+    ensures ok ==> file_data(st1) == write_data(file_data(st), off, d)
+  {
+    ghost val f: Seq[Int] := file_data(st);
+    st1 := st;
+    ok := true;
+    assert write_data(f, off, []) == f;
+    var n: Int := Bytes.len(bs);
+    if (n != 0) {
+      val fs: Ref := get_bfs(t, g.fs, g.a);
+      var bs1: Ref := Bytes.split(bs, 0);
+      var written: Int := 0;
+      while (ok && n > 4096)
+        invariant is_tfs(t, g) && fs == g.fs && F.txn(tx, g.e, h, o)
+        invariant valid_ino(h, ino, i, st1) && st1.iv.meta.attrs == st.iv.meta.attrs
+        invariant 0 <= off && off <= Seq.length(f) && off + Seq.length(d) <= max_sz
+        invariant Bytes.is_bytes(d) && 0 <= written && written <= Seq.length(d)
+        invariant ok ==> own(bs1.Bytes.bytes, d[written..]) &&
+          n == Seq.length(d) - written && 0 < n &&
+          file_data(st1) == write_data(f, off, d[..written])
+      {
+        val rest: Ref := Bytes.split(bs1, 4096);
+        ok, st1 := ByteFs.write(fs, tx, ino, i, off + written, bs1);
+        {!
+          if (ok) {
+            FileData.write_data_app(f, off, d[..written], d[written..written + 4096]);
+          }
+        !}
+        bs1 := rest;
+        written := written + 4096;
+        n := n - 4096;
+      }
+      if (ok) {
+        ok, st1 := ByteFs.write(fs, tx, ino, i, off + written, bs1);
+        {!
+          if (ok) {
+            FileData.write_data_app(f, off, d[..written], d[written..]);
+            assert d[..written] ++ d[written..] == d;
+          }
+        !}
+      }
+    }
+  }
+
+  // writeBlockFile: the data of the inode, one block, become bs, of contents d.
+  proc write_block_file(t: Ref, tx: Ref, ghost ino: Int, i: Ref, bs: Ref,
+      implicit ghost d: Seq[Int], implicit ghost h: Ref, implicit ghost o: Set[Int],
+      implicit ghost st: View, implicit ghost g: Env)
+    returns (ok: Bool, implicit ghost st1: View)
+    requires is_tfs(t, g) && F.txn(tx, g.e, h, o) && valid_ino(h, ino, i, st)
+    requires Bytes.valid(bs, d) && JrnlTypes.is_block(d) && Bytes.is_bytes(d)
+    requires Seq.length(file_data(st)) == 4096
+    ensures F.txn(tx, g.e, h, o) && valid_ino(h, ino, i, st1)
+    ensures st1.iv.meta.attrs == st.iv.meta.attrs
+    ensures ok ==> file_data(st1) == d
+  {
+    ok, st1 := write_block(t, tx, ino, i, 0, bs);
+    assert Collections.splice(file_data(st), 0, d) == d;
+  }
+
+  // readUnsafe: the len bytes at off, within the inode's size.
+  proc read_unsafe(t: Ref, tx: Ref, ino: Int, i: Ref, off: Int, len: Int,
+      implicit ghost h: Ref, implicit ghost o: Set[Int], implicit ghost st: View,
+      implicit ghost g: Env)
+    returns (bs: Ref)
+    requires is_tfs(t, g) && F.txn(tx, g.e, h, o) && valid_ino(h, ino, i, st)
+    requires 0 <= off && 0 < len && len <= 4096
+    requires off + len <= Seq.length(file_data(st))
+    ensures F.txn(tx, g.e, h, o) && valid_ino(h, ino, i, st)
+    ensures own(bs.Bytes.bytes, file_data(st)[off..off + len])
+  {
+    val fs: Ref := get_bfs(t, g.fs, g.a);
+    bs := ByteFs.read_internal(fs, tx, ino, i, off, len);
+  }
+
+  // read: at most len bytes at off, and whether they reach the inode's end.
+  proc read(t: Ref, tx: Ref, ino: Int, i: Ref, off: Int, len: Int, implicit ghost h: Ref,
+      implicit ghost o: Set[Int], implicit ghost st: View, implicit ghost g: Env)
+    returns (bs: Ref, ok: Bool, eof: Bool, implicit ghost d: Seq[Int])
+    requires is_tfs(t, g) && F.txn(tx, g.e, h, o) && valid_ino(h, ino, i, st)
+    requires Machine.is_u64(off) && 0 <= len && len <= rd_max
+    ensures F.txn(tx, g.e, h, o) && valid_ino(h, ino, i, st)
+    ensures ok ==> own(bs.Bytes.bytes, d) &&
+      Nfs.is_read_data(file_data(st), off, len, d, eof)
+  {
+    ok := false;
+    eof := false;
+    if (off + len > Bytes.u64_max) {
+      bs := Bytes.new_bytes(0);
+    } else {
+      ByteFs.sz_bound(ino);
+      val m: Inodes.Meta := MemInodes.meta(i);
+      if (off > m.sz) {
+        ok := true;
+        eof := true;
+        bs := Bytes.new_bytes(0);
+        d := Bytes.repeat(0, 0);
+      } else {
+        var read_len: Int := len;
+        if (off + len >= m.sz) {
+          read_len := m.sz - off;
+          eof := true;
+        }
+        val fs: Ref := get_bfs(t, g.fs, g.a);
+        bs, ok := ByteFs.read_with_inode(fs, tx, ino, i, off, read_len);
+        d := file_data(st)[off..off + read_len];
+      }
+    }
+  }
+
+  // setSize: the inode's data are cut or extended with zeros to sz1 bytes.
+  proc set_size(t: Ref, tx: Ref, ghost ino: Int, i: Ref, sz1: Int, implicit ghost h: Ref,
+      implicit ghost o: Set[Int], implicit ghost st: View, implicit ghost g: Env)
+    returns (r: ByteFs.SetSizeRes, implicit ghost st1: View)
+    requires is_tfs(t, g) && F.txn(tx, g.e, h, o) && valid_ino(h, ino, i, st)
+    requires 0 <= sz1 && sz1 <= max_sz
+    ensures F.txn(tx, g.e, h, o) && valid_ino(h, ino, i, st1)
+    ensures st1.iv.meta.attrs == st.iv.meta.attrs
+    ensures r == ByteFs.set_size_ok ==>
+      file_data(st1) == FileData.set_size_with_zeros(file_data(st), sz1)
+  {
+    val fs: Ref := get_bfs(t, g.fs, g.a);
+    r, st1 := ByteFs.set_size(fs, tx, ino, i, sz1);
+  }
+
+  // setAttrs: the inode's attributes become a, of the same type.
+  proc set_attrs(ghost ino: Int, i: Ref, a: Attrs, implicit ghost tx: Ref,
+      implicit ghost e: F.Env, implicit ghost h: Ref, implicit ghost o: Set[Int],
+      implicit ghost st: View)
+    returns (implicit ghost st1: View)
+    requires F.txn(tx, e, h, o) && valid_ino(h, ino, i, st)
+    requires Inodes.attrs_valid(a) && a.ty == ty(st)
+    ensures F.txn(tx, e, h, o) && valid_ino(h, ino, i, st1)
+    ensures file_data(st1) == file_data(st) && st1.iv.meta.attrs == a
+  {
+    st1 := ByteFs.set_attrs(ino, i, a);
+  }
+
+  // zeroFreeSpace: frees blocks past the end of the inode ino, of view st0; its data and
+  // attributes stay the same.
+  proc zero_free_space(t: Ref, tx: Ref, ino: Int, sz_hint: Int, implicit ghost h: Ref,
+      implicit ghost o: Set[Int], implicit ghost g: Env)
+    returns (done: Bool, implicit ghost st0: View, implicit ghost st: View)
+    requires is_tfs(t, g) && F.txn(tx, g.e, h, o) && ino_ok(ino)
+    requires !(inode_id(ino) in o) && 0 <= sz_hint
+    ensures F.txn(tx, g.e, h, o ++ {inode_id(ino)}) && closed(h, ino, st)
+    ensures st.iv.meta == st0.iv.meta && file_data(st) == file_data(st0)
+  {
+    val fs: Ref := get_bfs(t, g.fs, g.a);
+    var i: Ref;
+    i, st0 := ByteFs.start_inode(fs, tx, ino);
+    done, st := ByteFs.zero_free_space(fs, tx, ino, i, sz_hint);
+    ByteFs.finish_inode(fs, tx, ino, i);
+    st := IndFs.view(st.iv, st.bm, st.us, true);
+  }
+
+  proc total_files()
+    returns (num: Int)
+    ensures num == nr_inodes
+  {
+    num := nr_inodes;
+  }
+
+  proc free_files(t: Ref, implicit ghost g: Env)
+    returns (num: Int)
+    requires is_tfs(t, g)
+    ensures 0 <= num && num <= nr_inodes
+  {
+    val a: Ref := get_ialloc(t, g.fs, g.a);
+    num := A.num_free(a, nr_inodes / 8);
+  }
+}

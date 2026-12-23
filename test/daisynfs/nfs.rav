@@ -1,0 +1,16 @@
+// The NFS specification of DaisyNFS (its module Nfs).
+
+include "int_encoding.rav"
+
+module Nfs {
+  // bs is what a read of len bytes at off gives of f, and eof whether it reaches the
+  // end.
+  func is_read_data(f: Seq[Int], off: Int, len: Int, bs: Seq[Int], eof: Bool)
+    returns (r: Bool)
+  {
+    Seq.length(bs) <= len &&
+    (off + Seq.length(bs) <= Seq.length(f) ==>
+       bs == f[off..off + Seq.length(bs)]) &&
+    eof == (off + Seq.length(bs) >= Seq.length(f))
+  }
+}
