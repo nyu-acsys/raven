@@ -114,17 +114,10 @@ let negated_keywords =
       Base.Option.map (negated_keyword_token keyword) ~f:(fun token -> (name, token)))
     Ast.SourceKeywords.entries
 
-(* A word may continue past a negated keyword, as in [!inside]. *)
-let negated_keyword_prefix word =
-  List.fold_left
-    (fun found (prefix, token) ->
-      let length = String.length prefix in
-      if not (Base.String.is_prefix word ~prefix) then found
-      else
-        match found with
-        | Some (previous, _) when previous >= length -> found
-        | _ -> Some (length, token))
-    None negated_keywords
+let negated_keyword word =
+  List.find_map
+    (fun (name, token) -> if String.equal name word then Some token else None)
+    negated_keywords
 
 let operator_table = Hashtbl.create 64
 

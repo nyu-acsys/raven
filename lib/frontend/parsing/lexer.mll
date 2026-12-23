@@ -509,10 +509,8 @@ rule token_lex st = parse
 | '\\' { emit st BACKSLASH }
 | "\"" (( ("\\" _) | [^ '"'] )* as str) "\"" { emit st (STRINGVAL (Scanf.unescaped str)) }
 | '!' (ident as word) {
-    match Terminals.negated_keyword_prefix word with
-    | Some (length, token) ->
-        retreat lexbuf (String.length word - length);
-        emit st token
+    match Terminals.negated_keyword word with
+    | Some token -> emit st token
     | None ->
         retreat lexbuf (String.length word);
         emit_operator st lexbuf "!"

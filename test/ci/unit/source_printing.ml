@@ -98,11 +98,10 @@ let () =
       assert (not (Ast.SourceKeywords.is_keyword ("!" ^ word)));
       assert (Poly.equal (tokens ("!" ^ word)) [ token ]);
       match tokens ("!" ^ word ^ "side") with
-      | [ actual; Frontend.Parser.IDENT suffix ] ->
-          assert (Poly.equal actual token);
-          assert (String.equal (Ast.Ident.name suffix) "side");
-          assert (Util.Loc.start_index (Ast.Ident.to_loc suffix) = 1 + String.length word)
-      | _ -> failwith "negated keyword prefix changed");
+      | [ Frontend.Parser.NOT; IDENT name ] ->
+          assert (String.equal (Ast.Ident.name name) (word ^ "side"));
+          assert (Util.Loc.start_index (Ast.Ident.to_loc name) = 1)
+      | _ -> failwith "negated keyword taken from a longer name");
   begin match tokens "!value" with
   | [ Frontend.Parser.NOT; IDENT name ] ->
       assert (String.equal (Ast.Ident.name name) "value");
