@@ -127,6 +127,19 @@ module MemDirEntries {
     TypedFs.finish_inode_readonly(n, i);
   }
 
+  // The opened inode of the directory, which is unchanged.
+  proc get_inode(ds: Ref, implicit ghost t: Ref, implicit ghost h: Ref,
+      implicit ghost n: Int, implicit ghost st: View, implicit ghost s: Seq[DirEnt])
+    returns (i: Ref)
+    requires mem_dirents(ds, t, h, n, st, s)
+    ensures valid_ino(h, n, i, st)
+  {
+    unfold mem_dirents(ds, t, h, n, st, s);
+    val c1: Ref := ds.file;
+    var n1: Int;
+    i, n1 := FileCursor.get_i(c1);
+  }
+
   // finish: writes the directory's inode back, and closes it.
   proc finish(ds: Ref, tx: Ref, implicit ghost o: Set[Int], implicit ghost t: Ref,
       implicit ghost h: Ref, implicit ghost n: Int, implicit ghost st: View,

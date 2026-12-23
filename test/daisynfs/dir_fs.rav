@@ -4,8 +4,8 @@
 // map, and changes the map as Dafny's changes the ghost one.
 //
 // Not modeled: the prints of invalid names and of files that exist already.
-// Not yet ported: the operations but GETATTR, SETATTR, READ, WRITE, CREATE, MKDIR
-// and LOOKUP, that the root is a directory, how transactions end, and Init and Recover.
+// Not yet ported: READDIR, RENAME, FSSTAT and ZeroFreeSpace, that the root is a
+// directory, how transactions end, and Init and Recover.
 
 include "mem_dirent.rav"
 
@@ -53,6 +53,8 @@ module DirFs {
   type Files = Map[Int, Option[File]]
 
   val unseen: Option[File] = Option.none
+
+  val root_ino: Int = 1
 
   // The file that an inode of view st is.
   func file_of(st: View) returns (f: File) {
@@ -948,6 +950,235 @@ module DirFs {
             close(ino);
             r := Result.ok(ino_result(ino, a));
           }
+        }
+      }
+    }
+  }
+
+  // unlink, with unlinkInode and unlinkInodeAt: takes the name p out of the directory f0
+  // at d, whose attributes stay, and returns the inode it named.
+  proc unlink(t: Ref, tx: Ref, d: Int, name: Ref, implicit ghost p: Seq[Int],
+      implicit ghost h: Ref, implicit ghost m: Files, implicit ghost g: Env)
+    returns (r: Result[Int], before: BeforeAttr, da: Fattr3, implicit ghost f0: File)
+    requires is_tfs(t, g) && txn(tx, g.e, h, m) && ino_ok(d)
+    requires Bytes.valid(name, p) && DirEntries.is_pathc(p)
+    ensures r is ok
+      ? txn(tx, g.e, h, with_file(m, d, dir_file(f0.dir[p := 0], f0.dattrs)))
+      : failed(tx, g.e, h)
+    ensures finds(m, d, f0)
+    ensures r is err ==>
+      r.e == bad_handle || r.e == not_dir || r.e == noent || r.e == no_spc
+    ensures r == Result.err(bad_handle) ==> f0 == no_file
+    ensures r == Result.err(not_dir) ==> f0 is byte_file
+    ensures r == Result.err(noent) ==> f0 is dir_file && f0.dir[p] == 0
+    ensures r is ok ==> f0 is dir_file && r.v == f0.dir[p] && r.v != 0 && ino_ok(r.v) &&
+      has_before_attrs(f0.dattrs, before) &&
+      is_file_attrs(dir_file(f0.dir[p := 0], f0.dattrs), da)
+  {
+    var ds_r: Result[Ref];
+    ghost var st: View;
+    ghost var s: Seq[DirEnt];
+    ghost var o: Set[Int];
+    ds_r, st, s, o := read_dirents(t, tx, d);
+    f0 := file_of(st);
+    if (ds_r is err) {
+      r := Result.err(ds_r.e);
+      fail(tx);
+    } else {
+      val ds: Ref := ds_r.v;
+      val sz: Int := MemDirEntries.get_size_bytes(ds);
+      val a: Attrs := MemDirEntries.get_attrs(ds);
+      before := before_attr(sz, a.mtime);
+      var k: Int;
+      var ino: Int;
+      k, ino := MemDirEntries.get_entry(ds, tx, name);
+      if (ino == 0) {
+        r := Result.err(noent);
+        fold failed(tx, g.e, h)[o := o];
+      } else {
+        MemDirEntries.dirents_facts(ds, k);
+        var ok: Bool;
+        ok, st := MemDirEntries.delete_at(ds, tx, k);
+        if (ok) {
+          s := s[k := DirEntries.dirent(p, 0)];
+          da := dir_fattr3(ds);
+          st := MemDirEntries.finish(ds, tx);
+          close(d);
+          r := Result.ok(ino);
+        } else {
+          r := Result.err(no_spc);
+          fold failed(tx, g.e, h)[o := o];
+        }
+      }
+    }
+  }
+
+  // removeInode: the inode ino, if it is a file f with bytes, becomes unallocated.
+  proc remove_inode(t: Ref, tx: Ref, ino: Int, implicit ghost h: Ref,
+      implicit ghost m: Files, implicit ghost g: Env)
+    returns (r: Result[Int], implicit ghost f: File)
+    requires is_tfs(t, g) && txn(tx, g.e, h, m) && ino_ok(ino)
+    ensures txn(tx, g.e, h, with_file(m, ino, r is ok ? no_file : f)) && finds(m, ino, f)
+    ensures r is err ==> r.e == bad_handle || r.e == is_dir
+    ensures r == Result.err(bad_handle) ==> f == no_file
+    ensures r == Result.err(is_dir) ==> f is dir_file
+    ensures r is ok ==> f is byte_file
+  {
+    var i_r: Result[Ref];
+    ghost var st: View;
+    i_r, st := open_file(t, tx, ino);
+    f := file_of(st);
+    if (i_r is err) {
+      r := Result.err(i_r.e);
+    } else {
+      st := TypedFs.free_inode(t, tx, ino, i_r.v);
+      close(ino);
+      // Dafny returns the size after the inode was shrunk, so its hint is always 0.
+      r := Result.ok(0);
+    }
+  }
+
+  // REMOVE: takes the name p out of the directory f0 at d, and frees the file f it named,
+  // if any.
+  proc remove(t: Ref, tx: Ref, d: Int, name: Ref, implicit ghost p: Seq[Int],
+      implicit ghost h: Ref, implicit ghost m: Files, implicit ghost g: Env)
+    returns (r: Result[RemoveResult], implicit ghost f0: File, implicit ghost f: File)
+    requires is_tfs(t, g) && txn(tx, g.e, h, m) && is_u64(d) && Bytes.valid(name, p)
+    ensures r is ok
+      ? txn(tx, g.e, h, with_file(with_file(m, d, dir_file(f0.dir[p := 0], f0.dattrs)),
+                                  f0.dir[p], no_file))
+      : failed(tx, g.e, h)
+    ensures r != Result.err(name_too_long) ==> finds(m, d, f0)
+    ensures r == Result.err(bad_handle) ==> f0 == no_file
+    ensures r == Result.err(noent) ==>
+      ino_ok(d) && DirEntries.is_pathc(p) && f0 is dir_file && f0.dir[p] == 0
+    ensures r is ok || r == Result.err(is_dir) ==>
+      ino_ok(d) && DirEntries.is_pathc(p) && f0 is dir_file && f0.dir[p] != 0 &&
+      ino_ok(f0.dir[p]) && finds(with_file(m, d, f0), f0.dir[p], f)
+    ensures r == Result.err(is_dir) ==> f is dir_file
+    ensures r is ok ==> !(f is dir_file) && r.v.rino == f0.dir[p] &&
+      has_before_attrs(f0.dattrs, r.v.rdir_before) &&
+      is_file_attrs(dir_file(f0.dir[p := 0], f0.dattrs), r.v.rdir_attrs)
+  {
+    f0 := no_file;
+    val pathc: Bool := Paths.check_pathc(name);
+    val bounds_ok: Bool := FsKinds.is_ino_ok(d);
+    if (!pathc) {
+      r := Result.err(name_too_long);
+      fail(tx);
+    } else if (!bounds_ok) {
+      r := Result.err(bad_handle);
+      fail(tx);
+    } else {
+      var ino_r: Result[Int];
+      var before: BeforeAttr;
+      var da: Fattr3;
+      ino_r, before, da, f0 := unlink(t, tx, d, name);
+      if (ino_r is err) {
+        r := Result.err(ino_r.e);
+      } else {
+        val ino: Int := ino_r.v;
+        var sz_r: Result[Int];
+        sz_r, f := remove_inode(t, tx, ino);
+        if (sz_r is ok) {
+          r := Result.ok(remove_result(ino, sz_r.v, before, da));
+        } else if (sz_r.e == bad_handle) {
+          r := Result.ok(remove_result(ino, 0, before, da));
+        } else {
+          r := Result.err(is_dir);
+          fail(tx);
+          {!
+            if (ino == d) {
+              f := f0;
+            }
+          !}
+        }
+      }
+    }
+  }
+
+  // removeEmptyDir: the inode ino, if it is an empty directory f, becomes unallocated.
+  proc remove_empty_dir(t: Ref, tx: Ref, ino: Int, implicit ghost h: Ref,
+      implicit ghost m: Files, implicit ghost g: Env)
+    returns (r: Result[()], implicit ghost f: File)
+    requires is_tfs(t, g) && txn(tx, g.e, h, m) && ino_ok(ino)
+    ensures r is ok ? txn(tx, g.e, h, with_file(m, ino, no_file)) : failed(tx, g.e, h)
+    ensures finds(m, ino, f)
+    ensures r is err ==> r.e == not_empty || r.e == bad_handle || r.e == not_dir
+    ensures r == Result.err(bad_handle) ==> f == no_file
+    ensures r == Result.err(not_dir) ==> f is byte_file
+    ensures r == Result.err(not_empty) ==> f is dir_file && f.dir != DirEntries.empty_dir
+    ensures r is ok ==> f is dir_file && f.dir == DirEntries.empty_dir
+  {
+    var ds_r: Result[Ref];
+    ghost var st: View;
+    ghost var s: Seq[DirEnt];
+    ghost var o: Set[Int];
+    ds_r, st, s, o := read_dirents(t, tx, ino);
+    f := file_of(st);
+    if (ds_r is err) {
+      r := Result.err(ds_r.e);
+      fail(tx);
+    } else {
+      val empty: Bool := MemDirEntries.is_empty(ds_r.v, tx);
+      if (!empty) {
+        r := Result.err(not_empty);
+        fold failed(tx, g.e, h)[o := o];
+      } else {
+        val i: Ref := MemDirEntries.get_inode(ds_r.v);
+        st := TypedFs.free_inode(t, tx, ino, i);
+        close(ino);
+        r := Result.ok(());
+      }
+    }
+  }
+
+  // RMDIR: takes the name p out of the directory f0 at d, and frees the empty directory
+  // f it named.
+  proc rmdir(t: Ref, tx: Ref, d: Int, name: Ref, implicit ghost p: Seq[Int],
+      implicit ghost h: Ref, implicit ghost m: Files, implicit ghost g: Env)
+    returns (r: Result[()], implicit ghost f0: File, implicit ghost f: File)
+    requires is_tfs(t, g) && txn(tx, g.e, h, m) && is_u64(d) && Bytes.valid(name, p)
+    ensures r is ok
+      ? txn(tx, g.e, h, with_file(with_file(m, d, dir_file(f0.dir[p := 0], f0.dattrs)),
+                                  f0.dir[p], no_file))
+      : failed(tx, g.e, h)
+    ensures r != Result.err(name_too_long) ==> finds(m, d, f0)
+    ensures r == Result.err(bad_handle) ==> f0 == no_file
+    ensures r == Result.err(noent) ==>
+      ino_ok(d) && DirEntries.is_pathc(p) && f0 is dir_file && f0.dir[p] == 0
+    ensures r == Result.err(not_dir) ==> ino_ok(d) && DirEntries.is_pathc(p) &&
+      (f0 is byte_file || f0 is dir_file && f0.dir[p] != 0 && f is byte_file &&
+                          finds(with_file(m, d, f0), f0.dir[p], f))
+    ensures r is ok ==> ino_ok(d) && DirEntries.is_pathc(p) && f0 is dir_file &&
+      f0.dir[p] != 0 && f0.dir[p] != root_ino && f0.dir[p] != d && ino_ok(f0.dir[p]) &&
+      finds(with_file(m, d, f0), f0.dir[p], f) &&
+      f is dir_file && f.dir == DirEntries.empty_dir
+  {
+    f0 := no_file;
+    val pathc: Bool := Paths.check_pathc(name);
+    val bounds_ok: Bool := FsKinds.is_ino_ok(d);
+    if (!pathc) {
+      r := Result.err(name_too_long);
+      fail(tx);
+    } else if (!bounds_ok) {
+      r := Result.err(bad_handle);
+      fail(tx);
+    } else {
+      var ino_r: Result[Int];
+      var before: BeforeAttr;
+      var da: Fattr3;
+      ino_r, before, da, f0 := unlink(t, tx, d, name);
+      if (ino_r is err) {
+        r := Result.err(ino_r.e);
+      } else if (ino_r.v == root_ino || ino_r.v == d) {
+        r := Result.err(inval);
+        fail(tx);
+      } else {
+        r, f := remove_empty_dir(t, tx, ino_r.v);
+        if (r == Result.err(bad_handle)) {
+          // The directory had an entry of an unallocated inode.
+          r := Result.err(server_fault);
         }
       }
     }

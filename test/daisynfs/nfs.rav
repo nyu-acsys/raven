@@ -134,6 +134,11 @@ module Nfs {
                        dir_attrs: Fattr3)
   }
 
+  // The inode rino, and its size rsz, are just a hint.
+  type RemoveResult = data {
+    case remove_result(rino: Int, rsz: Int, rdir_before: BeforeAttr, rdir_attrs: Fattr3)
+  }
+
   type InoResult = data {
     case ino_result(iino: Int, iattrs: Fattr3)
   }
