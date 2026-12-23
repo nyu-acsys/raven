@@ -90,6 +90,20 @@ module MemDirEntries {
     enc_modify_one(s, k, e);
   }
 
+  // A valid directory with none unused gets a block of unused entries.
+  lemma grown(s: Seq[DirEnt])
+    requires dirents_valid(s) && Seq.length(s) % 64 == 0 && Seq.length(s) + 64 <= dir_sz
+    requires find_free(s, 0) == Seq.length(s)
+    ensures dirents_valid(s ++ zeros(64)) && Seq.length(s ++ zeros(64)) % 64 == 0
+    ensures enc(s ++ zeros(64)) == enc(s) ++ Bytes.repeat(0, 4096)
+    ensures dir(s ++ zeros(64)) == dir(s)
+    ensures find_free(s ++ zeros(64), 0) == Seq.length(s)
+  {
+    dir_extend_zero(s, 64);
+    enc_app(s, zeros(64));
+    enc_zeros(64);
+  }
+
   proc mk_mem_dirents(c: Ref, implicit ghost t: Ref, implicit ghost h: Ref,
       implicit ghost n: Int, implicit ghost i: Ref, implicit ghost st: View)
     returns (ds: Ref)
@@ -463,9 +477,7 @@ module MemDirEntries {
       ok, st1 := FileCursor.grow(c1, tx);
       {!
         if (ok) {
-          dir_extend_zero(s, 64);
-          enc_app(s, zeros(64));
-          enc_zeros(64);
+          grown(s);
           fold mem_dirents(ds, t, h, n, st1, s ++ zeros(64))[c := c, i := i];
         }
       !}
