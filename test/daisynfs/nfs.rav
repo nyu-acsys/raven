@@ -6,6 +6,7 @@
 // of the results on the wire.
 
 include "inode.rav"
+include "dirent.rav"
 
 module Nfs {
   import Inodes.Attrs
@@ -22,6 +23,11 @@ module Nfs {
 
   func file_attrs(f: File) returns (a: Attrs) {
     f is dir_file ? f.dattrs : f.battrs
+  }
+
+  // Neither empty, nor "." or "..".
+  func valid_name(p: Seq[Int]) returns (r: Bool) {
+    DirEntries.is_pathc(p) && p != [] && p != [46] && p != [46, 46]
   }
 
   type Error = data {
@@ -89,6 +95,43 @@ module Nfs {
     a.uid == get_default(s.suid, a0.uid) && a.gid == get_default(s.sgid, a0.gid) &&
     (s.smtime == dont_change ==> a.mtime == a0.mtime) &&
     (s.smtime is set_to_client_time ==> a.mtime == s.smtime.time)
+  }
+
+  type CreateHow3 = data {
+    case unchecked(uattrs: Sattr3)
+    case guarded(gattrs: Sattr3)
+    case exclusive(verf: NfsTime)
+  }
+
+  func how_attrs(how: CreateHow3) returns (s: Sattr3) {
+    how is unchecked ? how.uattrs : how.gattrs
+  }
+
+  func how_size(how: CreateHow3) returns (sz: Int) {
+    how is exclusive ? 0 : get_default(how_attrs(how).ssize, 0)
+  }
+
+  func has_create_attrs(a: Attrs, how: CreateHow3) returns (r: Bool) {
+    a.ty == Inodes.file_type &&
+    (!(how is exclusive) ==>
+       a.mode == get_default(how_attrs(how).smode, a.mode) &&
+       a.uid == get_default(how_attrs(how).suid, a.uid) &&
+       a.gid == get_default(how_attrs(how).sgid, a.gid) &&
+       (how_attrs(how).smtime is set_to_client_time ==>
+          a.mtime == how_attrs(how).smtime.time))
+  }
+
+  type BeforeAttr = data {
+    case before_attr(bsize: Int, bmtime: NfsTime)
+  }
+
+  func has_before_attrs(a: Attrs, b: BeforeAttr) returns (r: Bool) {
+    a.mtime == b.bmtime
+  }
+
+  type CreateResult = data {
+    case create_result(ino: Int, cattrs: Fattr3, dir_before: BeforeAttr,
+                       dir_attrs: Fattr3)
   }
 
   // Only the modification time may change.

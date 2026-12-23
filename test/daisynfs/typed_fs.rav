@@ -161,31 +161,36 @@ module TypedFs[O: FileContent] {
     st1 := IndFs.view(st.iv, st.bm, st.us, true);
   }
 
-  // allocInode: opens an unallocated inode, of attributes a0, and gives it the type ty1.
-  proc alloc_inode(t: Ref, tx: Ref, ty1: InodeType, implicit ghost h: Ref,
-      implicit ghost g: Env)
-    returns (ok: Bool, ino: Int, i: Ref, implicit ghost st: View,
-             implicit ghost a0: Attrs)
-    requires is_tfs(t, g) && F.txn(tx, g.e, h, {}) && ty1 != invalid_type
-    ensures F.txn(tx, g.e, h, ino == 0 ? {} : {inode_id(ino)})
-    ensures ok ==> valid_ino(h, ino, i, st) && ino_ok(ino) && ino != 0
-    ensures ok ==> a0.ty == invalid_type && st.iv.meta.attrs == with_ty(a0, ty1) &&
-      file_data(st) == []
+  // allocInode, in two steps, as the inode may be one that the transaction closed: first
+  // a number that may be free, 0 if there is none.
+  proc alloc_ino(t: Ref, implicit ghost g: Env)
+    returns (ino: Int)
+    requires is_tfs(t, g)
+    ensures ino_ok(ino)
   {
+    FsKinds.super_size();
     val a: Ref := get_ialloc(t, g.fs, g.a);
-    i := null;
-    ok := false;
     ino := A.alloc_num(a, nr_inodes / 8);
-    if (ino != 0) {
-      FsKinds.super_size();
-      val fs: Ref := get_bfs(t, g.fs, g.a);
-      i, st := ByteFs.start_inode(fs, tx, ino);
-      a0 := st.iv.meta.attrs;
-      val ty0: InodeType := MemInodes.ty(i);
-      if (ty0 == invalid_type) {
-        ok := true;
-        st := ByteFs.set_type(ino, i, ty1);
-      }
+  }
+
+  // Then opens the inode ino, of view st1, and gives it the type ty1, if it is
+  // unallocated.
+  proc alloc_inode(t: Ref, tx: Ref, ino: Int, ty1: InodeType, implicit ghost h: Ref,
+      implicit ghost o: Set[Int], implicit ghost g: Env, implicit ghost st0: View)
+    returns (ok: Bool, i: Ref, implicit ghost st: View, implicit ghost st1: View)
+    requires is_tfs(t, g) && F.txn(tx, g.e, h, o) && ino_ok(ino)
+    requires not_open(h, o, ino, st0) && ty1 != invalid_type
+    ensures F.txn(tx, g.e, h, o ++ {inode_id(ino)})
+    ensures inode_id(ino) in o ==> st1 == st0
+    ensures ok ==> valid_ino(h, ino, i, st) && ty(st1) == invalid_type &&
+      st.iv.meta.attrs == with_ty(st1.iv.meta.attrs, ty1) && file_data(st) == []
+  {
+    val fs: Ref := get_bfs(t, g.fs, g.a);
+    i, st1 := ByteFs.start_inode(fs, tx, ino);
+    val ty0: InodeType := MemInodes.ty(i);
+    ok := ty0 == invalid_type;
+    if (ok) {
+      st := ByteFs.set_type(ino, i, ty1);
     }
   }
 

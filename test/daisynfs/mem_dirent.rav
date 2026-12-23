@@ -490,8 +490,10 @@ module MemDirEntries {
     returns (a: Attrs)
     requires mem_dirents(ds, t, h, n, st, s)
     ensures mem_dirents(ds, t, h, n, st, s) && a == st.iv.meta.attrs
+    ensures Inodes.attrs_valid(a) && a.ty == Inodes.dir_type
   {
     unfold mem_dirents(ds, t, h, n, st, s)[ghost val c := c, ghost val i := i];
+    TypedFs.ByteFs.sz_bound(n);
     val c1: Ref := ds.file;
     a := FileCursor.get_attrs(c1);
     fold mem_dirents(ds, t, h, n, st, s)[c := c, i := i];
