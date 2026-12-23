@@ -42,6 +42,7 @@ module TypedFs[O: FileContent] {
   import IndFs.View
   import IndFs.inode
   import IndFs.closed
+  import IndFs.not_open
   import ByteFs.file_data
   import ByteFs.max_sz
 
@@ -98,15 +99,17 @@ module TypedFs[O: FileContent] {
     fold tfs_inv(t, fs, a);
   }
 
-  // startInode: opens the inode ino, if it is allocated.
+  // startInode: opens the inode ino, if it is allocated, with the view it was closed
+  // with, if any.
   proc start_inode(t: Ref, tx: Ref, ino: Int, implicit ghost h: Ref,
-      implicit ghost o: Set[Int], implicit ghost g: Env)
+      implicit ghost o: Set[Int], implicit ghost g: Env, implicit ghost st0: View)
     returns (ok: Bool, i: Ref, implicit ghost st: View)
     requires is_tfs(t, g) && F.txn(tx, g.e, h, o) && ino_ok(ino)
-    requires !(inode_id(ino) in o)
+    requires not_open(h, o, ino, st0)
     ensures F.txn(tx, g.e, h, o ++ {inode_id(ino)})
     ensures ok ? valid_ino(h, ino, i, st) && st.w && O.ok(ty(st), file_data(st))
                : closed(h, ino, st) && ty(st) == invalid_type
+    ensures inode_id(ino) in o ==> st == st0
   {
     val fs: Ref := get_bfs(t, g.fs, g.a);
     i, st := ByteFs.start_inode(fs, tx, ino);
@@ -119,12 +122,12 @@ module TypedFs[O: FileContent] {
 
   // getInodeType: the inode ino's type.
   proc get_inode_type(t: Ref, tx: Ref, ino: Int, implicit ghost h: Ref,
-      implicit ghost o: Set[Int], implicit ghost g: Env)
+      implicit ghost o: Set[Int], implicit ghost g: Env, implicit ghost st0: View)
     returns (ty0: InodeType, implicit ghost st: View)
     requires is_tfs(t, g) && F.txn(tx, g.e, h, o) && ino_ok(ino)
-    requires !(inode_id(ino) in o)
+    requires not_open(h, o, ino, st0)
     ensures F.txn(tx, g.e, h, o ++ {inode_id(ino)}) && closed(h, ino, st)
-    ensures ty0 == ty(st)
+    ensures ty0 == ty(st) && (inode_id(ino) in o ==> st == st0)
   {
     val fs: Ref := get_bfs(t, g.fs, g.a);
     var i: Ref;
@@ -196,7 +199,8 @@ module TypedFs[O: FileContent] {
     ensures st1.iv.meta.attrs == with_ty(st.iv.meta.attrs, ty1) && file_data(st1) == []
   {
     val fs: Ref := get_bfs(t, g.fs, g.a);
-    i := ByteFs.reopen(fs, tx, ino);
+    IndFs.closed_out(ino);
+    i, st1 := ByteFs.start_inode(fs, tx, ino);
     st1 := ByteFs.set_type(ino, i, ty1);
   }
 
@@ -393,19 +397,20 @@ module TypedFs[O: FileContent] {
     st1 := ByteFs.set_attrs(ino, i, a);
   }
 
-  // zeroFreeSpace: frees blocks past the end of the inode ino, of view st0; its data and
+  // zeroFreeSpace: frees blocks past the end of the inode ino, of view st1; its data and
   // attributes stay the same.
   proc zero_free_space(t: Ref, tx: Ref, ino: Int, sz_hint: Int, implicit ghost h: Ref,
-      implicit ghost o: Set[Int], implicit ghost g: Env)
-    returns (done: Bool, implicit ghost st0: View, implicit ghost st: View)
+      implicit ghost o: Set[Int], implicit ghost g: Env, implicit ghost st0: View)
+    returns (done: Bool, implicit ghost st1: View, implicit ghost st: View)
     requires is_tfs(t, g) && F.txn(tx, g.e, h, o) && ino_ok(ino)
-    requires !(inode_id(ino) in o) && 0 <= sz_hint
+    requires not_open(h, o, ino, st0) && 0 <= sz_hint
     ensures F.txn(tx, g.e, h, o ++ {inode_id(ino)}) && closed(h, ino, st)
-    ensures st.iv.meta == st0.iv.meta && file_data(st) == file_data(st0)
+    ensures st.iv.meta == st1.iv.meta && file_data(st) == file_data(st1)
+    ensures inode_id(ino) in o ==> st1 == st0
   {
     val fs: Ref := get_bfs(t, g.fs, g.a);
     var i: Ref;
-    i, st0 := ByteFs.start_inode(fs, tx, ino);
+    i, st1 := ByteFs.start_inode(fs, tx, ino);
     done, st := ByteFs.zero_free_space(fs, tx, ino, i, sz_hint);
     ByteFs.finish_inode(fs, tx, ino, i);
     st := IndFs.view(st.iv, st.bm, st.us, true);

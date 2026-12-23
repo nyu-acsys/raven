@@ -82,7 +82,7 @@ module InodeFs[O: InodeContent] {
     FsState.inode_v_ok(a, v)
   }
 
-  // A transaction with its tokens h, of which the inodes o are open.
+  // A transaction with its tokens h, which gave out the inodes o, open or closed.
   pred txn(tx: Ref, e: Env, h: Ref, o: Set[Int]) {
     exists t: TS, c: St ::
       txn_rep(tx, e.l, e.sh, e.b, t) && cstate(e.b, h, c) &&
@@ -106,6 +106,12 @@ module InodeFs[O: InodeContent] {
   pred closed(h: Ref, ino: Int, iv: Inode, bm: Map[Int, Seq[Int]], us: Set[Int]) {
     held(h, ino, iv, bm, us) && Inodes.inode_valid(iv) && tree_ok(iv, bm, us) &&
     O.ok(iv, bm)
+  }
+
+  // The inode ino, closed if the transaction already gave it out, as those in o.
+  inline pred not_open(h: Ref, o: Set[Int], ino: Int, iv: Inode, bm: Map[Int, Seq[Int]],
+                       us: Set[Int]) {
+    inode_id(ino) in o ? closed(h, ino, iv, bm, us) : true
   }
 
   proc get_jrnl(fs: Ref, implicit ghost j: Ref, implicit ghost a: Ref,
@@ -159,18 +165,28 @@ module InodeFs[O: InodeContent] {
   }
 
   // getInode, which opens the inode: its value, valid with a tree over the blocks it
-  // owns.
+  // owns. If it was closed in this transaction, they are those it was closed with.
   proc get_inode(fs: Ref, tx: Ref, ino: Int, implicit ghost e: Env, implicit ghost h: Ref,
-                 implicit ghost o: Set[Int])
+                 implicit ghost o: Set[Int], implicit ghost iv0: Inode,
+                 implicit ghost bm0: Map[Int, Seq[Int]], implicit ghost us0: Set[Int])
     returns (i: Ref, implicit ghost iv: Inode, implicit ghost bm: Map[Int, Seq[Int]],
              implicit ghost us: Set[Int])
-    requires is_fs(fs, e) && txn(tx, e, h, o) && ino_ok(ino) && !(inode_id(ino) in o)
+    requires is_fs(fs, e) && txn(tx, e, h, o) && ino_ok(ino)
+    requires not_open(h, o, ino, iv0, bm0, us0)
     ensures txn(tx, e, h, o ++ {inode_id(ino)}) && held(h, ino, iv, bm, us)
     ensures mem_inode(i, iv) && Inodes.inode_valid(iv) && tree_ok(iv, bm, us)
     ensures O.ok(iv, bm)
+    ensures inode_id(ino) in o ==> iv == iv0 && bm == bm0 && us == us0
   {
     ghost val a: Int := inode_id(ino);
     FsState.inode_obj(ino);
+    inode_in_data(ino);
+    {!
+      if (a in o) {
+        unfold closed(h, ino, iv0, bm0, us0);
+        unfold held(h, ino, iv0, bm0, us0);
+      }
+    !}
     unfold txn(tx, e, h, o)[ghost val t := t, ghost val c := c];
     var buf: Ref;
     ghost var t1: TS;
@@ -199,7 +215,9 @@ module InodeFs[O: InodeContent] {
       }
     !}
     reveal tree_at;
-    assert v_ok(a, t1.mm[a]) with {
+    assert v_ok(a, t1.mm[a]) &&
+      Inodes.enc(iv) == FsView.ObjBytes.obj_bytes(t1.mm[a], a)
+      with {
       reveal v_ok;
     }
     assert forall a2: Int :: {a2 in o} a2 in o ==> t1.mm[a2] == t.mm[a2];
@@ -208,36 +226,23 @@ module InodeFs[O: InodeContent] {
     i := MemInodes.mk_mem_inode(buf, iv);
   }
 
-  // getInode of the closed inode ino, which opens it again.
-  proc reopen(fs: Ref, tx: Ref, ino: Int, implicit ghost e: Env, implicit ghost h: Ref,
-              implicit ghost o: Set[Int], implicit ghost iv: Inode,
-              implicit ghost bm: Map[Int, Seq[Int]], implicit ghost us: Set[Int])
-    returns (i: Ref)
-    requires is_fs(fs, e) && txn(tx, e, h, o) && closed(h, ino, iv, bm, us)
-    ensures txn(tx, e, h, o) && held(h, ino, iv, bm, us) && ino_ok(ino)
-    ensures mem_inode(i, iv) && Inodes.inode_valid(iv) && tree_ok(iv, bm, us)
-    ensures O.ok(iv, bm)
+  // A closed inode is one that the transaction gave out.
+  lemma closed_out(ghost ino: Int, implicit ghost tx: Ref, implicit ghost e: Env,
+                   implicit ghost h: Ref, implicit ghost o: Set[Int],
+                   implicit ghost iv: Inode, implicit ghost bm: Map[Int, Seq[Int]],
+                   implicit ghost us: Set[Int])
+    requires txn(tx, e, h, o) && closed(h, ino, iv, bm, us)
+    ensures txn(tx, e, h, o) && closed(h, ino, iv, bm, us)
+    ensures inode_id(ino) in o && ino_ok(ino) && o ++ {inode_id(ino)} == o
   {
-    ghost val a: Int := inode_id(ino);
     unfold closed(h, ino, iv, bm, us);
     unfold held(h, ino, iv, bm, us);
     FsState.inode_obj(ino);
     unfold txn(tx, e, h, o)[ghost val t := t, ghost val c := c];
-    var buf: Ref;
-    ghost var t1: TS;
-    inode_in_data(ino);
-    buf, t1 := J.read(tx, inode_addr(ino), 128 * 8, e.l, e.sh, e.b, t, e.w);
-    assert forall a2: Int :: {ino_in(t1.s, a2)}
-      ino_in(t1.s, a2) ==> ino_in(t.s, a2) && t1.mm[a2] == t.mm[a2];
-    assert forall a2: Int :: {a2 in o} a2 in o ==> t1.mm[a2] == t.mm[a2];
-    assert iv == inode_of(a, t1.mm[a]) &&
-      Inodes.enc(iv) == FsView.ObjBytes.obj_bytes(t1.mm[a], a)
-      with {
-      reveal v_ok;
-    }
+    assert inode_id(ino) in o;
+    fold txn(tx, e, h, o)[t := t, c := c];
     fold held(h, ino, iv, bm, us);
-    fold txn(tx, e, h, o)[t := t1, c := c];
-    i := MemInodes.mk_mem_inode(buf, iv);
+    fold closed(h, ino, iv, bm, us);
   }
 
   // The inode ino's object is in the journal's data.

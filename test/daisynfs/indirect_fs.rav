@@ -304,6 +304,11 @@ module IndFs[O: InodeContent] {
     F.closed(h, ino, st.iv, st.bm, st.us) && st.w
   }
 
+  // The inode ino, closed if the transaction already gave it out, as those in o.
+  inline pred not_open(h: Ref, o: Set[Int], ino: Int, st: View) {
+    inode_id(ino) in o ? closed(h, ino, st) : true
+  }
+
   // What an opened inode tells: its state is valid, and its tree.
   lemma inode_tree(ghost ino: Int, implicit ghost h: Ref, implicit ghost st: View,
                    implicit ghost xb: Int)
@@ -415,34 +420,40 @@ module IndFs[O: InodeContent] {
     fold pinode(h, ino, view(st.iv, st.bm, st.us -- {bn}, st.w), xb);
   }
 
-  // startInode: the inode ino, not opened, is opened.
+  // startInode: opens the inode ino, with the view it was closed with, if any.
   proc start_inode(fs: Ref, tx: Ref, ino: Int,
-      implicit ghost h: Ref, implicit ghost o: Set[Int], implicit ghost e: F.Env)
+      implicit ghost h: Ref, implicit ghost o: Set[Int], implicit ghost e: F.Env,
+      implicit ghost st0: View)
     returns (i: Ref, implicit ghost st: View)
     requires F.is_fs(fs, e) && F.txn(tx, e, h, o) && ino_ok(ino)
-    requires !(inode_id(ino) in o)
+    requires not_open(h, o, ino, st0)
     ensures F.txn(tx, e, h, o ++ {inode_id(ino)}) && inode(h, ino, st) && st.w
     ensures mem_inode(i, st.iv) && O.ok(st.iv, st.bm)
+    ensures inode_id(ino) in o ==> st == st0
   {
+    {!
+      if (inode_id(ino) in o) {
+        unfold closed(h, ino, st0);
+      }
+    !}
     ghost var iv: Inode;
     ghost var bm: Map[Int, Seq[Int]];
     ghost var us: Set[Int];
-    i, iv, bm, us := F.get_inode(fs, tx, ino);
+    i, iv, bm, us := F.get_inode(fs, tx, ino, e, h, o, st0.iv, st0.bm, st0.us);
     st := view(iv, bm, us, true);
     fold pinode(h, ino, st, 0);
   }
 
-  // getInode of the closed inode ino, which opens it again.
-  proc reopen(fs: Ref, tx: Ref, ino: Int, implicit ghost h: Ref,
-      implicit ghost o: Set[Int], implicit ghost e: F.Env, implicit ghost st: View)
-    returns (i: Ref)
-    requires F.is_fs(fs, e) && F.txn(tx, e, h, o) && closed(h, ino, st)
-    ensures F.txn(tx, e, h, o) && inode(h, ino, st) && st.w && mem_inode(i, st.iv)
-    ensures O.ok(st.iv, st.bm)
+  // A closed inode is one that the transaction gave out.
+  lemma closed_out(ghost ino: Int, implicit ghost tx: Ref, implicit ghost e: F.Env,
+      implicit ghost h: Ref, implicit ghost o: Set[Int], implicit ghost st: View)
+    requires F.txn(tx, e, h, o) && closed(h, ino, st)
+    ensures F.txn(tx, e, h, o) && closed(h, ino, st)
+    ensures inode_id(ino) in o && ino_ok(ino) && o ++ {inode_id(ino)} == o
   {
     unfold closed(h, ino, st);
-    i := F.reopen(fs, tx, ino);
-    fold pinode(h, ino, st, 0);
+    F.closed_out(ino);
+    fold closed(h, ino, st);
   }
 
   // finishInode: writes the opened inode ino back, and closes it.

@@ -236,6 +236,7 @@ module ByteFs[O: InodeContent] {
   import IndFs.inode
   import IndFs.View
   import IndFs.closed
+  import IndFs.not_open
   import BlockFs.blk
   import FileData.raw_bytes
   import FileData.write_data
@@ -972,18 +973,19 @@ module ByteFs[O: InodeContent] {
     }
   }
 
-  // startInode: opens the inode ino.
+  // startInode: opens the inode ino, with the view it was closed with, if any.
   proc start_inode(fs: Ref, tx: Ref, ino: Int,
-      implicit ghost h: Ref, implicit ghost o: Set[Int], implicit ghost e: F.Env)
+      implicit ghost h: Ref, implicit ghost o: Set[Int], implicit ghost e: F.Env,
+      implicit ghost st0: View)
     returns (i: Ref, implicit ghost st: View)
     requires F.is_fs(fs, e) && F.txn(tx, e, h, o) && FsKinds.ino_ok(ino)
-    requires !(FsView.inode_id(ino) in o)
+    requires not_open(h, o, ino, st0)
     ensures F.txn(tx, e, h, o ++ {FsView.inode_id(ino)})
     ensures inode(h, ino, st) && st.w && mem_inode(i, st.iv) && O.ok(st.iv, st.bm)
+    ensures FsView.inode_id(ino) in o ==> st == st0
   {
     i, st := IndFs.start_inode(fs, tx, ino);
   }
-
 
   // finishInode: writes the opened inode ino back, and closes it.
   proc finish_inode(fs: Ref, tx: Ref, ino: Int, i: Ref, implicit ghost h: Ref,
@@ -993,17 +995,6 @@ module ByteFs[O: InodeContent] {
     ensures F.txn(tx, e, h, o) && closed(h, ino, IndFs.view(st.iv, st.bm, st.us, true))
   {
     IndFs.finish_inode(fs, tx, ino, i);
-  }
-
-  // getInode of the closed inode ino, which opens it again.
-  proc reopen(fs: Ref, tx: Ref, ino: Int, implicit ghost h: Ref,
-      implicit ghost o: Set[Int], implicit ghost e: F.Env, implicit ghost st: View)
-    returns (i: Ref)
-    requires F.is_fs(fs, e) && F.txn(tx, e, h, o) && closed(h, ino, st)
-    ensures F.txn(tx, e, h, o) && inode(h, ino, st) && st.w && mem_inode(i, st.iv)
-    ensures O.ok(st.iv, st.bm)
-  {
-    i := IndFs.reopen(fs, tx, ino);
   }
 
   // finishInodeReadonly: closes the opened inode ino, which is unchanged.
@@ -1030,11 +1021,12 @@ module ByteFs[O: InodeContent] {
     ensures st1.iv.meta.attrs == st.iv.meta.attrs
     ensures ok ==> file_data(st1) == file_data(st) ++ d
   {
-    val i: Ref := reopen(fs, tx, ino);
+    IndFs.closed_out(ino);
+    var i: Ref;
+    i, st1 := start_inode(fs, tx, ino);
     sz_bound(ino);
     val m: Inodes.Meta := MemInodes.meta(i);
     val n: Int := Bytes.len(bs);
-    st1 := st;
     if (m.sz + n > max_sz) {
       ok := false;
       finish_inode_readonly(ino);
