@@ -687,7 +687,8 @@ module DirFs {
     ensures r is ok ? txn(tx, g.e, h, with_file(with_file(m, r.v.ino, f), d, f1))
                     : failed(tx, g.e, h)
     ensures r is ok ==> valid_name(p) && ino_ok(d) && finds(m, d, f0) && f0 is dir_file
-    ensures r is ok ==> ino_ok(r.v.ino) && finds(with_file(m, d, f0), r.v.ino, no_file) &&
+    ensures r is ok ==> ino_ok(r.v.ino) && r.v.ino != 0 &&
+      finds(with_file(m, d, f0), r.v.ino, no_file) &&
       f == byte_file(Bytes.repeat(0, how_size(how)), r.v.cattrs.attrs) &&
       has_create_attrs(r.v.cattrs.attrs, how) && is_file_attrs(f, r.v.cattrs)
     ensures r is ok ==> has_before_attrs(f0.dattrs, r.v.dir_before) &&
@@ -810,7 +811,7 @@ module DirFs {
     ensures r is ok || r == Result.err(exist) ==>
       ino_ok(d) && finds(m, d, f0) && f0 is dir_file
     ensures r == Result.err(exist) ==> DirEntries.is_pathc(p) && f0.dir[p] != 0
-    ensures r is ok ==> valid_name(p) && ino_ok(r.v.ino) &&
+    ensures r is ok ==> valid_name(p) && ino_ok(r.v.ino) && r.v.ino != 0 &&
       finds(with_file(m, d, f0), r.v.ino, no_file) &&
       f == dir_file(DirEntries.empty_dir, r.v.cattrs.attrs) &&
       has_mkdir_attrs(r.v.cattrs.attrs, sa)
