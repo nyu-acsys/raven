@@ -539,7 +539,7 @@ module MemDirEntries {
     (forall j: Int, k: Int :: {ms[j], ms[k]}
        0 <= j && j < k && k < Seq.length(ms) ==> ms[j].name != ms[k].name) &&
     (forall j: Int :: {ms[j]} {v[j]} 0 <= j && j < Seq.length(ms) ==>
-       ms[j].ino == v[j].ino && used(v[j]) &&
+       ms[j].ino == v[j].ino && used(v[j]) && ent_ok(v[j]) &&
        own(ms[j].name.Bytes.bytes, v[j].name, 1.0))
   }
 
@@ -575,6 +575,7 @@ module MemDirEntries {
       !}
       if (ino != 0) {
         {!
+          dirents_facts(ds, i);
           dir_snoc(v, s[i]);
           unfold mem_ents(ms, v);
         !}

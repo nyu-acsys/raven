@@ -4,8 +4,8 @@
 // map, and changes the map as Dafny's changes the ghost one.
 //
 // Not modeled: the prints of invalid names and of files that exist already.
-// Not yet ported: READDIR, RENAME, FSSTAT and ZeroFreeSpace, that the root is a
-// directory, how transactions end, and Init and Recover.
+// Not yet ported: RENAME, FSSTAT and ZeroFreeSpace, that the root is a directory, how
+// transactions end, and Init and Recover.
 
 include "mem_dirent.rav"
 
@@ -44,6 +44,8 @@ module DirFs {
   import TypedFs.ty
   import TypedFs.ByteFs.file_data
   import MemDirEntries.mem_dirents
+  import MemDirEntries.mem_ents
+  import MemDirEntries.MemDirEnt
   import DirEntries.DirEnt
   import FileData.set_size_with_zeros
   import FileData.write_data_holes
@@ -1180,6 +1182,42 @@ module DirFs {
           // The directory had an entry of an unallocated inode.
           r := Result.err(server_fault);
         }
+      }
+    }
+  }
+
+  // READDIR: the names in the directory f at d, each once, with their inode numbers.
+  proc readdir(t: Ref, tx: Ref, d: Int, implicit ghost h: Ref, implicit ghost m: Files,
+      implicit ghost g: Env)
+    returns (r: Result[Seq[MemDirEnt]], implicit ghost f: File,
+             implicit ghost v: Seq[DirEnt])
+    requires is_tfs(t, g) && txn(tx, g.e, h, m) && is_u64(d)
+    ensures txn(tx, g.e, h, with_file(m, d, f)) && finds(m, d, f)
+    ensures r is err ==> r.e == bad_handle || r.e == not_dir
+    ensures r == Result.err(bad_handle) ==> f == no_file
+    ensures r == Result.err(not_dir) ==> f is byte_file
+    ensures r is ok ==> f is dir_file && mem_ents(r.v, v) &&
+      DirEntries.dirents_unique(v) && DirEntries.dir(v) == f.dir
+  {
+    f := no_file;
+    val bounds_ok: Bool := FsKinds.is_ino_ok(d);
+    if (!bounds_ok) {
+      r := Result.err(bad_handle);
+    } else {
+      var ds_r: Result[Ref];
+      ghost var st: View;
+      ghost var s: Seq[DirEnt];
+      ghost var o: Set[Int];
+      ds_r, st, s, o := read_dirents(t, tx, d);
+      f := file_of(st);
+      if (ds_r is err) {
+        r := Result.err(ds_r.e);
+      } else {
+        var ms: Seq[MemDirEnt];
+        ms, v := MemDirEntries.used_dents(ds_r.v, tx);
+        MemDirEntries.finish_readonly(ds_r.v);
+        close(d);
+        r := Result.ok(ms);
       }
     }
   }
