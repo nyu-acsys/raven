@@ -15,14 +15,14 @@ type t = {
 
 (** The obligations among [placed] (as [Dependencies.analyze] places them), each with the
     other symbols its check can use: those the obligation uses by [deps], with the
-    operations of the resource algebras among them, and the auto lemmas in the
-    obligation's solver scope or about a symbol covered by [auto] that the check can use,
-    with what they use, until no more are. Since the solver instantiates quantifiers only
-    through their triggers, an auto lemma whose postconditions are all triggered can be
-    used once all symbols of one of its triggers are covered, and another once it mentions
-    a function, predicate or variable covered. These are the facts in scope that a proof
-    can use. Of the other procedures and lemmas, only the contracts count, since a proof
-    uses no more of them. *)
+    operations of the resource algebras and the constructors of the datatypes among them,
+    and the auto lemmas in the obligation's solver scope or about a symbol covered by
+    [auto] that the check can use, with what they use, until no more are. Since the solver
+    instantiates quantifiers only through their triggers, an auto lemma whose
+    postconditions are all triggered can be used once all symbols of one of its triggers
+    are covered, and another once it mentions a function, predicate or variable covered.
+    These are the facts in scope that a proof can use. Of the other procedures and lemmas,
+    only the contracts count, since a proof uses no more of them. *)
 let coverage ~(reify : QualIdent.t -> Module.symbol) ~(deps : Graph.t) ~(auto : Graph.t)
     (placed : (Ident.t list * QualIdent.t list) list) :
     (QualIdent.t * QualIdentSet.t) list =
@@ -55,13 +55,24 @@ let coverage ~(reify : QualIdent.t -> Module.symbol) ~(deps : Graph.t) ~(auto : 
               ]
         | _ -> Graph.empty_vertex_set)
   in
+  (* The constructors of the datatype [q], which the solver declares with it and can
+     apply to any term of its sort, as when it relates a term to its destructors. *)
+  let constructors q =
+    match symbol q with
+    | TypeDef { type_def_expr = Some (App (Data (_, variants), _, _)); _ } ->
+        Set.of_list
+          (module QualIdent)
+          (List.map variants ~f:(fun v ->
+               QualIdent.make (QualIdent.path q) v.variant_name))
+    | _ -> Graph.empty_vertex_set
+  in
   let succs q =
     let uses =
       match used q with
       | CallDef ({ call_def = ProcDef _; _ } as c) -> Callable.symbols c
       | _ -> Graph.succs deps q
     in
-    Set.union uses (ra_operations q)
+    Set.union_list (module QualIdent) [ uses; ra_operations q; constructors q ]
   in
   (* [roots] and the symbols they use. *)
   let reachable roots =

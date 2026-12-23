@@ -68,3 +68,10 @@ lemma reference_lists(x: Ref, y: Ref) {
   assert RefSeq.index(RefSeq.of_list(xs), 0) == x;
   assert RefSeq.index(RefSeq.of_list(xs), 1) == y;
 }
+
+lemma destructed_list(xs: Library.List[Int])
+  requires xs != Library.List.nil
+{
+  assert IntSeq.of_list(xs) ==
+    IntSeq.append(IntSeq.singleton(xs.hd), IntSeq.of_list(xs.tl));
+}
