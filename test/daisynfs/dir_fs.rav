@@ -4,7 +4,7 @@
 // map, and changes the map as Dafny's changes the ghost one.
 //
 // Not modeled: the prints of invalid names and of files that exist already.
-// Not yet ported: RENAME, FSSTAT and ZeroFreeSpace, that the root is a directory, how
+// Not yet ported: FSSTAT and ZeroFreeSpace, that the root is a directory, how
 // transactions end, and Init and Recover.
 
 include "mem_dirent.rav"
@@ -19,6 +19,29 @@ module Time {
     if (!Machine.is_u64(x)) {
       x := 0;
     }
+  }
+}
+
+// The inodes that a transaction is to lock, in ascending order.
+module LockOrder {
+  func all_u64(locks: Seq[Int]) returns (r: Bool) {
+    forall i: Int :: {locks[i]}
+      0 <= i && i < Seq.length(locks) ==> Machine.is_u64(locks[i])
+  }
+
+  // Whether h can be locked, with locks held.
+  func safe_lock(locks: Seq[Int], h: Int) returns (r: Bool) {
+    locks == [] || h in locks || h > locks[Seq.length(locks) - 1]
+  }
+
+  func insert_lock_hint(locks: Seq[Int], h: Int) returns (r: Seq[Int])
+    ensures all_u64(locks) && Machine.is_u64(h) ==> all_u64(r)
+    decreases Seq.length(locks)
+  {
+    locks == [] ? [h]
+      : h < locks[0] ? [h] ++ locks
+      : h == locks[0] ? locks
+      : [locks[0]] ++ insert_lock_hint(locks[1..], h)
   }
 }
 
@@ -50,9 +73,6 @@ module DirFs {
   import FileData.set_size_with_zeros
   import FileData.write_data_holes
   import Machine.is_u64
-
-  // The files that a transaction has seen, by their inode numbers.
-  type Files = Map[Int, Option[File]]
 
   val unseen: Option[File] = Option.none
 
@@ -103,6 +123,11 @@ module DirFs {
   // The files m, and f at ino.
   func with_file(m: Files, ino: Int, f: File) returns (m1: Files) {
     ino_ok(ino) ? m[ino := Option.some(f)] : m
+  }
+
+  // The files m1 are m, and others that m has not seen.
+  func extends(m: Files, m1: Files) returns (r: Bool) {
+    forall ino: Int :: {m1[ino]} m[ino] is some ==> m1[ino] == m[ino]
   }
 
   // An unfinished transaction is a failed one.
@@ -957,7 +982,40 @@ module DirFs {
     }
   }
 
-  // unlink, with unlinkInode and unlinkInodeAt: takes the name p out of the directory f0
+  // unlinkInodeAt: takes the name p, which has the entry k, out of the opened directory
+  // d, which is closed.
+  proc unlink_inode_at(t: Ref, tx: Ref, ghost d: Int, ds: Ref, k: Int,
+      implicit ghost p: Seq[Int], implicit ghost ino: Int, implicit ghost h: Ref,
+      implicit ghost m: Files, implicit ghost g: Env, implicit ghost o: Set[Int],
+      implicit ghost st: View, implicit ghost s: Seq[DirEnt])
+    returns (r: Result[Fattr3])
+    requires is_tfs(t, g) && txn_open(tx, g.e, h, o, m, d) && ino_ok(d)
+    requires mem_dirents(ds, t, h, d, st, s) && ty(st) == dir_type
+    requires 0 <= k && k < Seq.length(s) && s[k] == DirEntries.dirent(p, ino) && ino != 0
+    ensures r is ok
+      ? txn(tx, g.e, h, with_file(m, d,
+          dir_file(DirEntries.dir(s)[p := 0], st.iv.meta.attrs)))
+      : failed(tx, g.e, h)
+    ensures r is err ==> r.e == no_spc
+    ensures r is ok ==>
+      is_file_attrs(dir_file(DirEntries.dir(s)[p := 0], st.iv.meta.attrs), r.v)
+  {
+    var ok: Bool;
+    ghost var st1: View;
+    ok, st1 := MemDirEntries.delete_at(ds, tx, k);
+    if (ok) {
+      ghost val s1: Seq[DirEnt] := s[k := DirEntries.dirent(p, 0)];
+      val da: Fattr3 := dir_fattr3(ds);
+      st1 := MemDirEntries.finish(ds, tx);
+      close(d);
+      r := Result.ok(da);
+    } else {
+      r := Result.err(no_spc);
+      fold failed(tx, g.e, h)[o := o];
+    }
+  }
+
+  // unlink, with unlinkInode: takes the name p out of the directory f0
   // at d, whose attributes stay, and returns the inode it named.
   proc unlink(t: Ref, tx: Ref, d: Int, name: Ref, implicit ghost p: Seq[Int],
       implicit ghost h: Ref, implicit ghost m: Files, implicit ghost g: Env)
@@ -999,17 +1057,12 @@ module DirFs {
         fold failed(tx, g.e, h)[o := o];
       } else {
         MemDirEntries.dirents_facts(ds, k);
-        var ok: Bool;
-        ok, st := MemDirEntries.delete_at(ds, tx, k);
-        if (ok) {
-          s := s[k := DirEntries.dirent(p, 0)];
-          da := dir_fattr3(ds);
-          st := MemDirEntries.finish(ds, tx);
-          close(d);
+        val da_r: Result[Fattr3] := unlink_inode_at(t, tx, d, ds, k);
+        if (da_r is ok) {
+          da := da_r.v;
           r := Result.ok(ino);
         } else {
-          r := Result.err(no_spc);
-          fold failed(tx, g.e, h)[o := o];
+          r := Result.err(da_r.e);
         }
       }
     }
@@ -1219,6 +1272,273 @@ module DirFs {
         close(d);
         r := Result.ok(ms);
       }
+    }
+  }
+
+  // getInodeType, of the file f at ino.
+  proc get_inode_type(t: Ref, tx: Ref, ino: Int, implicit ghost h: Ref,
+      implicit ghost m: Files, implicit ghost g: Env)
+    returns (ty0: InodeType, implicit ghost f: File)
+    requires is_tfs(t, g) && txn(tx, g.e, h, m) && ino_ok(ino)
+    ensures txn(tx, g.e, h, with_file(m, ino, f)) && finds(m, ino, f)
+    ensures ty0 == invalid_type ? f == no_file
+      : ty0 == file_type ? f is byte_file : f is dir_file
+  {
+    ghost var o0: Set[Int];
+    ghost var st0: View;
+    ghost var st: View;
+    o0, st0 := take(ino);
+    ty0, st := TypedFs.get_inode_type(t, tx, ino, h, o0, g, st0);
+    f := file_of(st);
+    ghost val o: Set[Int] := o0 ++ {inode_id(ino)};
+    close(ino);
+  }
+
+  // lockInodes: locks the inodes by reading them, so the transaction sees their files.
+  proc lock_inodes(t: Ref, tx: Ref, locks: Seq[Int], implicit ghost h: Ref,
+      implicit ghost m: Files, implicit ghost g: Env)
+    returns (implicit ghost m1: Files)
+    requires is_tfs(t, g) && txn(tx, g.e, h, m) && LockOrder.all_u64(locks)
+    ensures txn(tx, g.e, h, m1) && extends(m, m1)
+  {
+    var i: Int := 0;
+    m1 := m;
+    while (i < Seq.length(locks))
+      invariant is_tfs(t, g) && txn(tx, g.e, h, m1) && extends(m, m1)
+      invariant 0 <= i && LockOrder.all_u64(locks)
+    {
+      val ok: Bool := FsKinds.is_ino_ok(locks[i]);
+      if (ok) {
+        var ty0: InodeType;
+        ghost var f: File;
+        ty0, f := get_inode_type(t, tx, locks[i]);
+        m1 := with_file(m1, locks[i], f);
+      }
+      i := i + 1;
+    }
+  }
+
+  // readWithNameFree: opens the directory f0 at d without the name p, which it takes out
+  // if it is there; then removed is the inode it named.
+  proc read_with_name_free(t: Ref, tx: Ref, d: Int, name: Ref, implicit ghost p: Seq[Int],
+      implicit ghost h: Ref, implicit ghost m: Files, implicit ghost g: Env)
+    returns (r: Result[Ref], removed: Option[Int], implicit ghost f0: File,
+             implicit ghost st: View, implicit ghost s: Seq[DirEnt],
+             implicit ghost o: Set[Int])
+    requires is_tfs(t, g) && txn(tx, g.e, h, m) && ino_ok(d)
+    requires Bytes.valid(name, p) && DirEntries.is_pathc(p)
+    ensures Bytes.valid(name, p) && finds(m, d, f0)
+    ensures r is ok
+      ? txn_open(tx, g.e, h, o, m, d) && mem_dirents(r.v, t, h, d, st, s)
+      : failed(tx, g.e, h)
+    ensures r is err ==> !(r.e is lock_order_violated)
+    ensures r is ok ==> f0 is dir_file && ty(st) == dir_type &&
+      DirEntries.dir(s) == f0.dir[p := 0] && st.iv.meta.attrs == f0.dattrs &&
+      removed == (f0.dir[p] == 0 ? Option.none : Option.some(f0.dir[p])) &&
+      (removed is some ==> ino_ok(removed.value))
+  {
+    removed := Option.none;
+    r, st, s, o := read_dirents(t, tx, d);
+    f0 := file_of(st);
+    if (r is err) {
+      fail(tx);
+    } else {
+      var k: Int;
+      var ino: Int;
+      k, ino := MemDirEntries.get_entry(r.v, tx, name);
+      if (ino == 0) {
+        assert f0.dir[p := 0] == f0.dir;
+      } else {
+        MemDirEntries.dirents_facts(r.v, k);
+        val da_r: Result[Fattr3] := unlink_inode_at(t, tx, d, r.v, k);
+        if (da_r is err) {
+          r := Result.err(da_r.e);
+        } else {
+          ghost val m1: Files := with_file(m, d, dir_file(f0.dir[p := 0], f0.dattrs));
+          // unlink_inode_at closes the directory.
+          r, st, s, o := read_dirents(t, tx, d);
+          assert m1[d := unseen] == m[d := unseen];
+          removed := Option.some(ino);
+        }
+      }
+    }
+  }
+
+  // renameOverwrite: renames whatever has the new name, and returns the inode renamed and
+  // the one that had its new name. The files seen before are m1.
+  proc rename_overwrite(t: Ref, tx: Ref, src: Int, src_name: Ref, dst: Int, dst_name: Ref,
+      implicit ghost p: Seq[Int], implicit ghost q: Seq[Int], implicit ghost h: Ref,
+      implicit ghost m: Files, implicit ghost g: Env)
+    returns (r: Result[Int], removed: Option[Int], implicit ghost m1: Files)
+    requires is_tfs(t, g) && txn(tx, g.e, h, m) && ino_ok(src) && ino_ok(dst)
+    requires Bytes.valid(src_name, p) && DirEntries.is_pathc(p)
+    requires Bytes.valid(dst_name, q) && DirEntries.is_pathc(q) && Bytes.is_bytes(q)
+    ensures r is ok
+      ? txn(tx, g.e, h, rename_overwrite_spec(rename_args(src, p, dst, q), m1))
+      : failed(tx, g.e, h)
+    ensures r is ok ==> extends(m, m1) &&
+      rename_overwrite_ok(rename_args(src, p, dst, q), m1) && ino_ok(r.v) &&
+      r.v == dir_at(m1, src)[p] && r.v != src && r.v != dst
+    ensures r is err ==> !(r.e is lock_order_violated)
+    ensures r is ok && removed is none ==>
+      dir_at(m1, dst)[q] == 0 || src == dst && p == q
+    ensures r is ok && removed is some ==> removed.value == dir_at(m1, dst)[q] &&
+      removed.value != 0 && ino_ok(removed.value) && removed.value != r.v &&
+      removed.value != dst && !(src == dst && p == q)
+  {
+    removed := Option.none;
+    var before: BeforeAttr;
+    var da: Fattr3;
+    ghost var f0: File;
+    r, before, da, f0 := unlink(t, tx, src, src_name);
+    m1 := with_file(m, src, f0);
+    if (r is ok) {
+      val ino: Int := r.v;
+      if (ino == src) {
+        // The directory has itself as an entry.
+        r := Result.err(server_fault);
+        fail(tx);
+      } else if (ino == dst) {
+        // The directory would become an entry of itself.
+        r := Result.err(inval);
+        fail(tx);
+      } else {
+        var ds_r: Result[Ref];
+        ghost var g0: File;
+        ghost var st: View;
+        ghost var s: Seq[DirEnt];
+        ghost var o: Set[Int];
+        ds_r, removed, g0, st, s, o := read_with_name_free(t, tx, dst, dst_name);
+        {!
+          if (dst != src) {
+            m1 := with_file(m1, dst, g0);
+          }
+        !}
+        if (ds_r is err) {
+          r := Result.err(ds_r.e);
+        } else if (removed is some && (removed.value == ino || removed.value == dst)) {
+          r := Result.err(server_fault);
+          fold failed(tx, g.e, h)[o := o];
+        } else {
+          val ok: Bool := link_inode(t, tx, dst, ds_r.v, dst_name, ino);
+          if (!ok) {
+            r := Result.err(no_spc);
+          } else {
+            assert g0.dir[q := 0][q := ino] == g0.dir[q := ino];
+            assert with_file(with_file(m, src, dir_file(f0.dir[p := 0], f0.dattrs)), dst,
+                dir_file(g0.dir[q := 0][q := ino], g0.dattrs)) ==
+              rename_overwrite_spec(rename_args(src, p, dst, q), m1);
+          }
+        }
+      }
+    }
+  }
+
+  // renameWithCleanup: renames, and frees the file that had the new name, whose kind must
+  // be that of the renamed one. The files seen before are m1.
+  proc rename_with_cleanup(t: Ref, tx: Ref, locks: Seq[Int], src: Int, src_name: Ref,
+      dst: Int, dst_name: Ref, implicit ghost p: Seq[Int], implicit ghost q: Seq[Int],
+      implicit ghost h: Ref, implicit ghost m: Files, implicit ghost g: Env)
+    returns (r: Result[()], implicit ghost m1: Files)
+    requires is_tfs(t, g) && txn(tx, g.e, h, m) && ino_ok(src) && ino_ok(dst)
+    requires Bytes.valid(src_name, p) && DirEntries.is_pathc(p)
+    requires Bytes.valid(dst_name, q) && DirEntries.is_pathc(q) && Bytes.is_bytes(q)
+    requires LockOrder.all_u64(locks)
+    ensures r is ok ? txn(tx, g.e, h, rename_spec(rename_args(src, p, dst, q), m1))
+                    : failed(tx, g.e, h)
+    ensures r is ok ==> extends(m, m1) && rename_ok(rename_args(src, p, dst, q), m1)
+    ensures r is err && r.e is lock_order_violated ==> LockOrder.all_u64(r.e.locks)
+  {
+    var same: Bool := false;
+    if (src == dst) {
+      same := ByteHelpers.equal(src_name, dst_name);
+    }
+    var ino_r: Result[Int];
+    var removed: Option[Int];
+    ino_r, removed, m1 := rename_overwrite(t, tx, src, src_name, dst, dst_name);
+    if (ino_r is err) {
+      r := Result.err(ino_r.e);
+    } else if (same || removed is none) {
+      r := Result.ok(());
+    } else if (!LockOrder.safe_lock(locks, ino_r.v)) {
+      r := Result.err(lock_order_violated(LockOrder.insert_lock_hint(locks, ino_r.v)));
+      fail(tx);
+    } else {
+      val ino: Int := ino_r.v;
+      val old: Int := removed.value;
+      val locks1: Seq[Int] := LockOrder.insert_lock_hint(locks, ino);
+      var ty0: InodeType;
+      ghost var f: File;
+      ty0, f := get_inode_type(t, tx, ino);
+      m1 := with_file(m1, ino, f);
+      if (ty0 == invalid_type) {
+        // The directory had an entry of an unallocated inode.
+        r := Result.err(server_fault);
+        fail(tx);
+      } else if (!LockOrder.safe_lock(locks1, old)) {
+        r := Result.err(lock_order_violated(LockOrder.insert_lock_hint(locks1, old)));
+        fail(tx);
+      } else {
+        if (ty0 == file_type) {
+          var sz_r: Result[Int];
+          sz_r, f := remove_inode(t, tx, old);
+          if (sz_r is ok) {
+            r := Result.ok(());
+          } else {
+            r := Result.err(sz_r.e);
+            fail(tx);
+          }
+        } else if (old == root_ino) {
+          // The root should be in no directory.
+          r := Result.err(server_fault);
+          fail(tx);
+        } else {
+          r, f := remove_empty_dir(t, tx, old);
+        }
+        {!
+          if (old != src) {
+            m1 := with_file(m1, old, f);
+          }
+        !}
+      }
+    }
+  }
+
+  // RENAME: the name p in the directory src becomes q in dst, and the file that had this
+  // name is freed. The files seen before are m1.
+  proc rename(t: Ref, tx: Ref, locks: Seq[Int], src: Int, src_name: Ref, dst: Int,
+      dst_name: Ref, implicit ghost p: Seq[Int], implicit ghost q: Seq[Int],
+      implicit ghost h: Ref, implicit ghost m: Files, implicit ghost g: Env)
+    returns (r: Result[()], implicit ghost m1: Files)
+    requires is_tfs(t, g) && txn(tx, g.e, h, m) && is_u64(src) && is_u64(dst)
+    requires Bytes.valid(src_name, p) && Bytes.valid(dst_name, q) && Bytes.is_bytes(q)
+    requires LockOrder.all_u64(locks)
+    ensures r is ok ? txn(tx, g.e, h, rename_spec(rename_args(src, p, dst, q), m1))
+                    : failed(tx, g.e, h)
+    ensures r is ok ==> ino_ok(src) && ino_ok(dst) && valid_name(q) && extends(m, m1) &&
+      rename_ok(rename_args(src, p, dst, q), m1)
+    ensures r is err && r.e is lock_order_violated ==> LockOrder.all_u64(r.e.locks)
+  {
+    val pathc: Bool := Paths.check_pathc(src_name);
+    val name_r: Result[()] := validate_path(dst_name);
+    val src_ok: Bool := FsKinds.is_ino_ok(src);
+    val dst_ok: Bool := FsKinds.is_ino_ok(dst);
+    if (!pathc) {
+      r := Result.err(name_too_long);
+      fail(tx);
+    } else if (name_r is err) {
+      r := Result.err(name_r.e);
+      fail(tx);
+    } else if (!src_ok || !dst_ok) {
+      r := Result.err(bad_handle);
+      fail(tx);
+    } else {
+      // Locking the directories in order avoids deadlocks.
+      val locks1: Seq[Int] :=
+        LockOrder.insert_lock_hint(LockOrder.insert_lock_hint(locks, src), dst);
+      ghost var m0: Files;
+      m0 := lock_inodes(t, tx, locks1);
+      r, m1 := rename_with_cleanup(t, tx, locks1, src, src_name, dst, dst_name);
     }
   }
 }

@@ -343,6 +343,33 @@ module ByteHelpers {
     Bytes.copy_segment(bs0, off, bs, 0, len);
   }
 
+  // Equal: whether the bytes are the same.
+  proc equal(bs1: Ref, bs2: Ref, implicit ghost d1: Seq[Int], implicit ghost d2: Seq[Int])
+    returns (eq: Bool)
+    requires Bytes.valid(bs1, d1) && Bytes.valid(bs2, d2)
+    ensures Bytes.valid(bs1, d1) && Bytes.valid(bs2, d2) && eq == (d1 == d2)
+  {
+    val n: Int := Bytes.len(bs1);
+    val n2: Int := Bytes.len(bs2);
+    var i: Int := 0;
+    eq := n == n2;
+    while (eq && i < n)
+      invariant Bytes.valid(bs1, d1) && Bytes.valid(bs2, d2) && n == Seq.length(d1)
+      invariant eq ==> n == Seq.length(d2) && 0 <= i && i <= n
+      invariant eq ==>
+        (forall k: Int :: {d1[k]} {d2[k]} 0 <= k && k < i ==> d1[k] == d2[k])
+      invariant !eq ==> d1 != d2
+    {
+      val b1: Int := Bytes.get(bs1, i);
+      val b2: Int := Bytes.get(bs2, i);
+      if (b1 != b2) {
+        eq := false;
+      } else {
+        i := i + 1;
+      }
+    }
+  }
+
   // isZero: whether all bytes are 0.
   proc is_zero(bs: Ref, implicit ghost d: Seq[Int])
     returns (yes: Bool)

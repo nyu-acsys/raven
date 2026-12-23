@@ -25,6 +25,26 @@ module Nfs {
     f is dir_file ? f.dattrs : f.battrs
   }
 
+  // The files that a transaction has seen, by their inode numbers.
+  type Files = Map[Int, Option[File]]
+
+  func has_dir(m: Files, ino: Int) returns (r: Bool) {
+    m[ino] is some && m[ino].value is dir_file
+  }
+
+  func has_file(m: Files, ino: Int) returns (r: Bool) {
+    m[ino] is some && m[ino].value is byte_file
+  }
+
+  func dir_at(m: Files, ino: Int) returns (d: Map[Seq[Int], Int]) {
+    m[ino].value.dir
+  }
+
+  // The directory at ino names the inode x p, or nothing p if x is 0.
+  func set_name(m: Files, ino: Int, p: Seq[Int], x: Int) returns (m1: Files) {
+    m[ino := Option.some(dir_file(dir_at(m, ino)[p := x], m[ino].value.dattrs))]
+  }
+
   // Neither empty, nor "." or "..".
   func valid_name(p: Seq[Int]) returns (r: Bool) {
     DirEntries.is_pathc(p) && p != [] && p != [46] && p != [46, 46]
@@ -147,6 +167,52 @@ module Nfs {
     a.ty == Inodes.dir_type && a.mode == get_default(s.smode, 0) &&
     a.uid == get_default(s.suid, 0) && a.gid == get_default(s.sgid, 0) &&
     (s.smtime is set_to_client_time ==> a.mtime == s.smtime.time)
+  }
+
+  // The name src_name in the directory src is to become dst_name in dst.
+  type RenameArgs = data {
+    case rename_args(src: Int, src_name: Seq[Int], dst: Int, dst_name: Seq[Int])
+  }
+
+  func trivial(a: RenameArgs) returns (r: Bool) {
+    a.src == a.dst && a.src_name == a.dst_name
+  }
+
+  // The inodes that the two names have before.
+  func src_ino(a: RenameArgs, m: Files) returns (ino: Int) {
+    dir_at(m, a.src)[a.src_name]
+  }
+
+  func dst_ino(a: RenameArgs, m: Files) returns (ino: Int) {
+    dir_at(m, a.dst)[a.dst_name]
+  }
+
+  func rename_overwrite_ok(a: RenameArgs, m: Files) returns (r: Bool) {
+    DirEntries.is_pathc(a.src_name) && DirEntries.is_pathc(a.dst_name) &&
+    has_dir(m, a.src) && has_dir(m, a.dst) && src_ino(a, m) != 0
+  }
+
+  func rename_overwrite_spec(a: RenameArgs, m: Files) returns (m1: Files) {
+    set_name(set_name(m, a.src, a.src_name, 0), a.dst, a.dst_name, src_ino(a, m))
+  }
+
+  // The new name is free once the old one is gone, or both are files with bytes, or both
+  // are directories and the overwritten one is empty once the old name is gone.
+  func rename_cleanup_ok(a: RenameArgs, m: Files) returns (r: Bool) {
+    dst_ino(a, set_name(m, a.src, a.src_name, 0)) == 0 ||
+    has_file(m, src_ino(a, m)) && has_file(m, dst_ino(a, m)) ||
+    has_dir(m, src_ino(a, m)) && has_dir(m, dst_ino(a, m)) &&
+      dir_at(set_name(m, a.src, a.src_name, 0), dst_ino(a, m)) == DirEntries.empty_dir
+  }
+
+  func rename_ok(a: RenameArgs, m: Files) returns (r: Bool) {
+    rename_overwrite_ok(a, m) && rename_cleanup_ok(a, m)
+  }
+
+  // An overwritten file is freed.
+  func rename_spec(a: RenameArgs, m: Files) returns (m1: Files) {
+    dst_ino(a, m) == 0 || trivial(a) ? rename_overwrite_spec(a, m)
+      : rename_overwrite_spec(a, m)[dst_ino(a, m) := Option.some(no_file)]
   }
 
   // Only the modification time may change.
