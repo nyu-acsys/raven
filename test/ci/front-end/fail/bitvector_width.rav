@@ -1,0 +1,1 @@
+lemma empty(x: BitVec[0]) {}

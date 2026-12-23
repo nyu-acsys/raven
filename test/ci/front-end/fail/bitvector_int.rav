@@ -1,0 +1,3 @@
+lemma mixed(x: BitVec[63], i: Int)
+  ensures x + i == x
+{}

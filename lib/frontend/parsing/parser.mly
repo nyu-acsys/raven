@@ -77,6 +77,8 @@ let function_decl ~loc k modifier (decl : Callable.call_decl) =
 %token <Ast.Expr.constr> CONSTVAL
 %token <Ast.Type.constr> CONSTTYPE
 %token <Ast.Type.constr * int> TYPECONSTR
+%token BITVEC
+%token <Ast.Expr.bv_op> BVOP
 %token UNDERSCORE UNION INTER DIFF DOTDOT
 %token LPAREN RPAREN LBRACE RBRACE LBRACKET RBRACKET
 %token LBRACEPIPE RBRACEPIPE LBRACKETPIPE RBRACKETPIPE LGHOSTBRACE RGHOSTBRACE
@@ -822,6 +824,9 @@ primary:
 | e = dot_expr { e }
 | e = own_expr { e }
 | e = au_expr { e }
+| op = BVOP; LPAREN; es = expr_list; RPAREN {
+  Surface.Expr.bitvec_op ~loc:(Loc.make $symbolstartpos $endpos) op es
+}
 ;
 
 enumeration_open:
@@ -1229,6 +1234,12 @@ bound_var_opt_type:
   Surface.Type.atomic_token ~loc:(Loc.make $symbolstartpos $endpos) (Expr.to_qual_ident qid) }
 | ct = TYPECONSTR LBRACKET ts = separated_list(COMMA, type_expr) RBRACKET {
   Surface.Type.constr ~loc:(Loc.make $symbolstartpos $endpos) ct ts
+  }
+| BITVEC LBRACKET width = CONSTVAL RBRACKET {
+  let loc = Loc.make $symbolstartpos $endpos in
+  match width with
+  | Expr.Int w when Z.(geq w one) && Z.fits_int w -> Surface.Type.bitvec ~loc (Z.to_int w)
+  | _ -> Error.syntax_error loc "The width of a bit vector is a positive integer"
   }
 | x = mod_ident { Surface.Type.named ~loc:(Loc.make $symbolstartpos $endpos) x [] }
 | LPAREN ts = separated_list(COMMA, type_expr) RPAREN {

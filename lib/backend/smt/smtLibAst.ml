@@ -125,6 +125,7 @@ let rec pr_sort ppf (sort : sort) =
   | App (Int, [], _) -> fprintf ppf "Int"
   | App (Real, [], _) -> fprintf ppf "Real"
   | App (Bool, [], _) -> fprintf ppf "Bool"
+  | App (BitVec width, [], _) -> fprintf ppf "(_ BitVec %d)" width
   | App (Ref, [], _) -> pr_smt_ident ppf PreambleConsts.loc_ident
   | App (Var qual_iden, [], _) -> pr_smt_ident ppf qual_iden
   | App (Map, [ srt; App (Bool, _, _) ], _) -> fprintf ppf "@[<2>(Set %a)@]" pr_sort srt
@@ -165,6 +166,8 @@ let term_constr_to_string loc (constr : Expr.constr) : string =
   | Bool _ | Int _ | Real _ | Gt | Lt | Geq | Leq | Plus | Minus | Mult | Div ->
       Expr.constr_to_string constr
   | DataConstr id | DataDestr id -> Stdlib.Format.asprintf "%a" pr_smt_ident id
+  | BitVecLit (value, width) -> Printf.sprintf "(_ bv%s %d)" (Z.to_string value) width
+  | BitVecOp op -> Expr.bv_op_to_string op
   | Mod -> "mod"
   | Not -> "not"
   | ToReal -> "to_real"
@@ -180,6 +183,8 @@ let term_constr_to_string loc (constr : Expr.constr) : string =
       Error.internal_error loc
         ("term_constr_to_string: unexpected constr" ^ Expr.constr_to_string constr)
 
+let is_bitvec : Type.t -> bool = function App (BitVec _, [], _) -> true | _ -> false
+
 let rec pr_term ppf (term : term) =
   match term with
   | App (constr, expr_list, _) -> (
@@ -190,9 +195,19 @@ let rec pr_term ppf (term : term) =
          definitions. *)
       | Div, [ t1; t2 ] when Type.equal (Expr.to_type term) Type.int ->
           fprintf ppf "@[<2>(div@ %a@ %a)@]" pr_term t1 pr_term t2
-      | ( (( Bool _ | Int _ | Real _ | Not | ToReal | MapLookUp | MapUpdate | Eq | Gt | Lt
-           | Geq | Leq | And | Or | Plus | Minus | Mult | Div | Mod | DataConstr _
-           | DataDestr _ | Ite | Var _ ) as sym),
+      (* Arithmetic on bit vectors wraps around. *)
+      | (Plus | Minus | Mult | Uminus), ts when is_bitvec (Expr.to_type term) ->
+          let op =
+            match constr with
+            | Plus -> "bvadd"
+            | Minus -> "bvsub"
+            | Mult -> "bvmul"
+            | _ -> "bvneg"
+          in
+          fprintf ppf "@[<2>(%s@ %a)@]" op pr_terms ts
+      | ( (( Bool _ | Int _ | Real _ | BitVecLit _ | BitVecOp _ | Not | ToReal | MapLookUp
+           | MapUpdate | Eq | Gt | Lt | Geq | Leq | And | Or | Plus | Minus | Mult | Div
+           | Mod | DataConstr _ | DataDestr _ | Ite | Var _ ) as sym),
           ts ) -> (
           match expr_list with
           | [] -> fprintf ppf "@[%s@]" (term_constr_to_string (Expr.to_loc term) sym)

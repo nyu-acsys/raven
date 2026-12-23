@@ -215,7 +215,10 @@ let discover_generics names =
   List.concat targets
 
 let is_literal hooks = function
-  | Expr.App ((Empty | Enumeration _ | Tuple | Int _ | Real _ | Bool _ | Null), _, _) ->
+  | Expr.App
+      ( (Empty | Enumeration _ | Tuple | Int _ | Real _ | BitVecLit _ | Bool _ | Null),
+        _,
+        _ ) ->
       true
   | Expr.App (ExprExt extension, _, _) -> hooks.Rewriter.expr_ext_is_literal extension
   | _ -> false

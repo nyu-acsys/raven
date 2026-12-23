@@ -160,6 +160,15 @@ let field_read_context_error loc field =
 
 let to_real_arity_error loc = Error.type_error loc "to_real takes exactly one argument"
 
+let bitvec_operand_error loc op fnd_ty =
+  Error.type_error loc
+    (Printf.sprintf "%s takes bit vectors, but found an expression of type\n  %s" op
+       (Type.to_string_user fnd_ty))
+
+let bitvec_literal_range_error loc value width =
+  Error.type_error loc
+    (Printf.sprintf "The value %s does not fit in %d bits" (Z.to_string value) width)
+
 let au_pred_commit_arity_error loc =
   Error.type_error loc
     "auCommit<proc>() called with incorrect number of arguments. Expected: first \

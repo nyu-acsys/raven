@@ -3,4 +3,4 @@
 (library
  (name raven_api)
  (public_name raven-ivl.api)
- (libraries base unix raven))
+ (libraries base unix zarith raven))

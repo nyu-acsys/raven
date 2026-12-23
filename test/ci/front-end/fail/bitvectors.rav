@@ -1,0 +1,3 @@
+lemma widths(x: BitVec[63], y: BitVec[8])
+  ensures bvule(x, y)
+{}

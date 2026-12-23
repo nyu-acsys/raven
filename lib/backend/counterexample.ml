@@ -76,6 +76,19 @@ let base_name name =
 (** A number without the trailing [.0] of a whole real. *)
 let number text = Option.value (String.chop_suffix text ~suffix:".0") ~default:text
 
+(** The bit vector written [#b...] or [#x...], as a literal [<value>bv<width>]. *)
+let bitvec_literal (atom : string) : string option =
+  let literal ~base ~bits digits =
+    let width = String.length digits * bits in
+    Option.some_if
+      (width > 0 && String.for_all digits ~f:Char.is_hex_digit)
+      (Printf.sprintf "%sbv%d" (Z.to_string (Z.of_string_base base digits)) width)
+  in
+  match String.chop_prefix atom ~prefix:"#b" with
+  | Some digits -> literal ~base:2 ~bits:1 digits
+  | None ->
+      Option.bind (String.chop_prefix atom ~prefix:"#x") ~f:(literal ~base:16 ~bits:4)
+
 (** [value] with the bindings of its [let]s substituted. *)
 let rec expand_lets ?(bindings = []) (value : Sexp.t) : Sexp.t =
   match value with
@@ -96,9 +109,9 @@ let rec render ~(reference : string -> string option) (value : Sexp.t) : string 
   let render = render ~reference in
   match value with
   | Atom atom -> (
-      match reference atom with
-      | Some name -> name
-      | None ->
+      match (reference atom, bitvec_literal atom) with
+      | Some name, _ | None, Some name -> name
+      | None, None ->
           if String.is_prefix atom ~prefix:"$tuple_" then "()"
           else if Char.is_digit atom.[0] then number atom
           else if String.equal atom "true" || String.equal atom "false" then atom
@@ -109,6 +122,9 @@ let rec render ~(reference : string -> string option) (value : Sexp.t) : string 
   | List [ Atom "/"; x; y ] -> render x ^ "/" ^ render y
   | List [ Atom "store"; _; _; _ ] | List [ List [ Atom "as"; Atom "const"; _ ]; _ ] ->
       render_array ~reference value
+  | List [ Atom "_"; Atom value; Atom width ]
+    when String.is_prefix value ~prefix:"bv" && Char.is_digit width.[0] ->
+      String.drop_prefix value 2 ^ "bv" ^ width
   (* An array the model defines elsewhere, or as a function, is not shown. *)
   | List (Atom ("_" | "lambda") :: _) | List (List _ :: _) -> "…"
   | List (Atom constructor :: args) ->
