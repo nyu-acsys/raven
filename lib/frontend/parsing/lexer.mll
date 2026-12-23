@@ -20,6 +20,18 @@ let small_int lexbuf num =
   | Some n -> n
   | None -> lexical_error lexbuf ("The number " ^ num ^ " is too large here")
 
+(* The bit-vector literal [value]bv[width]: a positive width, and a value below 2^width. *)
+let bitvec_literal lexbuf value width =
+  let error msg =
+    Error.syntax_error (Loc.make (lexeme_start_p lexbuf) (lexeme_end_p lexbuf)) msg
+  in
+  let width = small_int lexbuf width in
+  let value = Z.of_string value in
+  if width < 1 then error "The width of a bit vector is a positive integer"
+  else if Z.(geq value (shift_left one width)) then
+    error (Printf.sprintf "The value %s does not fit in %d bits" (Z.to_string value) width)
+  else Expr.BitVecLit (value, width)
+
 (* The exact value of the decimal whole.fraction. *)
 let decimal whole fraction =
   Q.make (Z.of_string (whole ^ fraction)) Z.(pow (of_int 10) (String.length fraction))
@@ -545,6 +557,8 @@ rule token_lex st = parse
     with Not_found ->
       emit st (IDENT (Ident.make (Loc.make lexbuf.lex_start_p lexbuf.lex_curr_p) kw 0))
     }
+| (digits as value) "bv" (digits as width)
+    { emit st (CONSTVAL (bitvec_literal lexbuf value width)) }
 | digits as num { emit st (CONSTVAL (Expr.Int (Z.of_string num))) }
 | (digits as whole) '.' (digits as fraction)
     { emit st (CONSTVAL (Expr.Real (decimal whole fraction))) }

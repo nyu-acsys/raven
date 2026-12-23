@@ -1,0 +1,64 @@
+// Bit vectors: literals, operations, arithmetic with integer literals, and bit-vector values in fields, maps, tuples and
+// data types.
+
+field bits: BitVec[63]
+
+type Word = BitVec[16]
+type Pair = data { case pair(lo: Word, hi: Word) }
+
+func mask(n: BitVec[63]) returns (r: BitVec[63]) {
+  bvshl(1bv63, n) - 1
+}
+
+lemma bitwise(x: BitVec[63], y: BitVec[63])
+  ensures bvxor(bvxor(x, y), y) == x
+  ensures bvor(x, bvand(x, y)) == x
+  ensures bvnot(bvnot(x)) == x
+  ensures bvand(x, bvnot(x)) == 0bv63
+{}
+
+lemma shifts(x: BitVec[63], n: BitVec[63])
+  requires bvult(n, 63bv63)
+  ensures bvule(bvand(x, mask(n)), mask(n))
+  ensures bvand(bvshl(1bv63, n), mask(n)) == 0bv63
+  ensures bvlshr(bvshl(1bv63, n), n) == 1bv63
+  ensures bvashr(bvshl(1bv63, 62bv63), 62bv63) == mask(63bv63)
+  ensures bvshl(x, 63bv63) == 0bv63
+{}
+
+lemma arithmetic(x: BitVec[8], y: BitVec[8])
+  ensures x + -x == 0
+  ensures 0bv8 - 1bv8 == 255bv8
+  ensures x * 2 == bvshl(x, 1)
+  ensures 1 + x - 1 == x && x - y == x + -y
+  ensures -1 == 255bv8 && 255 + x == x - 1
+{
+  var r: BitVec[8] := 200;
+  r := r + 100;
+  assert r == 44;
+}
+
+lemma comparisons(x: BitVec[8])
+  ensures bvule(0bv8, x) && bvult(x, 255bv8) == (x != 255bv8)
+  ensures bvslt(128bv8, 0bv8) && bvsle(x, x)
+{}
+
+lemma triggered(m: Map[BitVec[8], Int])
+  requires forall k: BitVec[8] :: {m[k]} m[k] == 1
+  ensures m[3bv8 + 4] == 1
+{}
+
+lemma composite(m: Map[BitVec[8], Int], k: BitVec[8], t: (BitVec[8], Int), p: Pair)
+  requires m[k] == 3 && t#0 == 255bv8 && p.lo == 65535bv16
+  ensures m[k := 4][k + 0] == 4
+  ensures t#0 + 1 == 0
+  ensures bvnot(p.lo) == 0bv16
+{}
+
+proc set_mask(x: Ref, n: BitVec[63])
+  requires own(x.bits, 0bv63) && bvult(n, 63bv63)
+  ensures own(x.bits, mask(n))
+{
+  var one: BitVec[63] := 1bv63;
+  x.bits := bvshl(one, n) - one;
+}

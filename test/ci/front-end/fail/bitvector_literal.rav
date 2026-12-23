@@ -1,0 +1,3 @@
+lemma overflow()
+  ensures 256bv8 == 0bv8
+{}

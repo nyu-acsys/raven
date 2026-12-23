@@ -512,3 +512,42 @@ let () =
     List.exists result.diagnostics ~f:(fun diagnostic ->
         Poly.equal diagnostic.R.Diagnostic.kind Verification));
   assert (not (verifies (roundtrip nonterminating)))
+
+let () =
+  let loc = R.Loc.none in
+  let id name = R.Ident.make ~loc name in
+  let var name = R.Expr.var ~loc (R.Name.make ~loc name) in
+  let word = R.Type.bitvec ~loc 63 in
+  let bits n = R.Expr.bitvec ~loc (Z.of_int n) 63 in
+  let op o args = R.Expr.bitvec_op ~loc o args in
+  let program shift =
+    let mask =
+      R.Expr.binary ~loc Minus (op Bvshl [ bits 1; var "n" ]) (R.Expr.int ~loc 1)
+    in
+    let lemma =
+      R.Callable.proc ~loc ~kind:Lemma
+        ~formals:[ R.Var.make ~loc (id "x") word; R.Var.make ~loc (id "n") word ]
+        ~requires:[ R.Spec.make (op Bvult [ var "n"; R.Expr.int ~loc shift ]) ]
+        ~ensures:
+          [
+            R.Spec.make (op Bvule [ op Bvand [ var "x"; mask ]; mask ]);
+            R.Spec.make (op Bvult [ mask; op Bvshl [ bits 1; var "n" ] ]);
+          ]
+        (id "masked") (Some [])
+    in
+    R.Program.make ~loc [ R.Member.callable lemma ]
+  in
+  let bounded = program 63 in
+  assert (R.verify bounded).verified;
+  let text = roundtrip bounded in
+  assert (String.is_substring text ~substring:"BitVec[63]");
+  assert (String.is_substring text ~substring:"bvult(n, 63)");
+  assert (String.is_substring text ~substring:"bvshl(1bv63, n) - 1");
+  assert (verifies text);
+  (* Shifting by the width gives 0, below its mask of all ones. *)
+  let unbounded = program 64 in
+  assert (not (R.verify unbounded).verified);
+  assert (
+    String.equal
+      (R.Expr.to_string (R.Expr.bitvec ~loc (Z.of_int (-1)) 63))
+      "9223372036854775807bv63")

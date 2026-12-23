@@ -14,6 +14,7 @@ module Type = struct
   let int ~loc = constant ~loc Int
   let bool ~loc = constant ~loc Bool
   let real ~loc = constant ~loc Real
+  let bitvec ~loc width : t = Type.mk_bitvec loc width
   let ref ~loc = constant ~loc Ref
   let perm ~loc = constant ~loc Perm
 
@@ -113,6 +114,12 @@ module Expr = struct
 
   let int ~loc n = constant ~loc (Int (Z.of_int n))
   let real ~loc r = constant ~loc (Real (Q.of_float r))
+
+  (** The bit vector of [width] bits with the unsigned value [value] modulo [2^width]. *)
+  let bitvec ~loc (value : Z.t) (width : int) : t =
+    constant ~loc (BitVecLit (Z.erem value (Z.shift_left Z.one width), width))
+
+  let bitvec_op ~loc (op : Expr.bv_op) (args : t list) : t = app ~loc (BitVecOp op) args
   let bool ~loc b = constant ~loc (Bool b)
   let null ~loc = constant ~loc Null
   let var ~loc (name : QualIdent.t) : t = app ~loc (Var name) []

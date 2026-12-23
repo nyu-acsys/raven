@@ -1,0 +1,22 @@
+field bits: BitVec[63]
+
+lemma bitwise(x: BitVec[8], y: BitVec[8])
+  ensures bvand(x, y) == bvor(x, y)
+{}
+
+lemma shifts(x: BitVec[8])
+  ensures bvlshr(bvshl(x, 1bv8), 1bv8) == x
+{}
+
+lemma arithmetic(x: BitVec[8])
+  ensures bvule(x, x + 1)
+{}
+
+lemma comparisons(x: BitVec[8])
+  ensures bvslt(x, 128bv8)
+{}
+
+proc stored(x: Ref, n: BitVec[63])
+  requires own(x.bits, n)
+  ensures own(x.bits, n) && bvult(n, 4611686018427387904bv63)
+{}

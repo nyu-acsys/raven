@@ -1,0 +1,3 @@
+lemma integers(x: Int)
+  ensures bvand(x, x) == x
+{}

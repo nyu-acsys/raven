@@ -224,6 +224,24 @@ let check_assignment_target (target : expr) (source_type : type_expr) : expr t =
   in
   target
 
+(** The width of [typ] if it is a bit vector type. *)
+let bitvec_width (typ : type_expr) : int option t =
+  let open Rewriter.Syntax in
+  let+ typ = TypeExpr.expand_type_expr typ in
+  match typ with App (BitVec width, [], _) -> Some width | _ -> None
+
+(** The integer literal [value] as a bit vector of [width]: a negative value modulo
+    [2^width]. *)
+let bitvec_value loc (value : Z.t) (width : int) : Z.t =
+  if Z.sign value < 0 then Z.erem value (Z.shift_left Z.one width)
+  else if Z.numbits value > width then bitvec_literal_range_error loc value width
+  else value
+
+(** Whether [expr] is an integer literal, as [1] or [-1]. *)
+let is_integer_literal : expr -> bool = function
+  | App (Int _, [], _) | App (Uminus, [ App (Int _, [], _) ], _) -> true
+  | _ -> false
+
 (** Infers and checks the type of [expr] against [expected_typ]. [allow_proc_call] permits
     a call of a procedure or lemma, which may occur only as the right-hand side of an
     assignment. *)
@@ -258,21 +276,48 @@ let rec check ?(allow_proc_call = false) ?(contextual = false) (expr : expr)
           | None -> (
               match (constr, expr_list) with
               (* Constants *)
-              | (Null | Real _ | Int _ | Bool _ | Empty), [] ->
-                  let given_type_lb, given_type_ub =
+              | (Null | Real _ | Int _ | Bool _ | Empty), [] -> (
+                  let* width =
                     match constr with
-                    | Null -> (Type.ref, Type.ref)
-                    | Real _ -> (Type.real, Type.real)
-                    | Int _ -> (Type.int, Type.int)
-                    | Bool _ -> (Type.bool, Type.bool)
-                    | Empty ->
-                        ( Type.(mk_finset (Expr.to_loc expr) any),
-                          Type.(mk_finset (Expr.to_loc expr) bot) )
-                    | _ -> assert false
+                    | Int _ -> bitvec_width expected_typ
+                    | _ -> Rewriter.return None
                   in
-                  set_checked_type expr given_type_lb given_type_ub expected_typ
+                  match (constr, width) with
+                  (* An integer literal where a bit vector is expected *)
+                  | Int value, Some width ->
+                      let typ = Type.bitvec width in
+                      set_checked_type
+                        (App
+                           ( BitVecLit (bitvec_value (Expr.to_loc expr) value width, width),
+                             [],
+                             expr_attr ))
+                        typ typ expected_typ
+                  | _ ->
+                      let given_type_lb, given_type_ub =
+                        match constr with
+                        | Null -> (Type.ref, Type.ref)
+                        | Real _ -> (Type.real, Type.real)
+                        | Int _ -> (Type.int, Type.int)
+                        | Bool _ -> (Type.bool, Type.bool)
+                        | Empty ->
+                            ( Type.(mk_finset (Expr.to_loc expr) any),
+                              Type.(mk_finset (Expr.to_loc expr) bot) )
+                        | _ -> assert false
+                      in
+                      set_checked_type expr given_type_lb given_type_ub expected_typ)
               | (Null | Real _ | Int _ | Bool _ | Empty), _expr_list ->
                   constr_arity_error (Expr.to_loc expr) constr "no arguments"
+              | BitVecLit (_, width), [] ->
+                  let typ = Type.bitvec width in
+                  set_checked_type expr typ typ expected_typ
+              | BitVecLit _, _expr_list ->
+                  constr_arity_error (Expr.to_loc expr) constr "no arguments"
+              | BitVecOp op, args when List.length args = Expr.bv_op_arity op ->
+                  check_bitvec_op op args expr_attr expected_typ
+              | BitVecOp op, _expr_list ->
+                  constr_arity_error (Expr.to_loc expr) constr
+                    (if Expr.bv_op_arity op = 1 then "exactly one argument"
+                     else "exactly two arguments")
               (* Variables, fields, and call expressions *)
               | Var qual_ident, args_list ->
                   check_var qual_ident args_list expr_attr expr expected_typ
@@ -304,16 +349,15 @@ let rec check ?(allow_proc_call = false) ?(contextual = false) (expr : expr)
                     Rewriter.return (Expr.set_type expr (Expr.to_type typed))
                   else Rewriter.return typed
               (* Unary expressions *)
-              | (Not | Uminus), [ expr_arg ] ->
-                  let given_type_ub =
-                    let ty =
-                      match constr with
-                      | Uminus -> Type.num
-                      | Not -> Type.bool
-                      | _ -> assert false
-                    in
-                    ty |> Type.set_ghost_to expected_typ
-                  in
+              | Uminus, [ expr_arg ] ->
+                  let* width = bitvec_width expected_typ in
+                  let* expr_arg = check_arithmetic_operand expr_arg width expected_typ in
+                  let typ = Expr.to_type expr_arg in
+                  set_checked_type
+                    (App (Uminus, [ expr_arg ], expr_attr))
+                    typ typ expected_typ
+              | Not, [ expr_arg ] ->
+                  let given_type_ub = Type.bool |> Type.set_ghost_to expected_typ in
                   let* expr_arg = check expr_arg given_type_ub in
                   let given_type_lb = Expr.to_type expr_arg in
                   set_checked_type
@@ -449,6 +493,28 @@ let rec check ?(allow_proc_call = false) ?(contextual = false) (expr : expr)
       | Binder (binder, var_decl_list, trgs, inner_expr, expr_attr) ->
           check_binder binder var_decl_list trgs inner_expr expr_attr expr expected_typ)
 
+(** The application of [op] to [args], all of them bit vectors of one width. *)
+and check_bitvec_op (op : Expr.bv_op) (args : expr list) (expr_attr : Expr.expr_attr)
+    (expected_typ : type_expr) : expr t =
+  let open Rewriter.Syntax in
+  let* args, width =
+    Rewriter.List.fold_left args ~init:([], None) ~f:(fun (checked, width) arg ->
+        let operand_typ =
+          Option.value_map width ~default:Type.any ~f:Type.bitvec
+          |> Type.set_ghost_to expected_typ
+        in
+        let* arg = check arg operand_typ in
+        let+ typ = TypeExpr.expand_type_expr (Expr.to_type arg) in
+        match typ with
+        | App (BitVec width, [], _) -> (arg :: checked, Some width)
+        | _ -> bitvec_operand_error (Expr.to_loc arg) (Expr.bv_op_to_string op) typ)
+  in
+  let width = Option.value_exn width in
+  let given_typ = if Expr.bv_op_is_predicate op then Type.bool else Type.bitvec width in
+  set_checked_type
+    (App (BitVecOp op, List.rev args, expr_attr))
+    given_typ given_typ expected_typ
+
 (** A variable, field, or a call of the callable [qual_ident] with [args_list]. *)
 and check_var (qual_ident : qual_ident) (args_list : expr list)
     (expr_attr : Expr.expr_attr) (expr : expr) (expected_typ : type_expr)
@@ -569,6 +635,20 @@ and check_finset args (expr_attr : Expr.expr_attr) expected_typ =
       set_checked_type expr typ typ expected_typ
   | _ -> finset_arity_error expr_attr.expr_loc
 
+(** [expr], an operand of [+], [-], [*] or unary [-], checked as a bit vector of [width]
+    if given, else as a number or a bit vector. *)
+and check_arithmetic_operand (expr : expr) (width : int option) (expected_typ : type_expr)
+    : expr t =
+  let open Rewriter.Syntax in
+  match width with
+  | Some width -> check expr (Type.bitvec width |> Type.set_ghost_to expected_typ)
+  | None -> (
+      let* checked = check expr (Type.any |> Type.set_ghost_to expected_typ) in
+      let* typ = TypeExpr.expand_type_expr (Expr.to_type checked) in
+      match typ with
+      | App ((Int | Real | Num | Bot | BitVec _), [], _) -> Rewriter.return checked
+      | _ -> check expr (Type.num |> Type.set_ghost_to expected_typ))
+
 (** A binary operation. *)
 and check_binary (expr1 : expr) (expr2 : expr) (constr : Expr.constr)
     (expr_attr : Expr.expr_attr) (expected_typ : type_expr) : expr t =
@@ -587,7 +667,13 @@ and check_binary (expr1 : expr) (expr2 : expr) (constr : Expr.constr)
     in
     ty |> Type.set_ghost_to expected_typ
   in
-  let* expr1 = check expr1 expected_typ1 in
+  let is_arithmetic = match constr with Plus | Minus | Mult -> true | _ -> false in
+  let* expr1 =
+    if is_arithmetic then
+      let* width = bitvec_width expected_typ in
+      check_arithmetic_operand expr1 width expected_typ
+    else check expr1 expected_typ1
+  in
   let typ1 = Expr.to_type expr1 in
   (* infer and propagated expected type of expr2 *)
   let expected_typ2 =
@@ -608,7 +694,29 @@ and check_binary (expr1 : expr) (expr2 : expr) (constr : Expr.constr)
     in
     ty |> Type.set_ghost_to expected_typ
   in
-  let* expr2 = check expr2 expected_typ2 in
+  let* expr1, expr2 =
+    (* Bit vectors take only bit vectors of their width, but for integer literals. *)
+    let literal1 = is_integer_literal expr1 in
+    if is_arithmetic || (Poly.equal constr Eq && literal1) then
+      let* width1 = bitvec_width typ1 in
+      if (is_arithmetic && Option.is_some width1) || literal1 then
+        let* expr2 = check_arithmetic_operand expr2 width1 expected_typ in
+        let* width2 = bitvec_width (Expr.to_type expr2) in
+        match (width1, width2) with
+        | None, Some width2 ->
+            let+ expr1 =
+              check expr1 (Type.bitvec width2 |> Type.set_ghost_to expected_typ)
+            in
+            (expr1, expr2)
+        | _ -> Rewriter.return (expr1, expr2)
+      else
+        let+ expr2 = check expr2 expected_typ2 in
+        (expr1, expr2)
+    else
+      let+ expr2 = check expr2 expected_typ2 in
+      (expr1, expr2)
+  in
+  let typ1 = Expr.to_type expr1 in
   let typ2 = Expr.to_type expr2 in
 
   (* backpropagate typ2 to expr1 if needed *)

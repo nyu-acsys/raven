@@ -15,6 +15,18 @@ let keyword_token (keyword : Ast.SourceKeywords.t) : Parser.token =
   | Reveal -> REVEAL
   | Inline -> INLINE
   | Bool -> CONSTTYPE Type.Bool
+  | BitVec -> BITVEC
+  | Bvnot -> BVOP Expr.Bvnot
+  | Bvand -> BVOP Expr.Bvand
+  | Bvor -> BVOP Expr.Bvor
+  | Bvxor -> BVOP Expr.Bvxor
+  | Bvshl -> BVOP Expr.Bvshl
+  | Bvlshr -> BVOP Expr.Bvlshr
+  | Bvashr -> BVOP Expr.Bvashr
+  | Bvult -> BVOP Expr.Bvult
+  | Bvule -> BVOP Expr.Bvule
+  | Bvslt -> BVOP Expr.Bvslt
+  | Bvsle -> BVOP Expr.Bvsle
   | Case -> CASE
   | Choose -> CHOOSE
   | Checked -> CHECKED

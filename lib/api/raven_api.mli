@@ -49,6 +49,10 @@ module Type : sig
   val int : loc:Loc.t -> t
   val bool : loc:Loc.t -> t
   val real : loc:Loc.t -> t
+
+  val bitvec : loc:Loc.t -> int -> t
+  (** [BitVec[w]], the bit vectors of width [w], at least 1. *)
+
   val ref : loc:Loc.t -> t
 
   val infer : loc:Loc.t -> t
@@ -100,6 +104,31 @@ module Expr : sig
   (** The float's exact value: [0.1] is the binary float nearest to one tenth. *)
 
   val bool : loc:Loc.t -> bool -> t
+
+  val bitvec : loc:Loc.t -> Z.t -> int -> t
+  (** [bitvec ~loc v w], the bit vector of width [w] whose unsigned value is [v] modulo
+      [2^w]. *)
+
+  (** The operations of SMT-LIB's fixed-size bit vectors but their arithmetic, each
+      written as the function of its name, as [bvand(x, y)]; bit vectors add, subtract,
+      multiply and negate with [+], [-], [*] and unary [-], wrapping around. [Bvnot] takes
+      one operand, the others two of the same width. [Bvult], [Bvule], [Bvslt] and [Bvsle]
+      compare as unsigned or signed values; the others give a bit vector of the operands'
+      width. *)
+  type bitvec_op = Ast.Expr.bv_op =
+    | Bvnot
+    | Bvand
+    | Bvor
+    | Bvxor
+    | Bvshl
+    | Bvlshr
+    | Bvashr
+    | Bvult
+    | Bvule
+    | Bvslt
+    | Bvsle
+
+  val bitvec_op : loc:Loc.t -> bitvec_op -> t list -> t
   val null : loc:Loc.t -> t
   val var : loc:Loc.t -> Name.t -> t
   val tuple : loc:Loc.t -> t list -> t

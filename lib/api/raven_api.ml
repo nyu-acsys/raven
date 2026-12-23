@@ -44,6 +44,7 @@ module Type = struct
   let int = S.Type.int
   let bool = S.Type.bool
   let real = S.Type.real
+  let bitvec = S.Type.bitvec
   let ref = S.Type.ref
   let infer = S.Type.any
   let map = S.Type.map
@@ -78,6 +79,22 @@ module Expr = struct
   let int = S.Expr.int
   let real = S.Expr.real
   let bool = S.Expr.bool
+  let bitvec = S.Expr.bitvec
+
+  type bitvec_op = Ast.Expr.bv_op =
+    | Bvnot
+    | Bvand
+    | Bvor
+    | Bvxor
+    | Bvshl
+    | Bvlshr
+    | Bvashr
+    | Bvult
+    | Bvule
+    | Bvslt
+    | Bvsle
+
+  let bitvec_op = S.Expr.bitvec_op
   let null = S.Expr.null
   let var = S.Expr.var
   let tuple = S.Expr.tuple

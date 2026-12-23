@@ -28,6 +28,15 @@ category.
 The type `Real` represents actual *real numbers* and is meant to be used only in specifications.
 It has "infinite" precision and is not to be confused with floating point numbers.
 
+`BitVec[w]` is the type of bit vectors of width `w`, as machine words. A literal gives the
+unsigned value and the width, as in `5bv8`; where a bit vector is expected, an integer literal
+such as `5` or `-1` also denotes one. Bit vectors add, subtract, multiply and negate with `+`,
+`-`, `*` and unary `-`, wrapping around. The other operations are functions named as in SMT-LIB:
+`bvnot(x)`; `bvand`, `bvor`, `bvxor`, and the shifts `bvshl`, `bvlshr` and `bvashr`; and the
+comparisons `bvult` and `bvule` of unsigned values and `bvslt` and `bvsle` of signed ones, as
+`<` and `<=` do not apply to bit vectors. Both operands of an operation have the same width.
+There are no conversions between bit vectors and `Int`.
+
 `Set` and `Map` are already *generic* types (`Set[T]` for any `T`). Part 3's module system is
 what lets you define your own generic-*seeming* types the same way, by parameterizing a module
 over another module standing in for the element type. `Set` and `Map` aren't special-cased

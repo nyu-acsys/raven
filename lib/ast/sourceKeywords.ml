@@ -16,6 +16,18 @@ type t =
   | Reveal
   | Inline
   | Bool
+  | BitVec
+  | Bvnot
+  | Bvand
+  | Bvor
+  | Bvxor
+  | Bvshl
+  | Bvlshr
+  | Bvashr
+  | Bvult
+  | Bvule
+  | Bvslt
+  | Bvsle
   | Case
   | Choose
   | Checked
@@ -111,6 +123,18 @@ let entries =
     ("auto", Auto);
     ("inline", Inline);
     ("Bool", Bool);
+    ("BitVec", BitVec);
+    ("bvnot", Bvnot);
+    ("bvand", Bvand);
+    ("bvor", Bvor);
+    ("bvxor", Bvxor);
+    ("bvshl", Bvshl);
+    ("bvlshr", Bvlshr);
+    ("bvashr", Bvashr);
+    ("bvult", Bvult);
+    ("bvule", Bvule);
+    ("bvslt", Bvslt);
+    ("bvsle", Bvsle);
     ("case", Case);
     ("choose", Choose);
     ("checked", Checked);

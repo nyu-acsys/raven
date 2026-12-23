@@ -413,6 +413,7 @@ module Type = struct
       | Real
       | Num
       | Bool
+      | BitVec of int  (** Bit vectors of the given width, at least 1. *)
       | Ref
       | Perm
       | Bot
@@ -456,6 +457,7 @@ module Type = struct
   let bool_type_string = "Bool"
   let int_type_string = "Int"
   let real_type_string = "Real"
+  let bitvec_type_string = "BitVec"
   let num_type_string = "Int or Real"
   let perm_type_string = "Perm"
   let bot_type_string = "Bot"
@@ -470,6 +472,7 @@ module Type = struct
     | Real -> real_type_string
     | Num -> num_type_string
     | Bool -> bool_type_string
+    | BitVec width -> Printf.sprintf "%s[%d]" bitvec_type_string width
     | Bot -> bot_type_string
     | Any -> any_type_string
     | Ref -> ref_type_string
@@ -516,8 +519,8 @@ module Type = struct
     let to_name = make_to_name ~qual_ident_to_string ~type_ext_to_name in
     let rec pr_constr ppf t =
       match t with
-      | Int | Real | Num | Bool | Any | Bot | Ref | Perm | Var _ | AtomicToken _ | Map
-      | FinSet | Fld | Prod | TypeExt _ ->
+      | Int | Real | Num | Bool | BitVec _ | Any | Bot | Ref | Perm | Var _
+      | AtomicToken _ | Map | FinSet | Fld | Prod | TypeExt _ ->
           Stdlib.Format.fprintf ppf "%s" (to_name t)
       | Data (_, decls) ->
           Stdlib.Format.fprintf ppf "data {@\n  @[%a@]@\n}" pr_variant_decl_list decls
@@ -612,6 +615,7 @@ module Type = struct
   let mk_real loc = App (Real, [], mk_attr loc)
   let mk_num loc = App (Num, [], mk_attr loc)
   let mk_bool loc = App (Bool, [], mk_attr loc)
+  let mk_bitvec loc width = App (BitVec width, [], mk_attr loc)
   let mk_unit loc = App (Prod, [], mk_attr loc)
   let mk_any loc = App (Any, [], mk_attr loc)
   let mk_bot loc = App (Bot, [], mk_attr loc)
@@ -637,6 +641,7 @@ module Type = struct
   let real = mk_real Loc.dummy
   let num = mk_num Loc.dummy
   let bool = mk_bool Loc.dummy
+  let bitvec width = mk_bitvec Loc.dummy width
   let unit = mk_unit Loc.dummy
   let any = mk_any Loc.dummy
   let bot = mk_bot Loc.dummy
@@ -862,6 +867,44 @@ module Expr = struct
 
   let equal_expr_ext (c1 : expr_ext) (c2 : expr_ext) : bool = compare_expr_ext c1 c2 = 0
 
+  (** The operations on bit vectors, as in SMT-LIB's theory of fixed-size bit vectors, but
+      for the arithmetic, written with [+], [-] and [*]. *)
+  type bv_op =
+    | Bvnot
+    | Bvand
+    | Bvor
+    | Bvxor
+    | Bvshl
+    | Bvlshr
+    | Bvashr
+    | Bvult
+    | Bvule
+    | Bvslt
+    | Bvsle
+  [@@deriving compare, equal]
+
+  let bv_ops =
+    [ Bvnot; Bvand; Bvor; Bvxor; Bvshl; Bvlshr; Bvashr; Bvult; Bvule; Bvslt; Bvsle ]
+
+  let bv_op_to_string = function
+    | Bvnot -> "bvnot"
+    | Bvand -> "bvand"
+    | Bvor -> "bvor"
+    | Bvxor -> "bvxor"
+    | Bvshl -> "bvshl"
+    | Bvlshr -> "bvlshr"
+    | Bvashr -> "bvashr"
+    | Bvult -> "bvult"
+    | Bvule -> "bvule"
+    | Bvslt -> "bvslt"
+    | Bvsle -> "bvsle"
+
+  let bv_op_arity = function Bvnot -> 1 | _ -> 2
+
+  let bv_op_is_predicate = function
+    | Bvult | Bvule | Bvslt | Bvsle -> true
+    | Bvnot | Bvand | Bvor | Bvxor | Bvshl | Bvlshr | Bvashr -> false
+
   type constr =
     (* Constants *)
     | Null
@@ -869,11 +912,14 @@ module Expr = struct
     | Bool of bool
     | Int of Z.t
     | Real of Q.t
+    | BitVecLit of Z.t * int  (** A value in [0, 2^width), and the width. *)
     | Empty
     (* Unary operators *)
     | Not
     | Uminus
     | ToReal
+    (* Unary and binary operators *)
+    | BitVecOp of bv_op
     (* Binary operators *)
     | TupleLookUp
     | MapLookUp
@@ -1042,6 +1088,8 @@ module Expr = struct
         | None ->
             Printf.sprintf "(%s.0 / %s.0)" (Z.to_string (Q.num r)) (Z.to_string (Q.den r))
         end
+    | BitVecLit (value, width) -> Printf.sprintf "%sbv%d" (Z.to_string value) width
+    | BitVecOp op -> bv_op_to_string op
     | Null -> "null"
     | Tuple -> "()"
     | DataConstr id | DataDestr id -> qual_ident_to_string id
@@ -1147,9 +1195,9 @@ module Expr = struct
     else None
 
   let constr_to_prio = function
-    | Null | Empty | Int _ | Real _ | Bool _ -> 0
+    | Null | Empty | Int _ | Real _ | BitVecLit _ | Bool _ -> 0
     | Enumeration _ | Tuple | Read | Own | AUPred _ | AUPredCommit _ | Var _ | TupleLookUp
-    | MapLookUp | MapUpdate | ResourceView _ ->
+    | MapLookUp | MapUpdate | ResourceView _ | BitVecOp _ ->
         1
     | Uminus | Not | ToReal -> 2
     | DataConstr _ | DataDestr _ -> 3
