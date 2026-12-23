@@ -1,0 +1,381 @@
+// DaisyNFS's directory entries (its module DirEntries): a directory is a sequence of
+// 64-byte entries, each a null-padded name and an inode number, 0 if the entry is unused.
+//
+// Differences: Dafny's Directory is a partial map; here it is total, with 0 for the names
+// it does not have. Dafny's searches use find_first, here they are functions with their
+// characterization as postconditions.
+
+include "super.rav"
+
+module DirEntries {
+  import Bytes.repeat
+  import IntEncoding.le_enc64
+  import IntEncoding.le_dec64
+  import FsKinds.ino_ok
+
+  val dirent_sz: Int = 64
+  val path_len: Int = 56
+  // The maximum directory size in entries.
+  val dir_sz: Int = 10240
+
+  func is_pathc(s: Seq[Int]) returns (r: Bool) {
+    Seq.length(s) <= path_len &&
+    (forall i: Int :: {s[i]} 0 <= i && i < Seq.length(s) ==> s[i] != 0)
+  }
+
+  func encode_pathc(p: Seq[Int]) returns (s: Seq[Int]) {
+    p ++ repeat(0, path_len - Seq.length(p))
+  }
+
+  // The first null of s from i on, or its length.
+  func null_pos(s: Seq[Int], i: Int) returns (n: Int)
+    ensures 0 <= i && i <= Seq.length(s) ==> i <= n && n <= Seq.length(s)
+    ensures forall k: Int :: {s[k]} 0 <= i && i <= k && k < n ==> s[k] != 0
+    ensures 0 <= i && n < Seq.length(s) ==> s[n] == 0
+    decreases Seq.length(s) - i
+  {
+    i >= Seq.length(s) ? Seq.length(s) : s[i] == 0 ? i : null_pos(s, i + 1)
+  }
+
+  func decode_null_terminated(s: Seq[Int]) returns (p: Seq[Int]) {
+    s[..null_pos(s, 0)]
+  }
+
+  // The first null of s is at n, or s has none and length n.
+  lemma null_pos_is(s: Seq[Int], n: Int)
+    requires 0 <= n && n <= Seq.length(s) && (n < Seq.length(s) ==> s[n] == 0)
+    requires forall k: Int :: {s[k]} 0 <= k && k < n ==> s[k] != 0
+    ensures null_pos(s, 0) == n && decode_null_terminated(s) == s[..n]
+  {
+    val m: Int := null_pos(s, 0);
+    assert m < n ==> s[m] != 0;
+    assert n < m ==> s[n] != 0;
+  }
+
+  lemma decode_encode(p: Seq[Int])
+    requires is_pathc(p)
+    ensures decode_null_terminated(encode_pathc(p)) == p
+  {
+    val s: Seq[Int] := encode_pathc(p);
+    null_pos_is(s, Seq.length(p));
+    assert s[..Seq.length(p)] == p;
+  }
+
+  type DirEnt = data {
+    case dirent(name: Seq[Int], ino: Int)
+  }
+
+  val zero_ent: DirEnt = dirent([], 0)
+
+  func used(e: DirEnt) returns (r: Bool) {
+    e.ino != 0
+  }
+
+  // Dafny's types of an entry's fields: PathComp, of bytes, and Ino.
+  func ent_ok(e: DirEnt) returns (r: Bool) {
+    is_pathc(e.name) && Bytes.is_bytes(e.name) && ino_ok(e.ino)
+  }
+
+  func enc_ent(e: DirEnt) returns (bs: Seq[Int]) {
+    encode_pathc(e.name) ++ le_enc64(e.ino)
+  }
+
+  func dec_ent(bs: Seq[Int]) returns (e: DirEnt) {
+    dirent(decode_null_terminated(bs[..path_len]), le_dec64(bs[path_len..dirent_sz]))
+  }
+
+  lemma enc_ent_ok(e: DirEnt)
+    requires ent_ok(e)
+    ensures Seq.length(enc_ent(e)) == dirent_sz && Bytes.is_bytes(enc_ent(e))
+    ensures enc_ent(e)[..path_len] == encode_pathc(e.name)
+    ensures enc_ent(e)[path_len..dirent_sz] == le_enc64(e.ino)
+    ensures dec_ent(enc_ent(e)) == e
+  {
+    assert enc_ent(e)[..path_len] == encode_pathc(e.name);
+    assert enc_ent(e)[path_len..dirent_sz] == le_enc64(e.ino);
+    decode_encode(e.name);
+    FsKinds.super_size();
+  }
+
+  lemma zero_ent_ok()
+    ensures ent_ok(zero_ent) && enc_ent(zero_ent) == repeat(0, dirent_sz)
+  {
+    IntEncoding.lemma_enc_0();
+    FsKinds.super_size();
+  }
+
+  // The first entry of s from i on that is in use with the name p, or s's length.
+  func find_name(s: Seq[DirEnt], p: Seq[Int], i: Int) returns (n: Int)
+    ensures 0 <= i && i <= Seq.length(s) ==> i <= n && n <= Seq.length(s)
+    ensures forall k: Int :: {s[k]}
+      0 <= i && i <= k && k < n ==> !(used(s[k]) && s[k].name == p)
+    ensures 0 <= i && n < Seq.length(s) ==> used(s[n]) && s[n].name == p
+    decreases Seq.length(s) - i
+  {
+    i >= Seq.length(s) ? Seq.length(s) :
+    used(s[i]) && s[i].name == p ? i : find_name(s, p, i + 1)
+  }
+
+  // The first entry of s from i on that is not in use, or s's length.
+  func find_free(s: Seq[DirEnt], i: Int) returns (n: Int)
+    ensures 0 <= i && i <= Seq.length(s) ==> i <= n && n <= Seq.length(s)
+    ensures forall k: Int :: {s[k]} 0 <= i && i <= k && k < n ==> used(s[k])
+    ensures 0 <= i && n < Seq.length(s) ==> !used(s[n])
+    decreases Seq.length(s) - i
+  {
+    i >= Seq.length(s) ? Seq.length(s) : !used(s[i]) ? i : find_free(s, i + 1)
+  }
+
+  lemma find_name_is(s: Seq[DirEnt], p: Seq[Int], n: Int)
+    requires 0 <= n && n <= Seq.length(s)
+    requires n < Seq.length(s) ==> used(s[n]) && s[n].name == p
+    requires forall k: Int :: {s[k]} 0 <= k && k < n ==> !(used(s[k]) && s[k].name == p)
+    ensures find_name(s, p, 0) == n
+  {
+    val m: Int := find_name(s, p, 0);
+    assert m < n ==> !(used(s[m]) && s[m].name == p);
+    assert n < m ==> !(used(s[n]) && s[n].name == p);
+  }
+
+  lemma find_free_is(s: Seq[DirEnt], n: Int)
+    requires 0 <= n && n <= Seq.length(s) && (n < Seq.length(s) ==> !used(s[n]))
+    requires forall k: Int :: {s[k]} 0 <= k && k < n ==> used(s[k])
+    ensures find_free(s, 0) == n
+  {
+    val m: Int := find_free(s, 0);
+    assert m < n ==> used(s[m]);
+    assert n < m ==> used(s[n]);
+  }
+
+  // Dafny's seq_to_dir: the inode number of each name, 0 if there is none.
+  func dir(s: Seq[DirEnt]) returns (m: Map[Seq[Int], Int]) {
+    { p: Seq[Int] ::
+        find_name(s, p, 0) < Seq.length(s) ? s[find_name(s, p, 0)].ino : 0 }
+  }
+
+  val empty_dir: Map[Seq[Int], Int] = { p: Seq[Int] :: 0 }
+
+  func dirents_unique(s: Seq[DirEnt]) returns (r: Bool) {
+    forall i: Int, j: Int :: {s[i], s[j]}
+      0 <= i && i < Seq.length(s) && 0 <= j && j < Seq.length(s) &&
+      used(s[i]) && used(s[j]) && s[i].name == s[j].name ==> i == j
+  }
+
+  // A used entry of unique entries gives its name's inode number.
+  lemma dir_present(s: Seq[DirEnt], i: Int)
+    requires dirents_unique(s) && 0 <= i && i < Seq.length(s) && used(s[i])
+    ensures find_name(s, s[i].name, 0) == i && dir(s)[s[i].name] == s[i].ino
+  {
+    find_name_is(s, s[i].name, i);
+  }
+
+  // Using the free entry i for a new name.
+  lemma dir_insert(s: Seq[DirEnt], i: Int, e: DirEnt)
+    requires dirents_unique(s) && 0 <= i && i < Seq.length(s) && !used(s[i])
+    requires used(e) && find_name(s, e.name, 0) == Seq.length(s)
+    ensures dirents_unique(s[i := e]) && dir(s[i := e]) == dir(s)[e.name := e.ino]
+  {
+    val s1: Seq[DirEnt] := s[i := e];
+    find_name_is(s1, e.name, i);
+    assert forall p: Seq[Int] :: {dir(s1)[p]} dir(s1)[p] == dir(s)[e.name := e.ino][p]
+      with {
+      if (p != e.name) {
+        find_name_is(s1, p, find_name(s, p, 0));
+      }
+    }
+  }
+
+  // Freeing the entry i, whose name stays.
+  lemma dir_delete(s: Seq[DirEnt], i: Int)
+    requires dirents_unique(s) && 0 <= i && i < Seq.length(s) && used(s[i])
+    ensures dirents_unique(s[i := dirent(s[i].name, 0)])
+    ensures dir(s[i := dirent(s[i].name, 0)]) == dir(s)[s[i].name := 0]
+  {
+    val s1: Seq[DirEnt] := s[i := dirent(s[i].name, 0)];
+    find_name_is(s1, s[i].name, Seq.length(s));
+    assert forall p: Seq[Int] :: {dir(s1)[p]} dir(s1)[p] == dir(s)[s[i].name := 0][p]
+      with {
+      if (p != s[i].name) {
+        find_name_is(s1, p, find_name(s, p, 0));
+      }
+    }
+  }
+
+  // One more entry at the end, unused or of a new name.
+  lemma dir_snoc(s: Seq[DirEnt], e: DirEnt)
+    requires used(e) ==> dir(s)[e.name] == 0
+    ensures dir(s ++ [e]) == (used(e) ? dir(s)[e.name := e.ino] : dir(s))
+    ensures dirents_unique(s) ==> dirents_unique(s ++ [e])
+  {
+    val s1: Seq[DirEnt] := s ++ [e];
+    assert forall p: Seq[Int] :: {dir(s1)[p]}
+      dir(s1)[p] == (used(e) ? dir(s)[e.name := e.ino] : dir(s))[p]
+      with {
+      val n: Int := find_name(s, p, 0);
+      find_name_is(s1, p,
+        n < Seq.length(s) || used(e) && p == e.name ? n : Seq.length(s1));
+    }
+  }
+
+  // No entry is in use.
+  lemma dir_none_used(s: Seq[DirEnt])
+    requires forall i: Int :: {s[i]} 0 <= i && i < Seq.length(s) ==> !used(s[i])
+    ensures dir(s) == empty_dir
+  {
+    assert forall p: Seq[Int] :: {dir(s)[p]} dir(s)[p] == empty_dir[p]
+      with {
+      find_name_is(s, p, Seq.length(s));
+    }
+  }
+
+  // n unused entries.
+  func zeros(n: Int) returns (s: Seq[DirEnt])
+    ensures Seq.length(s) == (n <= 0 ? 0 : n)
+    ensures forall i: Int :: {s[i]} 0 <= i && i < n ==> s[i] == zero_ent
+    decreases n
+  {
+    n <= 0 ? [] : [zero_ent] ++ zeros(n - 1)
+  }
+
+  // Dafny's extend_zero: n more unused entries.
+  lemma dir_extend_zero(s: Seq[DirEnt], n: Int)
+    requires 0 <= n
+    ensures dir(s ++ zeros(n)) == dir(s)
+    ensures dirents_unique(s) ==> dirents_unique(s ++ zeros(n))
+    ensures 0 < n && find_free(s, 0) == Seq.length(s) ==>
+      find_free(s ++ zeros(n), 0) == Seq.length(s)
+  {
+    val s1: Seq[DirEnt] := s ++ zeros(n);
+    assert forall p: Seq[Int] :: {dir(s1)[p]} dir(s1)[p] == dir(s)[p]
+      with {
+      val m: Int := find_name(s, p, 0);
+      find_name_is(s1, p, m < Seq.length(s) ? m : Seq.length(s1));
+    }
+    if (0 < n && find_free(s, 0) == Seq.length(s)) {
+      find_free_is(s1, Seq.length(s));
+    }
+  }
+
+  func ents_ok(s: Seq[DirEnt]) returns (r: Bool) {
+    forall i: Int :: {s[i]} 0 <= i && i < Seq.length(s) ==> ent_ok(s[i])
+  }
+
+  // Dafny's Valid.
+  func dirents_valid(s: Seq[DirEnt]) returns (r: Bool) {
+    Seq.length(s) <= dir_sz && ents_ok(s) && dirents_unique(s)
+  }
+
+  // The entries' encodings, one after the other.
+  func enc(s: Seq[DirEnt]) returns (bs: Seq[Int])
+    decreases Seq.length(s)
+  {
+    Seq.length(s) == 0 ? [] : enc_ent(s[0]) ++ enc(s[1..])
+  }
+
+  lemma enc_len(s: Seq[DirEnt])
+    requires ents_ok(s)
+    ensures Seq.length(enc(s)) == dirent_sz * Seq.length(s) && Bytes.is_bytes(enc(s))
+    decreases Seq.length(s)
+  {
+    if (Seq.length(s) > 0) {
+      enc_ent_ok(s[0]);
+      enc_len(s[1..]);
+    }
+  }
+
+  // The k-th entry's encoding.
+  lemma enc_one(s: Seq[DirEnt], k: Int)
+    requires ents_ok(s) && 0 <= k && k < Seq.length(s)
+    ensures enc(s)[k * dirent_sz..(k + 1) * dirent_sz] == enc_ent(s[k])
+    decreases Seq.length(s)
+  {
+    enc_ent_ok(s[0]);
+    enc_len(s);
+    if (k > 0) {
+      enc_one(s[1..], k - 1);
+    }
+  }
+
+  // Replacing the k-th entry replaces its encoding.
+  lemma enc_modify_one(s: Seq[DirEnt], k: Int, e: DirEnt)
+    requires ents_ok(s) && ent_ok(e) && 0 <= k && k < Seq.length(s)
+    ensures enc(s[k := e]) == Collections.splice(enc(s), k * dirent_sz, enc_ent(e))
+    decreases Seq.length(s)
+  {
+    enc_ent_ok(s[0]);
+    enc_ent_ok(e);
+    enc_len(s);
+    if (k > 0) {
+      enc_modify_one(s[1..], k - 1, e);
+      assert s[k := e][1..] == s[1..][k - 1 := e];
+    } else {
+      assert s[k := e][1..] == s[1..];
+    }
+  }
+
+  lemma enc_app(s: Seq[DirEnt], s1: Seq[DirEnt])
+    ensures enc(s ++ s1) == enc(s) ++ enc(s1)
+    decreases Seq.length(s)
+  {
+    if (Seq.length(s) > 0) {
+      enc_app(s[1..], s1);
+      assert (s ++ s1)[1..] == s[1..] ++ s1;
+    } else {
+      assert s ++ s1 == s1;
+    }
+  }
+
+  lemma enc_zeros(n: Int)
+    requires 0 <= n
+    ensures ents_ok(zeros(n)) && enc(zeros(n)) == repeat(0, dirent_sz * n)
+    decreases n
+  {
+    zero_ent_ok();
+    if (n > 0) {
+      enc_zeros(n - 1);
+      assert zeros(n)[1..] == zeros(n - 1);
+    }
+  }
+
+  // The entries encoded by bs.
+  func dec(bs: Seq[Int]) returns (s: Seq[DirEnt])
+    decreases Seq.length(bs)
+  {
+    Seq.length(bs) < dirent_sz ? [] : [dec_ent(bs[..dirent_sz])] ++ dec(bs[dirent_sz..])
+  }
+
+  lemma dec_enc(s: Seq[DirEnt])
+    requires ents_ok(s)
+    ensures dec(enc(s)) == s
+    decreases Seq.length(s)
+  {
+    if (Seq.length(s) > 0) {
+      enc_ent_ok(s[0]);
+      enc_len(s);
+      dec_enc(s[1..]);
+      assert enc(s)[..dirent_sz] == enc_ent(s[0]);
+      assert enc(s)[dirent_sz..] == enc(s[1..]);
+    }
+  }
+
+  // The bytes bs are a directory's, in whole blocks.
+  func dir_bytes_ok(bs: Seq[Int]) returns (r: Bool) {
+    dirents_valid(dec(bs)) && enc(dec(bs)) == bs && Seq.length(dec(bs)) % 64 == 0
+  }
+
+  lemma enc_dir_ok(s: Seq[DirEnt])
+    requires dirents_valid(s) && Seq.length(s) % 64 == 0
+    ensures dir_bytes_ok(enc(s)) && dec(enc(s)) == s
+  {
+    dec_enc(s);
+  }
+
+  // Dafny's Dirents.zero: a new directory's one block.
+  lemma zero_dir()
+    ensures dir_bytes_ok(repeat(0, 4096)) && dir(dec(repeat(0, 4096))) == empty_dir
+  {
+    enc_zeros(64);
+    enc_dir_ok(zeros(64));
+    dir_none_used(zeros(64));
+  }
+}

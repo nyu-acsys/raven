@@ -1,0 +1,562 @@
+// DaisyNFS's directories in memory (its modules MemDirEnts and MemDirEntries): an opened
+// directory inode, whose entries are read and written through a cursor.
+//
+// Not modeled: the print of "directory cannot be grown further".
+
+include "paths.rav"
+include "cursor.rav"
+
+// What DirFs maintains of an allocated inode's data: a directory's encode its entries.
+module DirContent : FileContent {
+  func ok(ty: Inodes.InodeType, d: Seq[Int]) returns (r: Bool) {
+    ty == Inodes.dir_type ==> DirEntries.dir_bytes_ok(d)
+  }
+}
+
+module MemDirEntries {
+  module FileCursor = FileCursor[DirContent]
+  module TypedFs = FileCursor.TypedFs
+  module F = TypedFs.F
+  module C = Collections
+  import DirEntries._
+  import TypedFs.Env
+  import TypedFs.IndFs.View
+  import TypedFs.IndFs.closed
+  import TypedFs.is_tfs
+  import TypedFs.valid_ino
+  import TypedFs.ByteFs.file_data
+  import FileCursor.cursor
+  import FileCursor.fields
+  import IntEncoding.le_enc64
+  import Inodes.Attrs
+
+  field file: Ref
+
+  // Dafny's Valid: ds is the directory inode n, opened at the view st, with the entries
+  // s.
+  pred mem_dirents(ds: Ref, t: Ref, h: Ref, n: Int, st: View, s: Seq[DirEnt]) {
+    exists c: Ref, i: Ref ::
+      own(ds.file, c) && cursor(c, t, n, i, file_data(st)) && valid_ino(h, n, i, st) &&
+      TypedFs.ty(st) == Inodes.dir_type && file_data(st) == enc(s) &&
+      dirents_valid(s) && Seq.length(s) % 64 == 0
+  }
+
+  // The byte offset of the block of the entry k, and the entry's within it.
+  func blk_off(k: Int) returns (o: Int) {
+    k / 64 * 4096
+  }
+
+  func ent_off(k: Int) returns (o: Int) {
+    k % 64 * dirent_sz
+  }
+
+  // The entry k in its block x.
+  lemma ent_in_block(s: Seq[DirEnt], k: Int, x: Seq[Int])
+    requires ents_ok(s) && Seq.length(s) % 64 == 0 && 0 <= k && k < Seq.length(s)
+    requires x == enc(s)[blk_off(k)..blk_off(k) + 4096]
+    ensures blk_off(k) + 4096 <= Seq.length(enc(s)) && Seq.length(x) == 4096
+    ensures Bytes.is_bytes(x)
+    ensures x[ent_off(k)..ent_off(k) + path_len] == encode_pathc(s[k].name)
+    ensures x[ent_off(k) + path_len..ent_off(k) + dirent_sz] == le_enc64(s[k].ino)
+  {
+    enc_len(s);
+    enc_one(s, k);
+    enc_ent_ok(s[k]);
+    ghost val a: Int := blk_off(k);
+    ghost val r: Int := ent_off(k);
+    assert a + r == k * dirent_sz;
+    assert (k + 1) * dirent_sz == a + r + dirent_sz;
+    C.double_subslice(enc(s), a, a + 4096, r, r + dirent_sz);
+    C.double_subslice(x, r, r + dirent_sz, 0, path_len);
+    C.double_subslice(x, r, r + dirent_sz, path_len, dirent_sz);
+    assert enc_ent(s[k])[0..path_len] == encode_pathc(s[k].name);
+  }
+
+  // Replacing the entry k by e in its block x.
+  lemma modify_in_block(s: Seq[DirEnt], k: Int, e: DirEnt, x: Seq[Int], x1: Seq[Int])
+    requires ents_ok(s) && Seq.length(s) % 64 == 0 && 0 <= k && k < Seq.length(s)
+    requires x == enc(s)[blk_off(k)..blk_off(k) + 4096] && ent_ok(e)
+    requires x1 == C.splice(x, ent_off(k), enc_ent(e))
+    ensures Seq.length(enc(s)) % 4096 == 0 && blk_off(k) + 4096 <= Seq.length(enc(s))
+    ensures Seq.length(x1) == 4096 && Bytes.is_bytes(x1)
+    ensures C.splice(enc(s), blk_off(k), x1) == enc(s[k := e])
+  {
+    enc_len(s);
+    enc_ent_ok(e);
+    ent_in_block(s, k, x);
+    assert ent_off(k) + dirent_sz <= 4096;
+    assert blk_off(k) + ent_off(k) == k * dirent_sz;
+    C.double_splice(enc(s), blk_off(k), blk_off(k) + 4096, ent_off(k), enc_ent(e));
+    enc_modify_one(s, k, e);
+  }
+
+  proc mk_mem_dirents(c: Ref, implicit ghost t: Ref, implicit ghost h: Ref,
+      implicit ghost n: Int, implicit ghost i: Ref, implicit ghost st: View)
+    returns (ds: Ref)
+    requires cursor(c, t, n, i, file_data(st)) && valid_ino(h, n, i, st)
+    requires TypedFs.ty(st) == Inodes.dir_type && dir_bytes_ok(file_data(st))
+    ensures mem_dirents(ds, t, h, n, st, dec(file_data(st)))
+  {
+    ds := new(file: c);
+    fold mem_dirents(ds, t, h, n, st, dec(file_data(st)));
+  }
+
+  // finishReadonly: closes the directory, which is unchanged.
+  lemma finish_readonly(ghost ds: Ref, implicit ghost tx: Ref, implicit ghost e: F.Env,
+      implicit ghost o: Set[Int], implicit ghost t: Ref, implicit ghost h: Ref,
+      implicit ghost n: Int, implicit ghost st: View, implicit ghost s: Seq[DirEnt])
+    requires F.txn(tx, e, h, o) && mem_dirents(ds, t, h, n, st, s) && st.w
+    ensures F.txn(tx, e, h, o) && closed(h, n, st) && dec(file_data(st)) == s
+  {
+    unfold mem_dirents(ds, t, h, n, st, s)[ghost val c := c, ghost val i := i];
+    enc_dir_ok(s);
+    TypedFs.finish_inode_readonly(n, i);
+  }
+
+  // finish: writes the directory's inode back, and closes it.
+  proc finish(ds: Ref, tx: Ref, implicit ghost o: Set[Int], implicit ghost t: Ref,
+      implicit ghost h: Ref, implicit ghost n: Int, implicit ghost st: View,
+      implicit ghost s: Seq[DirEnt], implicit ghost g: Env)
+    returns (implicit ghost st1: View)
+    requires is_tfs(t, g) && F.txn(tx, g.e, h, o) && mem_dirents(ds, t, h, n, st, s)
+    ensures F.txn(tx, g.e, h, o) && closed(h, n, st1) && st1.iv == st.iv
+    ensures file_data(st1) == file_data(st) && dec(file_data(st1)) == s
+  {
+    unfold mem_dirents(ds, t, h, n, st, s)[ghost val c := c, ghost val i := i];
+    enc_dir_ok(s);
+    val c1: Ref := ds.file;
+    var i1: Ref;
+    var n1: Int;
+    i1, n1 := FileCursor.get_i(c1);
+    unfold cursor(c, t, n, i, file_data(st))[ghost val o0 := o, ghost val b0 := b,
+                                             ghost val v0 := v];
+    unfold fields(c, t, n, i, o0, b0, v0);
+    val t1: Ref := c1.FileCursor.tfs;
+    st1 := TypedFs.finish_inode(t1, tx, n1, i1);
+  }
+
+  // get_ino: the inode number of the entry k.
+  proc get_ino(ds: Ref, tx: Ref, k: Int, implicit ghost o: Set[Int],
+      implicit ghost t: Ref, implicit ghost h: Ref, implicit ghost n: Int,
+      implicit ghost st: View, implicit ghost s: Seq[DirEnt], implicit ghost g: Env)
+    returns (ino: Int)
+    requires is_tfs(t, g) && F.txn(tx, g.e, h, o) && mem_dirents(ds, t, h, n, st, s)
+    requires 0 <= k && k < Seq.length(s)
+    ensures F.txn(tx, g.e, h, o) && mem_dirents(ds, t, h, n, st, s) && ino == s[k].ino
+  {
+    unfold mem_dirents(ds, t, h, n, st, s)[ghost val c := c, ghost val i := i];
+    enc_len(s);
+    val c1: Ref := ds.file;
+    val b: Ref := FileCursor.advance_to(c1, tx, k / 64 * 4096);
+    ghost val x: Seq[Int] := b.Bytes.bytes;
+    ent_in_block(s, k, x);
+    ino := IntEncoding.uint64_get(b, k % 64 * dirent_sz + path_len);
+    FsKinds.super_size();
+    fold cursor(c, t, n, i, file_data(st))[o := blk_off(k), b := b, v := true];
+    fold mem_dirents(ds, t, h, n, st, s)[c := c, i := i];
+  }
+
+  // get_name: the padded name of the entry k.
+  proc get_name(ds: Ref, tx: Ref, k: Int, implicit ghost o: Set[Int],
+      implicit ghost t: Ref, implicit ghost h: Ref, implicit ghost n: Int,
+      implicit ghost st: View, implicit ghost s: Seq[DirEnt], implicit ghost g: Env)
+    returns (name: Ref)
+    requires is_tfs(t, g) && F.txn(tx, g.e, h, o) && mem_dirents(ds, t, h, n, st, s)
+    requires 0 <= k && k < Seq.length(s)
+    ensures F.txn(tx, g.e, h, o) && mem_dirents(ds, t, h, n, st, s)
+    ensures own(name.Bytes.bytes, encode_pathc(s[k].name))
+  {
+    unfold mem_dirents(ds, t, h, n, st, s)[ghost val c := c, ghost val i := i];
+    enc_len(s);
+    val c1: Ref := ds.file;
+    val b: Ref := FileCursor.advance_to(c1, tx, k / 64 * 4096);
+    ghost val x: Seq[Int] := b.Bytes.bytes;
+    ent_in_block(s, k, x);
+    name := Bytes.new_bytes(path_len);
+    Bytes.copy_segment(name, 0, b, k % 64 * dirent_sz, path_len);
+    ghost val y: Seq[Int] := name.Bytes.bytes;
+    assert y == encode_pathc(s[k].name);
+    fold cursor(c, t, n, i, file_data(st))[o := blk_off(k), b := b, v := true];
+    fold mem_dirents(ds, t, h, n, st, s)[c := c, i := i];
+  }
+
+  // get_dirent: the name and inode number of the entry k, if it is in use.
+  proc get_dirent(ds: Ref, tx: Ref, k: Int, implicit ghost o: Set[Int],
+      implicit ghost t: Ref, implicit ghost h: Ref, implicit ghost n: Int,
+      implicit ghost st: View, implicit ghost s: Seq[DirEnt], implicit ghost g: Env)
+    returns (name: Ref, ino: Int)
+    requires is_tfs(t, g) && F.txn(tx, g.e, h, o) && mem_dirents(ds, t, h, n, st, s)
+    requires 0 <= k && k < Seq.length(s)
+    ensures F.txn(tx, g.e, h, o) && mem_dirents(ds, t, h, n, st, s) && ino == s[k].ino
+    ensures ino != 0 ==> Bytes.valid(name, s[k].name)
+  {
+    ino := get_ino(ds, tx, k);
+    name := null;
+    if (ino != 0) {
+      name := get_name(ds, tx, k);
+      dirents_facts(ds, k);
+      decode_encode(s[k].name);
+      Paths.null_terminate_prefix(name);
+    }
+  }
+
+  // The entries are valid.
+  lemma dirents_facts(ghost ds: Ref, ghost k: Int, implicit ghost t: Ref,
+      implicit ghost h: Ref, implicit ghost n: Int, implicit ghost st: View,
+      implicit ghost s: Seq[DirEnt])
+    requires mem_dirents(ds, t, h, n, st, s)
+    ensures mem_dirents(ds, t, h, n, st, s) && dirents_valid(s)
+    ensures 0 <= k && k < Seq.length(s) ==> ent_ok(s[k])
+  {
+    unfold mem_dirents(ds, t, h, n, st, s)[ghost val c := c, ghost val i := i];
+    fold mem_dirents(ds, t, h, n, st, s)[c := c, i := i];
+  }
+
+  // is_name: the inode number of the entry k, if it has the name needle, or 0.
+  proc is_name(ds: Ref, tx: Ref, k: Int, needle: Ref, implicit ghost p: Seq[Int],
+      implicit ghost o: Set[Int], implicit ghost t: Ref, implicit ghost h: Ref,
+      implicit ghost n: Int, implicit ghost st: View, implicit ghost s: Seq[DirEnt],
+      implicit ghost g: Env)
+    returns (ino: Int)
+    requires is_tfs(t, g) && F.txn(tx, g.e, h, o) && mem_dirents(ds, t, h, n, st, s)
+    requires 0 <= k && k < Seq.length(s) && Bytes.valid(needle, p) && is_pathc(p)
+    ensures F.txn(tx, g.e, h, o) && mem_dirents(ds, t, h, n, st, s)
+    ensures Bytes.valid(needle, p) && ino == (s[k].name == p ? s[k].ino : 0)
+  {
+    ino := get_ino(ds, tx, k);
+    if (ino != 0) {
+      val name: Ref := get_name(ds, tx, k);
+      dirents_facts(ds, k);
+      decode_encode(s[k].name);
+      null_pos_is(p, Seq.length(p));
+      assert p[..Seq.length(p)] == p;
+      val equal: Bool := Paths.null_terminated_equal_smaller(needle, name);
+      if (!equal) {
+        ino := 0;
+      }
+    }
+  }
+
+  // getSizeBytes: the directory's size in bytes.
+  proc get_size_bytes(ds: Ref, implicit ghost t: Ref, implicit ghost h: Ref,
+      implicit ghost n: Int, implicit ghost st: View, implicit ghost s: Seq[DirEnt])
+    returns (sz: Int)
+    requires mem_dirents(ds, t, h, n, st, s)
+    ensures mem_dirents(ds, t, h, n, st, s)
+    ensures sz == Seq.length(file_data(st)) && sz == dirent_sz * Seq.length(s)
+  {
+    unfold mem_dirents(ds, t, h, n, st, s)[ghost val c := c, ghost val i := i];
+    val c1: Ref := ds.file;
+    sz := FileCursor.size(c1);
+    enc_len(s);
+    fold mem_dirents(ds, t, h, n, st, s)[c := c, i := i];
+  }
+
+  // dirSize: the number of entries.
+  proc dir_size(ds: Ref, implicit ghost t: Ref, implicit ghost h: Ref,
+      implicit ghost n: Int, implicit ghost st: View, implicit ghost s: Seq[DirEnt])
+    returns (num: Int)
+    requires mem_dirents(ds, t, h, n, st, s)
+    ensures mem_dirents(ds, t, h, n, st, s) && num == Seq.length(s)
+  {
+    val sz: Int := get_size_bytes(ds);
+    num := sz / 64;
+  }
+
+  // findFree: the first unused entry, or the number of entries.
+  proc get_free(ds: Ref, tx: Ref, implicit ghost o: Set[Int], implicit ghost t: Ref,
+      implicit ghost h: Ref, implicit ghost n: Int, implicit ghost st: View,
+      implicit ghost s: Seq[DirEnt], implicit ghost g: Env)
+    returns (i: Int)
+    requires is_tfs(t, g) && F.txn(tx, g.e, h, o) && mem_dirents(ds, t, h, n, st, s)
+    ensures F.txn(tx, g.e, h, o) && mem_dirents(ds, t, h, n, st, s)
+    ensures i == find_free(s, 0)
+  {
+    val num: Int := dir_size(ds);
+    i := 0;
+    var found: Bool := false;
+    while (!found && i < num)
+      invariant is_tfs(t, g) && F.txn(tx, g.e, h, o) && mem_dirents(ds, t, h, n, st, s)
+      invariant num == Seq.length(s) && 0 <= i && i <= num
+      invariant forall k: Int :: {s[k]} 0 <= k && k < i ==> used(s[k])
+      invariant found ==> i < num && !used(s[i])
+    {
+      val ino: Int := get_ino(ds, tx, i);
+      if (ino == 0) {
+        found := true;
+      } else {
+        i := i + 1;
+      }
+    }
+    find_free_is(s, i);
+  }
+
+  // isEmpty: whether the directory has no names.
+  proc is_empty(ds: Ref, tx: Ref, implicit ghost o: Set[Int], implicit ghost t: Ref,
+      implicit ghost h: Ref, implicit ghost n: Int, implicit ghost st: View,
+      implicit ghost s: Seq[DirEnt], implicit ghost g: Env)
+    returns (p: Bool)
+    requires is_tfs(t, g) && F.txn(tx, g.e, h, o) && mem_dirents(ds, t, h, n, st, s)
+    ensures F.txn(tx, g.e, h, o) && mem_dirents(ds, t, h, n, st, s)
+    ensures p == (dir(s) == empty_dir)
+  {
+    val num: Int := dir_size(ds);
+    var i: Int := 0;
+    p := true;
+    while (p && i < num)
+      invariant is_tfs(t, g) && F.txn(tx, g.e, h, o) && mem_dirents(ds, t, h, n, st, s)
+      invariant num == Seq.length(s) && 0 <= i && i <= num
+      invariant forall k: Int :: {s[k]} 0 <= k && k < i ==> !used(s[k])
+      invariant !p ==> i < num && used(s[i])
+    {
+      val ino: Int := get_ino(ds, tx, i);
+      if (ino != 0) {
+        p := false;
+      } else {
+        i := i + 1;
+      }
+    }
+    {!
+      if (p) {
+        dir_none_used(s);
+      } else {
+        dirents_facts(ds, i);
+        dir_present(s, i);
+        assert empty_dir[s[i].name] == 0;
+      }
+    !}
+  }
+
+  // findName: the entry of the name bs and its inode number, or 0 if there is none.
+  proc get_entry(ds: Ref, tx: Ref, bs: Ref, implicit ghost p: Seq[Int],
+      implicit ghost o: Set[Int], implicit ghost t: Ref, implicit ghost h: Ref,
+      implicit ghost n: Int, implicit ghost st: View, implicit ghost s: Seq[DirEnt],
+      implicit ghost g: Env)
+    returns (i: Int, ino: Int)
+    requires is_tfs(t, g) && F.txn(tx, g.e, h, o) && mem_dirents(ds, t, h, n, st, s)
+    requires Bytes.valid(bs, p) && is_pathc(p)
+    ensures F.txn(tx, g.e, h, o) && mem_dirents(ds, t, h, n, st, s) && Bytes.valid(bs, p)
+    ensures ino == dir(s)[p] && i == find_name(s, p, 0)
+    ensures ino != 0 ==> 0 <= i && i < Seq.length(s) && s[i] == dirent(p, ino)
+  {
+    val num: Int := dir_size(ds);
+    i := 0;
+    ino := 0;
+    while (ino == 0 && i < num)
+      invariant is_tfs(t, g) && F.txn(tx, g.e, h, o) && mem_dirents(ds, t, h, n, st, s)
+      invariant Bytes.valid(bs, p) && is_pathc(p)
+      invariant num == Seq.length(s) && 0 <= i && i <= num
+      invariant forall k: Int :: {s[k]}
+        0 <= k && k < i ==> !(used(s[k]) && s[k].name == p)
+      invariant ino != 0 ==> i < num && s[i] == dirent(p, ino)
+    {
+      ino := is_name(ds, tx, i, bs);
+      if (ino == 0) {
+        i := i + 1;
+      }
+    }
+    find_name_is(s, p, i);
+  }
+
+  // write_ent: writes the entry e, of padded name name, at the k-th place of the block
+  // bs.
+  proc write_ent(bs: Ref, k: Int, name: Ref, ino: Int, ghost e: DirEnt,
+      implicit ghost x: Seq[Int])
+    requires 0 <= k && k < 64 && Seq.length(x) == 4096 && ent_ok(e) && e.ino == ino
+    requires own(bs.Bytes.bytes, x) && Bytes.valid(name, encode_pathc(e.name))
+    ensures own(bs.Bytes.bytes, C.splice(x, k * dirent_sz, enc_ent(e)))
+  {
+    FsKinds.super_size();
+    ByteHelpers.copy_to(bs, k * dirent_sz, name);
+    IntEncoding.uint64_put(ino, k * dirent_sz + path_len, bs);
+    C.splice_splice(x, k * dirent_sz, encode_pathc(e.name), le_enc64(ino));
+  }
+
+  // insertEnt: puts the entry of the new name bs, for the inode ino, in the free entry k.
+  proc insert_ent(ds: Ref, tx: Ref, k: Int, bs: Ref, ino: Int, implicit ghost p: Seq[Int],
+      implicit ghost o: Set[Int], implicit ghost t: Ref, implicit ghost h: Ref,
+      implicit ghost n: Int, implicit ghost st: View, implicit ghost s: Seq[DirEnt],
+      implicit ghost g: Env)
+    returns (ok: Bool, implicit ghost st1: View)
+    requires is_tfs(t, g) && F.txn(tx, g.e, h, o) && mem_dirents(ds, t, h, n, st, s)
+    requires Bytes.valid(bs, p) && ent_ok(dirent(p, ino)) && ino != 0 && dir(s)[p] == 0
+    requires k == find_free(s, 0) && k < Seq.length(s)
+    ensures F.txn(tx, g.e, h, o) && Bytes.valid(bs, p)
+    ensures st1.iv.meta.attrs == st.iv.meta.attrs
+    ensures ok ==> mem_dirents(ds, t, h, n, st1, s[k := dirent(p, ino)]) &&
+      dir(s[k := dirent(p, ino)]) == dir(s)[p := ino]
+  {
+    ghost val e: DirEnt := dirent(p, ino);
+    ghost val s1: Seq[DirEnt] := s[k := e];
+    unfold mem_dirents(ds, t, h, n, st, s)[ghost val c := c, ghost val i := i];
+    dir_insert(s, k, e);
+    enc_len(s);
+    enc_ent_ok(e);
+    val c1: Ref := ds.file;
+    val b: Ref := FileCursor.advance_to(c1, tx, k / 64 * 4096);
+    ghost val x: Seq[Int] := b.Bytes.bytes;
+    ent_in_block(s, k, x);
+    val padded: Ref := Paths.padded_pathc(bs);
+    write_ent(b, k % 64, padded, ino, e);
+    modify_in_block(s, k, e, x, C.splice(x, ent_off(k), enc_ent(e)));
+    ok, st1 := FileCursor.writeback(c1, tx);
+    {!
+      if (ok) {
+        fold mem_dirents(ds, t, h, n, st1, s1)[c := c, i := i];
+      }
+    !}
+  }
+
+  // deleteAt: frees the entry k, whose name stays in it.
+  proc delete_at(ds: Ref, tx: Ref, k: Int, implicit ghost o: Set[Int],
+      implicit ghost t: Ref, implicit ghost h: Ref, implicit ghost n: Int,
+      implicit ghost st: View, implicit ghost s: Seq[DirEnt], implicit ghost g: Env)
+    returns (ok: Bool, implicit ghost st1: View)
+    requires is_tfs(t, g) && F.txn(tx, g.e, h, o) && mem_dirents(ds, t, h, n, st, s)
+    requires 0 <= k && k < Seq.length(s) && used(s[k])
+    ensures F.txn(tx, g.e, h, o) && st1.iv.meta.attrs == st.iv.meta.attrs
+    ensures ok ==> mem_dirents(ds, t, h, n, st1, s[k := dirent(s[k].name, 0)]) &&
+      dir(s[k := dirent(s[k].name, 0)]) == dir(s)[s[k].name := 0]
+  {
+    ghost val e: DirEnt := dirent(s[k].name, 0);
+    ghost val s1: Seq[DirEnt] := s[k := e];
+    unfold mem_dirents(ds, t, h, n, st, s)[ghost val c := c, ghost val i := i];
+    dir_delete(s, k);
+    enc_len(s);
+    FsKinds.super_size();
+    enc_ent_ok(e);
+    val c1: Ref := ds.file;
+    val b: Ref := FileCursor.advance_to(c1, tx, k / 64 * 4096);
+    ghost val x: Seq[Int] := b.Bytes.bytes;
+    ent_in_block(s, k, x);
+    IntEncoding.uint64_put(0, k % 64 * dirent_sz + path_len, b);
+    // Writing the number is like writing the whole entry.
+    assert C.splice(x, ent_off(k) + path_len, le_enc64(0)) ==
+      C.splice(x, ent_off(k), enc_ent(e));
+    modify_in_block(s, k, e, x, C.splice(x, ent_off(k), enc_ent(e)));
+    ok, st1 := FileCursor.writeback(c1, tx);
+    {!
+      if (ok) {
+        fold mem_dirents(ds, t, h, n, st1, s1)[c := c, i := i];
+      }
+    !}
+  }
+
+  // grow: adds a block of unused entries to a directory with none left.
+  proc grow(ds: Ref, tx: Ref, implicit ghost o: Set[Int], implicit ghost t: Ref,
+      implicit ghost h: Ref, implicit ghost n: Int, implicit ghost st: View,
+      implicit ghost s: Seq[DirEnt], implicit ghost g: Env)
+    returns (ok: Bool, implicit ghost st1: View)
+    requires is_tfs(t, g) && F.txn(tx, g.e, h, o) && mem_dirents(ds, t, h, n, st, s)
+    requires find_free(s, 0) == Seq.length(s)
+    ensures F.txn(tx, g.e, h, o) && st1.iv.meta.attrs == st.iv.meta.attrs
+    ensures ok ==> mem_dirents(ds, t, h, n, st1, s ++ zeros(64)) &&
+      dir(s ++ zeros(64)) == dir(s) && find_free(s ++ zeros(64), 0) == Seq.length(s)
+  {
+    st1 := st;
+    val sz: Int := get_size_bytes(ds);
+    if (sz >= 64 * dir_sz) {
+      ok := false;
+    } else {
+      unfold mem_dirents(ds, t, h, n, st, s)[ghost val c := c, ghost val i := i];
+      val c1: Ref := ds.file;
+      ok, st1 := FileCursor.grow(c1, tx);
+      {!
+        if (ok) {
+          dir_extend_zero(s, 64);
+          enc_app(s, zeros(64));
+          enc_zeros(64);
+          fold mem_dirents(ds, t, h, n, st1, s ++ zeros(64))[c := c, i := i];
+        }
+      !}
+    }
+  }
+
+  // getAttrs: the directory's attributes.
+  proc get_attrs(ds: Ref, implicit ghost t: Ref, implicit ghost h: Ref,
+      implicit ghost n: Int, implicit ghost st: View, implicit ghost s: Seq[DirEnt])
+    returns (a: Attrs)
+    requires mem_dirents(ds, t, h, n, st, s)
+    ensures mem_dirents(ds, t, h, n, st, s) && a == st.iv.meta.attrs
+  {
+    unfold mem_dirents(ds, t, h, n, st, s)[ghost val c := c, ghost val i := i];
+    val c1: Ref := ds.file;
+    a := FileCursor.get_attrs(c1);
+    fold mem_dirents(ds, t, h, n, st, s)[c := c, i := i];
+  }
+
+  // setAttrs: the directory's attributes become a.
+  proc set_attrs(ds: Ref, a: Attrs, implicit ghost tx: Ref, implicit ghost e: F.Env,
+      implicit ghost o: Set[Int], implicit ghost t: Ref, implicit ghost h: Ref,
+      implicit ghost n: Int, implicit ghost st: View, implicit ghost s: Seq[DirEnt])
+    returns (implicit ghost st1: View)
+    requires F.txn(tx, e, h, o) && mem_dirents(ds, t, h, n, st, s)
+    requires Inodes.attrs_valid(a) && a.ty == Inodes.dir_type
+    ensures F.txn(tx, e, h, o) && mem_dirents(ds, t, h, n, st1, s)
+    ensures st1.iv.meta.attrs == a
+  {
+    unfold mem_dirents(ds, t, h, n, st, s)[ghost val c := c, ghost val i := i];
+    val c1: Ref := ds.file;
+    st1 := FileCursor.set_attrs(c1, a);
+    fold mem_dirents(ds, t, h, n, st1, s)[c := c, i := i];
+  }
+
+  // A used entry in memory.
+  type MemDirEnt = data {
+    case mem_dirent(name: Ref, ino: Int)
+  }
+
+  // Dafny's mem_seq_valid: the entries v in memory at ms.
+  pred mem_ents(ms: Seq[MemDirEnt], v: Seq[DirEnt]) {
+    Seq.length(ms) == Seq.length(v) &&
+    (forall j: Int, k: Int :: {ms[j], ms[k]}
+       0 <= j && j < k && k < Seq.length(ms) ==> ms[j].name != ms[k].name) &&
+    (forall j: Int :: {ms[j]} {v[j]} 0 <= j && j < Seq.length(ms) ==>
+       ms[j].ino == v[j].ino && used(v[j]) &&
+       own(ms[j].name.Bytes.bytes, v[j].name, 1.0))
+  }
+
+  // usedDents: the directory's names and inode numbers, each once.
+  proc used_dents(ds: Ref, tx: Ref, implicit ghost o: Set[Int], implicit ghost t: Ref,
+      implicit ghost h: Ref, implicit ghost n: Int, implicit ghost st: View,
+      implicit ghost s: Seq[DirEnt], implicit ghost g: Env)
+    returns (ms: Seq[MemDirEnt], implicit ghost v: Seq[DirEnt])
+    requires is_tfs(t, g) && F.txn(tx, g.e, h, o) && mem_dirents(ds, t, h, n, st, s)
+    ensures F.txn(tx, g.e, h, o) && mem_dirents(ds, t, h, n, st, s)
+    ensures mem_ents(ms, v) && dirents_unique(v) && dir(v) == dir(s)
+  {
+    ms := [];
+    v := [];
+    val num: Int := dir_size(ds);
+    var i: Int := 0;
+    fold mem_ents(ms, v);
+    assert s[..0] == v;
+    dirents_facts(ds, 0);
+    while (i < num)
+      invariant is_tfs(t, g) && F.txn(tx, g.e, h, o) && mem_dirents(ds, t, h, n, st, s)
+      invariant num == Seq.length(s) && 0 <= i && i <= num && dirents_unique(s)
+      invariant mem_ents(ms, v) && dirents_unique(v) && dir(v) == dir(s[..i])
+    {
+      var name: Ref;
+      var ino: Int;
+      name, ino := get_dirent(ds, tx, i);
+      {!
+        find_name_is(s[..i], s[i].name,
+          used(s[i]) ? i : find_name(s[..i], s[i].name, 0));
+        dir_snoc(s[..i], s[i]);
+        assert s[..i] ++ [s[i]] == s[..i + 1];
+      !}
+      if (ino != 0) {
+        {!
+          dir_snoc(v, s[i]);
+          unfold mem_ents(ms, v);
+        !}
+        ms := ms ++ [mem_dirent(name, ino)];
+        v := v ++ [s[i]];
+        fold mem_ents(ms, v);
+      }
+      i := i + 1;
+    }
+    assert s[..num] == s;
+  }
+}
