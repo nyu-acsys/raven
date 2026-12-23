@@ -3,10 +3,23 @@
 // has seen, each owned as its closed inode. An operation adds the files it opens to the
 // map, and changes the map as Dafny's changes the ghost one.
 //
-// Not yet ported: the operations but GETATTR and READ, that the root is a directory, how
-// transactions end, and Init and Recover.
+// Not yet ported: the operations but GETATTR, SETATTR, READ and WRITE, that the root is a
+// directory, how transactions end, and Init and Recover.
 
 include "mem_dirent.rav"
+
+module Time {
+  // The nanoseconds since 1970, of which nothing is known.
+  proc time_unix_nano()
+    returns (x: Int)
+    ensures Machine.is_u64(x)
+  {
+    havoc x;
+    if (!Machine.is_u64(x)) {
+      x := 0;
+    }
+  }
+}
 
 module DirFs {
   module TypedFs = MemDirEntries.TypedFs
@@ -15,6 +28,8 @@ module DirFs {
   import Nfs._
   import MemInodes.mem_inode
   import Inodes.InodeType
+  import Inodes.Attrs
+  import Inodes.NfsTime
   import Inodes.invalid_type
   import Inodes.file_type
   import Inodes.dir_type
@@ -27,6 +42,8 @@ module DirFs {
   import TypedFs.valid_ino
   import TypedFs.ty
   import TypedFs.ByteFs.file_data
+  import FileData.set_size_with_zeros
+  import FileData.write_data_holes
   import Machine.is_u64
 
   // The files that a transaction has seen, by their inode numbers.
@@ -78,6 +95,16 @@ module DirFs {
   // The files m, and f at ino.
   func with_file(m: Files, ino: Int, f: File) returns (m1: Files) {
     ino_ok(ino) ? m[ino := Option.some(f)] : m
+  }
+
+  // An unfinished transaction is a failed one.
+  lemma fail(ghost tx: Ref, implicit ghost e: F.Env, implicit ghost h: Ref,
+      implicit ghost m: Files)
+    requires txn(tx, e, h, m)
+    ensures failed(tx, e, h)
+  {
+    unfold txn(tx, e, h, m);
+    fold failed(tx, e, h);
   }
 
   // Begin: a transaction that has seen no files.
@@ -252,12 +279,176 @@ module DirFs {
     }
   }
 
-  lemma fail(ghost tx: Ref, implicit ghost e: F.Env, implicit ghost h: Ref,
-      implicit ghost m: Files)
-    requires txn(tx, e, h, m)
-    ensures failed(tx, e, h)
+  // serverTime: any time.
+  proc server_time()
+    returns (t: NfsTime)
+    ensures Inodes.time_valid(t)
   {
-    unfold txn(tx, e, h, m);
-    fold failed(tx, e, h);
+    val nano: Int := Time.time_unix_nano();
+    t := Inodes.nfs_time(nano / 1000000000 % 4294967296, nano % 1000000000);
+  }
+
+  // SetattrAttributes
+  proc setattr_attributes(s: Sattr3, a0: Attrs)
+    returns (a: Attrs)
+    requires sattr_valid(s) && Inodes.attrs_valid(a0)
+    ensures has_set_attrs(a0, a, s) && Inodes.attrs_valid(a)
+  {
+    var mtime: NfsTime := a0.mtime;
+    if (s.smtime is set_to_client_time) {
+      mtime := s.smtime.time;
+    } else if (s.smtime == set_to_server_time) {
+      mtime := server_time();
+    }
+    a := Inodes.mk_attrs(a0.ty, get_default(s.smode, a0.mode),
+                         get_default(s.suid, a0.uid), get_default(s.sgid, a0.gid), mtime);
+  }
+
+  // ModifyAttrs
+  proc modify_attrs(a0: Attrs)
+    returns (a: Attrs)
+    requires Inodes.attrs_valid(a0)
+    ensures has_modify_attrs(a0, a) && Inodes.attrs_valid(a)
+  {
+    val mtime: NfsTime := server_time();
+    a := Inodes.mk_attrs(a0.ty, a0.mode, a0.uid, a0.gid, mtime);
+  }
+
+  // The file f with the attributes a, and of size sz if given.
+  func set_attrs(f: File, a: Attrs, sz: Option[Int]) returns (f1: File) {
+    f is dir_file ? dir_file(f.dir, a)
+      : byte_file(set_size_with_zeros(f.bytes, get_default(sz, Seq.length(f.bytes))), a)
+  }
+
+  // SETATTR: the file f at ino gets attributes a as s sets them, and a new size.
+  proc setattr(t: Ref, tx: Ref, ino: Int, s: Sattr3, implicit ghost h: Ref,
+      implicit ghost m: Files, implicit ghost g: Env)
+    returns (r: Result[()], implicit ghost f: File, implicit ghost a: Attrs)
+    requires is_tfs(t, g) && txn(tx, g.e, h, m) && is_u64(ino) && sattr_valid(s)
+    ensures r is ok ? txn(tx, g.e, h, with_file(m, ino, set_attrs(f, a, s.ssize)))
+                    : failed(tx, g.e, h)
+    ensures r != Result.err(fbig) ==> finds(m, ino, f)
+    ensures r == Result.err(bad_handle) ==> f == no_file
+    ensures r == Result.err(is_dir) ==> f is dir_file
+    ensures r is ok ==> f != no_file && has_set_attrs(file_attrs(f), a, s)
+  {
+    f := no_file;
+    val bounds_ok: Bool := FsKinds.is_ino_ok(ino);
+    if (!bounds_ok) {
+      r := Result.err(bad_handle);
+      fail(tx);
+    } else if (get_default(s.ssize, 0) > Inodes.max_sz) {
+      r := Result.err(fbig);
+      fail(tx);
+    } else {
+      var ok: Bool;
+      var i: Ref;
+      ghost var st: View;
+      ghost var o: Set[Int];
+      ok, i, st, o := start_inode(t, tx, ino);
+      f := file_of(st);
+      if (!ok) {
+        r := Result.err(bad_handle);
+        fail(tx);
+      } else {
+        TypedFs.ByteFs.sz_bound(ino);
+        val mt: Inodes.Meta := MemInodes.meta(i);
+        if (mt.attrs.ty == dir_type && s.ssize is some) {
+          r := Result.err(is_dir);
+          fold failed(tx, g.e, h)[o := o];
+        } else {
+          val a1: Attrs := setattr_attributes(s, mt.attrs);
+          a := a1;
+          st := TypedFs.set_attrs(ino, i, a1);
+          r := Result.ok(());
+          if (mt.attrs.ty == file_type) {
+            val sz: Int := get_default(s.ssize, mt.sz);
+            var sr: TypedFs.ByteFs.SetSizeRes;
+            sr, st := TypedFs.set_size(t, tx, ino, i, sz);
+            if (sr == TypedFs.ByteFs.set_size_not_zero) {
+              r := Result.err(juke_box(sz));
+            } else if (sr == TypedFs.ByteFs.set_size_no_spc) {
+              r := Result.err(no_spc);
+            }
+          }
+          if (r is ok) {
+            st := TypedFs.finish_inode(t, tx, ino, i);
+            close(ino);
+          } else {
+            fold failed(tx, g.e, h)[o := o];
+          }
+        }
+      }
+    }
+  }
+
+  // WRITE: bs, of contents d, at off in the file f at ino, after zeros past its end. The
+  // file gets new attributes, which are returned.
+  proc write(t: Ref, tx: Ref, ino: Int, off: Int, bs: Ref, implicit ghost d: Seq[Int],
+      implicit ghost h: Ref, implicit ghost m: Files, implicit ghost g: Env)
+    returns (r: Result[Fattr3], implicit ghost f: File, implicit ghost f1: File)
+    requires is_tfs(t, g) && txn(tx, g.e, h, m) && is_u64(ino) && is_u64(off)
+    requires Bytes.valid(bs, d) && Bytes.is_bytes(d) && Seq.length(d) <= TypedFs.wt_max
+    ensures r is ok ? txn(tx, g.e, h, with_file(m, ino, f1)) : failed(tx, g.e, h)
+    ensures finds(m, ino, f)
+    ensures r == Result.err(bad_handle) ==> f == no_file
+    ensures r == Result.err(inval) ==> f is dir_file
+    ensures r is ok ==> f is byte_file && has_modify_attrs(f.battrs, r.v.attrs) &&
+      f1 == byte_file(write_data_holes(f.bytes, off, d), r.v.attrs) &&
+      is_file_attrs(f1, r.v)
+  {
+    f := no_file;
+    val bounds_ok: Bool := FsKinds.is_ino_ok(ino);
+    if (!bounds_ok) {
+      r := Result.err(bad_handle);
+      fail(tx);
+    } else {
+      var i_r: Result[Ref];
+      ghost var st: View;
+      ghost var o: Set[Int];
+      i_r, st, o := open_file(t, tx, ino);
+      f := file_of(st);
+      i_r := Result.is_dir_to_inval(i_r);
+      if (i_r is err) {
+        r := Result.err(i_r.e);
+        fail(tx);
+      } else {
+        val i: Ref := i_r.v;
+        TypedFs.ByteFs.sz_bound(ino);
+        val mt: Inodes.Meta := MemInodes.meta(i);
+        val a: Attrs := modify_attrs(mt.attrs);
+        st := TypedFs.set_attrs(ino, i, a);
+        val n: Int := Bytes.len(bs);
+        if (mt.sz + n > Inodes.max_sz || off + n > Inodes.max_sz) {
+          r := Result.err(fbig);
+        } else {
+          var sr: TypedFs.ByteFs.SetSizeRes := TypedFs.ByteFs.set_size_ok;
+          if (off > mt.sz) {
+            sr, st := TypedFs.set_size(t, tx, ino, i, off);
+          }
+          if (sr == TypedFs.ByteFs.set_size_not_zero) {
+            r := Result.err(juke_box(off));
+          } else if (sr == TypedFs.ByteFs.set_size_no_spc) {
+            r := Result.err(no_spc);
+          } else {
+            var ok: Bool;
+            ok, st := TypedFs.write(t, tx, ino, i, off, bs);
+            if (ok) {
+              val fa: Fattr3 := inode_fattr3(ino, i);
+              r := Result.ok(fa);
+            } else {
+              r := Result.err(no_spc);
+            }
+          }
+        }
+        if (r is ok) {
+          f1 := file_of(st);
+          st := TypedFs.finish_inode(t, tx, ino, i);
+          close(ino);
+        } else {
+          fold failed(tx, g.e, h)[o := o];
+        }
+      }
+    }
   }
 }

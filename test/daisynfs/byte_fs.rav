@@ -21,6 +21,12 @@ module FileData {
     sz <= Seq.length(d) ? d[..sz] : d ++ Bytes.repeat(0, sz - Seq.length(d))
   }
 
+  // Dafny's write_data_holes: write_data, with zeros up to off.
+  func write_data_holes(d: Seq[Int], off: Int, bs: Seq[Int]) returns (r: Seq[Int]) {
+    off > Seq.length(d) ? d ++ Bytes.repeat(0, off - Seq.length(d)) ++ bs
+      : write_data(d, off, bs)
+  }
+
   // The byte at k of the blocks of the inode iv over the contents bm.
   func raw_bytes(iv: Inode, bm: Map[Int, Seq[Int]]) returns (m: Map[Int, Int]) {
     { k: Int ::

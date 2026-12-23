@@ -2,13 +2,16 @@
 // return. Dafny's map of files has all inode numbers here, with no_file for those it
 // leaves out.
 //
-// Not yet ported: what the operations other than GETATTR and READ use, and the numbers
+// Not yet ported: what the operations that DirFs does not have yet use, and the numbers
 // of the results on the wire.
 
 include "inode.rav"
 
 module Nfs {
   import Inodes.Attrs
+  import Inodes.NfsTime
+  import Machine.is_u32
+  import Machine.is_u64
 
   // A directory maps the names to inode numbers, 0 if there is no such name.
   type File = data {
@@ -57,6 +60,40 @@ module Nfs {
     f != no_file && (f is byte_file) == (a.ftype == nfs3_reg) &&
     (f is dir_file) == (a.ftype == nfs3_dir) && file_attrs(f) == a.attrs &&
     (f is byte_file ==> Seq.length(f.bytes) == a.size)
+  }
+
+  type SetTime = data {
+    case dont_change
+    case set_to_server_time
+    case set_to_client_time(time: NfsTime)
+  }
+
+  type Sattr3 = data {
+    case sattr3(smode: Option[Int], suid: Option[Int], sgid: Option[Int],
+                ssize: Option[Int], satime: SetTime, smtime: SetTime)
+  }
+
+  func get_default(x: Option[Int], d: Int) returns (y: Int) {
+    x is some ? x.value : d
+  }
+
+  // The values are in the ranges of their types in Dafny.
+  func sattr_valid(s: Sattr3) returns (r: Bool) {
+    is_u32(get_default(s.smode, 0)) && is_u32(get_default(s.suid, 0)) &&
+    is_u32(get_default(s.sgid, 0)) && is_u64(get_default(s.ssize, 0)) &&
+    (s.smtime is set_to_client_time ==> Inodes.time_valid(s.smtime.time))
+  }
+
+  func has_set_attrs(a0: Attrs, a: Attrs, s: Sattr3) returns (r: Bool) {
+    a.ty == a0.ty && a.mode == get_default(s.smode, a0.mode) &&
+    a.uid == get_default(s.suid, a0.uid) && a.gid == get_default(s.sgid, a0.gid) &&
+    (s.smtime == dont_change ==> a.mtime == a0.mtime) &&
+    (s.smtime is set_to_client_time ==> a.mtime == s.smtime.time)
+  }
+
+  // Only the modification time may change.
+  func has_modify_attrs(a0: Attrs, a: Attrs) returns (r: Bool) {
+    a.ty == a0.ty && a.mode == a0.mode && a.uid == a0.uid && a.gid == a0.gid
   }
 
   // The bytes read are in the buffer buf.
