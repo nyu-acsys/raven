@@ -62,3 +62,44 @@ proc after_branch(x: Ref, b: Bool) returns (r: Bool)
     r := step(x);
   }
 }
+
+pred mark(x: Ref, n: Int, m: Map[Int, Int]) { own(x.g, n + m[0], 1.0) }
+
+inline pred marked(x: Ref, m: Map[Int, Int]) {
+  exists n: Int :: cell(x, n) && mark(x, n, m)
+}
+
+type Outcome = data {
+  case done(k: Int)
+  case failed
+}
+
+free proc start(x: Ref)
+  ensures marked(x, { i: Int :: 0 })
+{}
+
+free proc run(x: Ref, implicit ghost m: Map[Int, Int])
+  returns (o: Outcome, implicit ghost m1: Map[Int, Int])
+  requires marked(x, m)
+  ensures o is done ? marked(x, m1) : some_cell(x)
+{}
+
+free proc finish(x: Ref, implicit ghost m: Map[Int, Int])
+  requires marked(x, m)
+{}
+
+free proc abort(x: Ref)
+  requires some_cell(x)
+{}
+
+// That the run did not fail means that it is done, so its map is the one to finish.
+proc other_case(x: Ref)
+{
+  start(x);
+  val o: Outcome := run(x);
+  if (o is failed) {
+    abort(x);
+  } else {
+    finish(x);
+  }
+}

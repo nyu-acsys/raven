@@ -487,6 +487,40 @@ let conditions_imply context conditions =
               List.for_all literals ~f:(fun literal ->
                   List.exists context ~f:(Expr.alpha_equal literal)))
 
+(** Rewrites the tests of a condition for the second of a data type's two constructors to
+    negated tests for the first, so that either test decides the other. *)
+let current_test_normalizer : (expr -> expr) Rewriter.t =
+  let open Rewriter.Syntax in
+  let+ tbl = Rewriter.get_table in
+  let find name = SymbolTbl.resolve_and_find ~read_only:true name tbl in
+  let other_constructor constr =
+    match find constr with
+    | Some (_, _, Module.ConstrDef { constr_return_type = App (Var typ, _, _); _ }, _) ->
+        let sibling = QualIdent.append (QualIdent.pop constr) in
+        begin match find (sibling (QualIdent.unqualify typ)) with
+        | Some
+            ( _,
+              _,
+              Module.TypeDef
+                { type_def_expr = Some (App (Data (_, [ first; second ]), _, _)); _ },
+              _ )
+          when Ident.equal second.variant_name (QualIdent.unqualify constr) ->
+            Some (sibling first.variant_name)
+        | _ -> None
+        end
+    | _ -> None
+  in
+  let rec normalize expr =
+    match expr with
+    | App (DataTest constr, [ arg ], attr) ->
+        Option.value_map (other_constructor constr) ~default:expr ~f:(fun other ->
+            Expr.mk_not ~loc:(Expr.to_loc expr) (App (DataTest other, [ arg ], attr)))
+    | App (((Not | And | Or | Impl) as c), args, attr) ->
+        App (c, List.map args ~f:normalize, attr)
+    | _ -> expr
+  in
+  normalize
+
 let resolve_dependencies (vars : var_decl list) (outer_conds : conditions)
     (candidates : (conditions * expr) list ident_map) =
   let existential_vars =
@@ -2520,26 +2554,36 @@ let same_constructor (atom : expr) (atom' : expr) : bool =
   | _ -> false
 
 (** Whether a guard of [h] negates one of [h']. *)
-let exclusive (h : held) (h' : held) : bool =
-  let negates g g' = Expr.alpha_equal g (Expr.mk_not g') in
-  List.exists h.guards ~f:(fun g ->
-      List.exists h'.guards ~f:(fun g' -> negates g g' || negates g' g))
+let exclusive ~normalize (h : held) (h' : held) : bool =
+  let literals g = normalize_conditions [ normalize g ] in
+  let negates g g' =
+    match (literals g, literals (Expr.mk_not g')) with
+    | Some [ l ], Some [ l' ] -> Expr.alpha_equal l l'
+    | _ -> false
+  in
+  List.exists h.guards ~f:(fun g -> List.exists h'.guards ~f:(negates g))
 
 (** The resources [held] where [test] holds: without the guards it implies, and without
     the resources whose guards it contradicts. *)
-let narrow_held (test : expr) (held : held list) : held list =
-  let contradicts h = Option.is_none (normalize_conditions (test :: h.guards)) in
+let narrow_held ~normalize (test : expr) (held : held list) : held list =
+  let test = normalize test in
+  let contradicts h =
+    Option.is_none (normalize_conditions (test :: List.map h.guards ~f:normalize))
+  in
   let held = drop_origins held (List.filter held ~f:contradicts) in
   List.map held ~f:(fun h ->
       {
         h with
-        guards = List.filter h.guards ~f:(fun g -> not (conditions_imply [ test ] [ g ]));
+        guards =
+          List.filter h.guards ~f:(fun g ->
+              not (conditions_imply [ test ] [ normalize g ]));
       })
 
 (** [held] without one instance of each resource that [stmt] exhales unconditionally,
     named with the values in [pinned]. An instance exhaled under an existential ends the
     held resources that can be it, if at most one of them is held at a time. *)
-let consume_held ~expand ~printers pinned (stmt : Stmt.t) (held : held list) : held list =
+let consume_held ~expand ~printers ~normalize pinned (stmt : Stmt.t) (held : held list) :
+    held list =
   match stmt.stmt_desc with
   | Basic (Spec (Exhale, spec)) ->
       let named = named_by pinned in
@@ -2566,7 +2610,7 @@ let consume_held ~expand ~printers pinned (stmt : Stmt.t) (held : held list) : h
               Origin.compare h.origin h'.origin)
         in
         let excludes copies copies' =
-          List.exists copies ~f:(fun h -> List.exists copies' ~f:(exclusive h))
+          List.exists copies ~f:(fun h -> List.exists copies' ~f:(exclusive ~normalize h))
         in
         let rec at_most_one = function
           | [] -> true
@@ -2624,6 +2668,7 @@ let rewrite_stmt (stmt : Stmt.t) : Stmt.t Rewriter.t =
   let open Rewriter.Syntax in
   let* printers = Rewriter.current_printers in
   let* expand = Rewriter.current_type_expander in
+  let* normalize = current_test_normalizer in
   let basic state stmt =
     (* Held instances named by the values binds pinned, such as a call's arguments. *)
     let held =
@@ -2651,7 +2696,8 @@ let rewrite_stmt (stmt : Stmt.t) : Stmt.t Rewriter.t =
     ( stmt',
       {
         held =
-          track_held stmt (consume_held ~expand ~printers state.pinned stmt state.held);
+          track_held stmt
+            (consume_held ~expand ~printers ~normalize state.pinned stmt state.held);
         pinned = track_pinned pins stmt state.pinned;
         previous_assert;
       } )
@@ -2670,7 +2716,8 @@ let rewrite_stmt (stmt : Stmt.t) : Stmt.t Rewriter.t =
                       QualIdent.equal x y && Expr.alpha_equal v w));
             previous_assert = None;
           });
-      narrow = (fun test state -> { state with held = narrow_held test state.held });
+      narrow =
+        (fun test state -> { state with held = narrow_held ~normalize test state.held });
       boundary = (fun state -> { state with previous_assert = None });
     }
   in
