@@ -1,8 +1,6 @@
 // The NFS specification of DaisyNFS (its module Nfs): files, and what the operations
 // return. Dafny's map of files has all inode numbers here, with no_file for those it
 // leaves out.
-//
-// Not yet ported: the numbers of the results on the wire.
 
 include "inode.rav"
 include "dirent.rav"
@@ -76,6 +74,24 @@ module Nfs {
     case lock_order_violated(locks: Seq[Int])
   }
 
+  val nfs3_ok: Int = 0
+
+  // The number of an error in a reply. A client is to retry the last two.
+  func nfs3_code(e: Error) returns (x: Int) {
+    e == noent ? 2
+      : e == exist ? 17
+      : e == not_dir ? 20
+      : e == is_dir ? 21
+      : e == inval ? 22
+      : e == fbig ? 27
+      : e == no_spc ? 28
+      : e == name_too_long ? 63
+      : e == not_empty ? 66
+      : e == bad_handle ? 10001
+      : e == server_fault ? 10006
+      : 10008
+  }
+
   type Ftype3 = data {
     case nfs3_reg
     case nfs3_dir
@@ -85,6 +101,21 @@ module Nfs {
     case nfs3_sock
     case nfs3_fifo
   }
+
+  func ftype_code(t: Ftype3) returns (x: Int) {
+    t == nfs3_reg ? 1
+      : t == nfs3_dir ? 2
+      : t == nfs3_blk ? 3
+      : t == nfs3_chr ? 4
+      : t == nfs3_lnk ? 5
+      : t == nfs3_sock ? 6
+      : 7
+  }
+
+  lemma ftype_code_inj(t1: Ftype3, t2: Ftype3)
+    requires ftype_code(t1) == ftype_code(t2)
+    ensures t1 == t2
+  {}
 
   type Fattr3 = data {
     case fattr3(ftype: Ftype3, size: Int, attrs: Attrs)
@@ -272,4 +303,14 @@ module Result[V: Library.Type] : Library.Type {
   func is_dir_to_inval(r: T) returns (r1: T) {
     r == err(Nfs.is_dir) ? err(Nfs.inval) : r
   }
+
+  // The status of a reply.
+  func err_code(r: T) returns (x: Int) {
+    r is ok ? Nfs.nfs3_ok : Nfs.nfs3_code(r.e)
+  }
+
+  // No error is reported as a success.
+  lemma err_code_ok(r: T)
+    ensures (err_code(r) == Nfs.nfs3_ok) == r is ok
+  {}
 }
