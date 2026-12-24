@@ -1640,6 +1640,43 @@ module Expr = struct
 end
 
 module Stmt = struct
+  (** The arguments, witnesses, triggers and guard of [use] rewritten by [f], with the
+      variables of its quantifier declared. *)
+  let rewrite_use_expressions ~f (use : Stmt.use_desc) : (Stmt.use_desc, 'a) t_ext =
+    let open Syntax in
+    let vars =
+      Base.Option.value_map use.use_quantifier ~default:[] ~f:(fun q -> q.use_vars)
+    in
+    let rewrite =
+      let* use_quantifier =
+        Option.map use.use_quantifier ~f:(fun quantifier ->
+            let* use_triggers = List.map quantifier.use_triggers ~f:(List.map ~f) in
+            let+ use_guard = Option.map quantifier.use_guard ~f in
+            { quantifier with use_triggers; use_guard })
+      in
+      let* use_args = List.map use.use_args ~f in
+      let+ use_witnesses_or_binds =
+        match use.use_kind with
+        | Fold ->
+            List.map use.use_witnesses_or_binds ~f:(fun (name, witness) ->
+                let+ witness = f witness in
+                (name, witness))
+        | Unfold -> return use.use_witnesses_or_binds
+      in
+      { use with use_quantifier; use_args; use_witnesses_or_binds }
+    in
+    if Base.List.is_empty vars then rewrite else with_bound_vars vars rewrite
+
+  (** The types of the variables that the quantifier of [use] binds rewritten by [f]. *)
+  let rewrite_use_var_types ~f (use : Stmt.use_desc) : (Stmt.use_desc, 'a) t_ext =
+    let open Syntax in
+    let+ use_quantifier =
+      Option.map use.use_quantifier ~f:(fun quantifier ->
+          let+ use_vars = List.map quantifier.use_vars ~f:(VarDecl.rewrite_types ~f) in
+          { quantifier with use_vars })
+    in
+    { use with use_quantifier }
+
   let descend ~(f : Stmt.t -> (Stmt.t, 'a) t_ext) (stmt : Stmt.t) : (Stmt.t, 'a) t_ext =
     let open Syntax in
     match stmt.stmt_desc with
@@ -1738,21 +1775,8 @@ module Stmt = struct
               stmt_desc = Basic (Call { call with call_args; call_implicit_args });
             }
         | Use use_desc ->
-            let* use_args = List.map use_desc.use_args ~f in
-
-            let+ use_witnesses_or_binds =
-              match use_desc.use_kind with
-              | Fold ->
-                  List.map use_desc.use_witnesses_or_binds ~f:(fun (iden, expr) ->
-                      let+ expr = f expr in
-                      (iden, expr))
-              | Unfold -> return use_desc.use_witnesses_or_binds
-            in
-
-            {
-              stmt with
-              stmt_desc = Basic (Use { use_desc with use_args; use_witnesses_or_binds });
-            }
+            let+ use_desc = rewrite_use_expressions ~f use_desc in
+            { stmt with stmt_desc = Basic (Use use_desc) }
         | New new_desc ->
             let+ new_args =
               List.map new_desc.new_args ~f:(fun (x, e_opt) ->
@@ -1857,7 +1881,8 @@ module Stmt = struct
         let* use_declarations =
           List.map use.use_declarations ~f:(VarDecl.rewrite_types ~f)
         in
-        let stmt = { stmt with stmt_desc = Basic (Use { use with use_declarations }) } in
+        let* use = rewrite_use_var_types ~f { use with use_declarations } in
+        let stmt = { stmt with stmt_desc = Basic (Use use) } in
         rewrite_expressions_top ~f:(Expr.rewrite_types ~f) ~c:(rewrite_types ~f) stmt
     | Stmt.Basic (BasicStmtExt (stmt_ext, stmt_args)) ->
         let* ext_hooks = current_ext_hooks in
@@ -1947,13 +1972,17 @@ module Stmt = struct
             return { stmt with stmt_desc = Basic (Reveal (Base.List.map names ~f)) }
         | Use use_desc ->
             let use_name = f use_desc.use_name in
-
-            let* use_args = List.map use_desc.use_args ~f:(Expr.rewrite_qual_idents ~f) in
+            let* use_desc =
+              rewrite_use_var_types ~f:(Type.rewrite_qual_idents ~f) use_desc
+            in
+            let* use_desc =
+              rewrite_use_expressions ~f:(Expr.rewrite_qual_idents ~f) use_desc
+            in
             let use_initializations =
               Base.List.map use_desc.use_initializations ~f:(fun name ->
                   QualIdent.to_ident (f (QualIdent.from_ident name)))
             in
-            let* use_declarations =
+            let+ use_declarations =
               List.map use_desc.use_declarations ~f:(fun declaration ->
                   let+ var_type = Type.rewrite_qual_idents ~f declaration.var_type in
                   {
@@ -1963,17 +1992,12 @@ module Stmt = struct
                     var_type;
                   })
             in
-            let+ use_witnesses_or_binds =
+            let use_witnesses_or_binds =
               match use_desc.use_kind with
-              | Fold ->
-                  List.map use_desc.use_witnesses_or_binds ~f:(fun (i, e) ->
-                      let+ e = Expr.rewrite_qual_idents ~f e in
-                      (i, e))
+              | Fold -> use_desc.use_witnesses_or_binds
               | Unfold ->
-                  return
-                  @@ Base.List.map use_desc.use_witnesses_or_binds ~f:(fun (i, e) ->
-                      let i = QualIdent.to_ident (f (QualIdent.from_ident i)) in
-                      (i, e))
+                  Base.List.map use_desc.use_witnesses_or_binds ~f:(fun (i, e) ->
+                      (QualIdent.to_ident (f (QualIdent.from_ident i)), e))
             in
 
             {
@@ -1984,7 +2008,6 @@ module Stmt = struct
                      {
                        use_desc with
                        use_name;
-                       use_args;
                        use_witnesses_or_binds;
                        use_declarations;
                        use_initializations;

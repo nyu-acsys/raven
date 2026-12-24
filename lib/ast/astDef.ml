@@ -2272,8 +2272,17 @@ module Stmt = struct
 
   let use_kind_to_string = function Fold -> "fold" | Unfold -> "unfold"
 
+  type use_quantifier = {
+    use_vars : Type.var_decl list;
+    use_triggers : expr list list;
+    use_guard : expr option;
+  }
+  (** The quantifier of [fold forall use_vars :: {use_triggers} use_guard ==> p(args)]. *)
+
   type use_desc = {
     use_kind : use_kind;
+    use_quantifier : use_quantifier option;
+        (** Whose variables are bound in the arguments and witnesses. *)
     use_name : qual_ident;
     use_args : expr list;
     use_witnesses_or_binds : (ident * expr) list;
@@ -2283,6 +2292,30 @@ module Stmt = struct
     use_spec_error : (qual_ident -> Loc.t -> Error.t) list;
         (** What a [fold] reports if the body does not hold; empty for the default. *)
   }
+
+  (** [expr], a resource, for all instances of [quantifier]. *)
+  let quantify_use ~loc (quantifier : use_quantifier option) (expr : expr) : expr =
+    match quantifier with
+    | None -> expr
+    | Some { use_vars; use_triggers; use_guard } ->
+        let body =
+          Option.fold use_guard ~init:expr ~f:(fun e g -> Expr.mk_impl ~loc g e)
+        in
+        Expr.mk_binder ~loc ~typ:Type.perm ~trigs:use_triggers Forall use_vars body
+
+  (** The arguments and witnesses of [use]. Those of a quantified one are given as one
+      expression that also has its triggers and guard, and binds its variables. *)
+  let use_exprs (use : use_desc) : expr list =
+    let exprs =
+      match use.use_kind with
+      | Fold -> use.use_args @ List.map use.use_witnesses_or_binds ~f:snd
+      | Unfold -> use.use_args
+    in
+    match use.use_quantifier with
+    | None -> exprs
+    | Some { use_vars; use_triggers; use_guard } ->
+        let guard = Option.value use_guard ~default:(Expr.mk_bool true) in
+        [ Expr.mk_binder ~trigs:(exprs :: use_triggers) Forall use_vars guard ]
 
   let use_binding_is_init use name =
     List.mem use.use_initializations name ~equal:Ident.equal
@@ -2383,10 +2416,10 @@ module Stmt = struct
             target machine -- Raven has no scheduler to enforce it -- and what lets a body
             that really takes several steps discharge a logically atomic contract.
             Distinct from [spec_atomic], which is the *logical* atomicity of a contract
-            and is checked.
-
-            The three are mutually exclusive: ghost code takes no physical steps, so there
-            is no such thing as a ghost atomic block. *)
+            and is checked. Exclusive with [Ghost]: ghost code takes no physical steps. *)
+    | Isolated
+        (** A block that lowering introduces, whose heap updates are not merged with those
+            before and after it. *)
 
   and block_desc = { block_body : t list; block_kind : block_kind }
 
@@ -2555,10 +2588,19 @@ module Stmt = struct
                        fprintf ppf " := %a" Expr.pr e))
                   witnesses
           in
-          fprintf ppf "@[<2>%s %a(@[%a@])%a@]"
+          let pr_quantifier ppf { use_vars; use_triggers; use_guard } =
+            (* No break before [::] or the predicate, which would end the statement. *)
+            fprintf ppf "forall %a ::%a " Expr.pr_var_decl_list use_vars
+              (fun ppf ->
+                List.iter ~f:(fun trigger -> fprintf ppf " {%a}" Expr.pr_list trigger))
+              use_triggers;
+            Option.iter use_guard ~f:(fprintf ppf "%a ==> " Expr.pr)
+          in
+          fprintf ppf "@[<2>%s %a%a(@[%a@])%a@]"
             (use_kind_to_string use_desc.use_kind)
-            QualIdent.pr use_desc.use_name Expr.pr_list use_desc.use_args pr_witnesses
-            use_desc.use_witnesses_or_binds
+            (Stdlib.Format.pp_print_option pr_quantifier)
+            use_desc.use_quantifier QualIdent.pr use_desc.use_name Expr.pr_list
+            use_desc.use_args pr_witnesses use_desc.use_witnesses_or_binds
       (* No break after [return]: the lexer takes a [return] ending a line to have no
          values. *)
       | Return e -> fprintf ppf "@[<2>return %a@]" Expr.pr e
@@ -2639,7 +2681,7 @@ module Stmt = struct
           | [] -> fprintf ppf "atomic { }"
           | _ -> fprintf ppf "atomic {@\n  @[%a@]@\n}" pr_block stmts
           end
-      | Block { block_body = stmts; block_kind = Regular } ->
+      | Block { block_body = stmts; block_kind = Regular | Isolated } ->
           begin match stmts with
           | [] -> fprintf ppf "{ }"
           | _ -> fprintf ppf "{@\n  @[%a@]@\n}" pr_block stmts
@@ -2706,10 +2748,10 @@ module Stmt = struct
   (** Constructors *)
 
   let block_is_ghost (b : block_desc) =
-    match b.block_kind with Ghost -> true | Regular | Atomic -> false
+    match b.block_kind with Ghost -> true | Regular | Atomic | Isolated -> false
 
   let block_is_atomic (b : block_desc) =
-    match b.block_kind with Atomic -> true | Regular | Ghost -> false
+    match b.block_kind with Atomic -> true | Regular | Ghost | Isolated -> false
 
   let mk_skip ~loc =
     { stmt_desc = Block { block_body = []; block_kind = Regular }; stmt_loc = loc }
@@ -2988,13 +3030,10 @@ module Stmt = struct
                 List.fold use_desc.use_declarations ~init:accesses
                   ~f:(fun acc declaration -> Type.symbols ~acc declaration.Type.var_type)
               in
-              let accesses = scan_expr_list accesses use_desc.use_args in
+              let accesses = scan_expr_list accesses (use_exprs use_desc) in
               let accesses =
                 match use_desc.use_kind with
-                | Fold ->
-                    scan_expr_list accesses
-                      (List.map use_desc.use_witnesses_or_binds ~f:(fun (i_e, wtns) ->
-                           wtns))
+                | Fold -> accesses
                 | Unfold ->
                     List.fold_left use_desc.use_witnesses_or_binds ~init:accesses
                       ~f:(fun accesses (i_e, wtns) ->
@@ -3832,7 +3871,8 @@ module Callable = struct
               of_exprs (List.fold cd.call_lhs ~init:acc ~f:of_qi) (Stmt.call_exprs cd)
           | Return e -> of_expr acc e
           | Use u ->
-              List.fold u.use_witnesses_or_binds ~init:(of_exprs acc u.use_args)
+              List.fold u.use_witnesses_or_binds
+                ~init:(of_exprs acc (Stmt.use_exprs u))
                 ~f:(fun acc (id, e) -> of_expr (id :: acc) e)
           | AUAction { auaction_kind = BindAU _ } -> acc
           | AUAction { auaction_kind = OpenAU { token; proc_args; lhs; _ } } ->

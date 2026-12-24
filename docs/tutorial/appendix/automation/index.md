@@ -478,6 +478,37 @@ resources it holds only those of its own instance, with their current values. A 
 and unfold predicates, call lemmas and make frame-preserving updates, but it may not open an
 invariant, since that would open it once for every instance.
 
+## Folding every instance {#sec:quantified-fold}
+
+When the proof of such a goal only folds or unfolds one predicate, a quantified `fold` or
+`unfold` does the same in one statement:
+
+```raven
+proc demoQuantifiedFold(s: Set[Ref], m: Map[Ref, Int])
+  requires forall c: Ref :: c in s ==> own(c.count, m[c])
+  ensures forall c: Ref :: c in s ==> counted(c, m[c])
+{
+  fold forall c: Ref :: c in s ==> counted(c, m[c])
+}
+```
+
+Raven gives up the predicate's body for every `c` in `s` and holds the predicate for each of them
+instead; `unfold forall` goes the other way. The guard is a single condition, so join several
+with `&&`, and triggers go before it, as in any quantifier. Witnesses may mention the bound
+variables: `fold forall c: Ref :: c in s ==> p(c)[v := m[c]]`.
+
+An `unfold` can't name its witnesses in brackets here, since they differ between instances. Bind
+them as a map afterwards:
+
+```raven
+unfold forall c: Ref :: c in s ==> p(c);
+ghost var m: Map[Ref, Int];
+m :| forall c: Ref :: c in s ==> own(c.count, m[c]);
+```
+
+Only predicates can be folded this way, not invariants, and all their arguments must be given,
+including implicit ones.
+
 ## Cutting a long proof {#sec:cut}
 
 Everything a procedure's proof establishes stays available to the solver until the procedure

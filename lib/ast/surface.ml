@@ -376,12 +376,13 @@ module Stmt = struct
 
   (** [fold p(args)] or [unfold p(args)], with witnesses or bindings [x := e] of the
       predicate's existentials. *)
-  let use (kind : Stmt.use_kind) (name : QualIdent.t) ?(witnesses = [])
+  let use (kind : Stmt.use_kind) ?quantifier (name : QualIdent.t) ?(witnesses = [])
       ?(declarations = []) (args : Expr.t list) : Stmt.stmt_desc =
     Basic
       (Use
          {
            use_kind = kind;
+           use_quantifier = quantifier;
            use_name = name;
            use_args = args;
            use_witnesses_or_binds = witnesses;
@@ -392,7 +393,7 @@ module Stmt = struct
            use_spec_error = [];
          })
 
-  let use_bindings kind name bindings args =
+  let use_bindings ?quantifier kind name bindings args =
     let declarations = List.filter_map bindings ~f:fst in
     begin match (kind, declarations) with
     | Stmt.Fold, declaration :: _ ->
@@ -400,7 +401,28 @@ module Stmt = struct
           "A binding declaration is only allowed in unfold statements"
     | _ -> ()
     end;
-    use kind name ~witnesses:(List.map bindings ~f:snd) ~declarations args
+    use kind ?quantifier name ~witnesses:(List.map bindings ~f:snd) ~declarations args
+
+  (** The quantifier of [fold forall vars :: {triggers} guard ==> p(args)]. *)
+  let use_quantifier ~loc ~(triggers : Expr.t list list) (binder : AstDef.Expr.binder)
+      (use_vars : AstDef.Type.var_decl list) (use_guard : Expr.t option) :
+      Stmt.use_quantifier =
+    match binder with
+    | Forall -> { use_vars; use_triggers = triggers; use_guard }
+    | Exists | Compr ->
+        Error.syntax_error loc
+          "Only a universal quantifier is allowed in a fold or unfold"
+
+  (** [fold forall vars :: p(args)], whose instance [e] is parsed as an expression. *)
+  let unguarded_use (kind : Stmt.use_kind) ~quantifier (e : Expr.t) : Stmt.stmt_desc =
+    match e with
+    | App (Var name, args, _)
+      when Option.is_none (AstDef.Expr.operator_form name (List.length args)) ->
+        use kind ~quantifier name args
+    | _ ->
+        Error.syntax_error (AstDef.Expr.to_loc e)
+          "Expected 'p(...)' or 'guard ==> p(...)' for a predicate p; witnesses in \
+           brackets need a guard, which may be 'true'"
 
   let if_ ~(then_loc : Loc.t) ~(else_loc : Loc.t) (test : Expr.t) (then_ : t list)
       (else_ : t list) : Stmt.stmt_desc =

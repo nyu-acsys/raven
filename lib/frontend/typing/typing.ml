@@ -15,7 +15,20 @@ let check_expanded_triggers (m : Module.t) : Module.t Rewriter.t =
       (let+ () = run_typing (ExprTyping.check_expanded_triggers_in expr) in
        expr)
   in
-  Rewriter.Module.rewrite_expressions ~f:check m
+  let rec check_uses (stmt : Stmt.t) =
+    let open Rewriter.Syntax in
+    match stmt.stmt_desc with
+    | Basic (Use { use_quantifier = Some { use_vars; use_triggers; _ }; _ }) ->
+        Rewriter.recover ~fallback:stmt
+          (let+ () =
+             run_typing (ExprTyping.check_expanded_triggers use_vars use_triggers)
+           in
+           stmt)
+    | _ -> Rewriter.Stmt.descend stmt ~f:check_uses
+  in
+  let open Rewriter.Syntax in
+  let* m = Rewriter.Module.rewrite_expressions ~f:check m in
+  Rewriter.Module.rewrite_stmts ~f:check_uses m
 
 let check_module ?(tbl = SymbolTbl.create ()) ?ext_hooks ?cli_config ?diagnostics
     (m : Module.t) =

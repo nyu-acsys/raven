@@ -415,6 +415,18 @@ let rec walk ~mergeable state (stmts : Stmt.t list) acc =
 
 and statement ~mergeable state (stmt : Stmt.t) : Stmt.t list * state =
   match stmt.stmt_desc with
+  | Block ({ block_kind = Isolated; _ } as block) ->
+      let closing, state = close_all state in
+      let body, state = walk ~mergeable state block.block_body [] in
+      let closing_body, state = close_all state in
+      ( closing
+        @ [
+            {
+              stmt with
+              stmt_desc = Block { block with block_body = body @ closing_body };
+            };
+          ],
+        state )
   | Block block ->
       let body, state = walk ~mergeable state block.block_body [] in
       let body, state =

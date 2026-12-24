@@ -655,6 +655,18 @@ stmt_wo_trailing_substmt:
   LBRACKET wtns = separated_list(COMMA, existential_witness_or_bind) RBRACKET SEMICOLON {
   [Surface.Stmt.use_bindings use_kind (Expr.to_qual_ident id) wtns es]
 }
+/* Of every instance. After a guard, the instance is not an expression, where witnesses
+   would be a map update. */
+| use_kind = USE; q = QUANT; vs = quant_vars; COLONCOLON; triggers = patterns; e = or_expr; SEMICOLON {
+  let quantifier = Surface.Stmt.use_quantifier ~loc:(Loc.make $startpos(q) $endpos(q)) ~triggers q vs None in
+  [Surface.Stmt.unguarded_use use_kind ~quantifier e]
+}
+| use_kind = USE; q = QUANT; vs = quant_vars; COLONCOLON; triggers = patterns; guard = or_expr; IMPLIES;
+  id = qual_ident; LPAREN; es = separated_list(COMMA, expr); RPAREN;
+  wtns = loption(delimited(LBRACKET, separated_list(COMMA, existential_witness_or_bind), RBRACKET)); SEMICOLON {
+  let quantifier = Surface.Stmt.use_quantifier ~loc:(Loc.make $startpos(q) $endpos(q)) ~triggers q vs (Some guard) in
+  [Surface.Stmt.use_bindings ~quantifier use_kind (Expr.to_qual_ident id) wtns es]
+}
 | f = stmt_ext { f }
 ;
 

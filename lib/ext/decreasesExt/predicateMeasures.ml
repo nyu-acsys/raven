@@ -350,7 +350,7 @@ let rewrite_body ~same_scc ~measure_of call_decl spec body =
         in
         ( { stmt with stmt_desc = Cond { cond with cond_then = yes; cond_else = no } },
           occurrences )
-    | Basic (Use use_desc) when Poly.(use_desc.use_kind = Unfold) ->
+    | Basic (Use ({ use_kind = Unfold; use_quantifier = None; _ } as use_desc)) ->
         let* name = Rewriter.resolve use_desc.use_name in
         if
           not

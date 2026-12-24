@@ -81,6 +81,7 @@ const SIDEBAR_LABELS: Record<string, string> = {
   'sec:triggers-revisited': 'Triggers, revisited',
   'sec:inline': 'Inline predicates and functions',
   'sec:assert-with': 'assert ... with',
+  'sec:quantified-fold': 'Folding every instance',
   'sec:cut': 'Cutting a long proof',
 
   'sec:ra-definition': 'The definition',

@@ -228,6 +228,25 @@ let function_unfold_arity_error loc =
 let binding_outside_unfold_error loc =
   Error.type_error loc "A binding declaration is only allowed in unfold statements"
 
+let quantified_use_kind_error loc name kind =
+  Error.type_error loc
+    (Printf.sprintf
+       !"Only a predicate can be folded or unfolded under a quantifier, but %{QualIdent} \
+         is %s"
+       name kind)
+
+let quantified_use_arity_error loc name =
+  Error.type_error loc
+    (Printf.sprintf
+       !"A fold or unfold under a quantifier needs all arguments of %{QualIdent}, also \
+         the implicit ones"
+       name)
+
+let quantified_unfold_binding_error loc =
+  Error.type_error loc
+    "An unfold under a quantifier cannot bind witnesses, which differ between instances; \
+     afterwards, a statement 'm :| forall ...' can bind them as a map"
+
 let duplicate_unfold_binding_error loc =
   Error.type_error loc "Duplicate unfold binding target"
 

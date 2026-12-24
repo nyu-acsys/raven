@@ -82,9 +82,7 @@ and basic_stmt_arities (bs : Stmt.basic_stmt_desc) : Set.M(Int).t =
   | Havoc _ | Reveal _ | Snapshot _ -> empty_arities
   | Call cd -> exprs_arities (Stmt.call_exprs cd)
   | Return e -> expr_arities e
-  | Use ud ->
-      let acc = exprs_arities ud.use_args in
-      Set.union acc (exprs_arities (List.map ud.use_witnesses_or_binds ~f:snd))
+  | Use ud -> exprs_arities (Stmt.use_exprs ud)
   | AUAction ad -> (
       match ad.auaction_kind with
       | BindAU _ -> empty_arities

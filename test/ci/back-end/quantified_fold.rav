@@ -1,0 +1,101 @@
+// Folds and unfolds of a predicate for all instances that a guard selects.
+
+field f: Int
+field g: Int
+
+pred p(x: Ref) {
+  exists v: Int :: own(x.f, v) && 0 <= v
+}
+
+pred q(x: Ref, v: Int) {
+  own(x.f, v) && 0 <= v
+}
+
+pred out(x: Ref; v: Int) {
+  own(x.g, v)
+}
+
+pred r(x: Ref, b: Bool) {
+  b ==> q(x, 1)
+}
+
+func small(v: Int) returns (b: Bool) { v < 10 }
+
+proc unfold_fold(s: Set[Ref], m: Map[Ref, Int])
+  requires forall x: Ref :: x in s ==> q(x, m[x])
+  ensures forall x: Ref :: x in s ==> q(x, m[x])
+{
+  unfold forall x: Ref :: x in s ==> q(x, m[x]);
+  assert forall x: Ref :: {m[x]} x in s ==> 0 <= m[x];
+  fold forall x: Ref :: x in s ==> q(x, m[x]);
+}
+
+// The witnesses may depend on the instance.
+proc witness(s: Set[Ref], m: Map[Ref, Int])
+  requires forall x: Ref :: x in s ==> own(x.f, m[x])
+  requires forall x: Ref :: {m[x]} x in s ==> 0 <= m[x]
+  ensures forall x: Ref :: x in s ==> p(x)
+{
+  fold forall x: Ref :: x in s ==> p(x)[v := m[x]];
+}
+
+// The witnesses of an unfold as a map.
+proc name_witness(s: Set[Ref])
+  requires forall x: Ref :: x in s ==> p(x)
+  ensures forall x: Ref :: x in s ==> p(x)
+{
+  unfold forall x: Ref :: x in s ==> p(x);
+  ghost var m: Map[Ref, Int];
+  m :| forall x: Ref :: x in s ==> own(x.f, m[x]);
+  assert forall x: Ref :: {m[x]} x in s ==> 0 <= m[x];
+  fold forall x: Ref :: x in s ==> p(x)[v := m[x]];
+}
+
+// An update between the two.
+proc update(s: Set[Ref], y: Ref)
+  requires y in s && (forall x: Ref :: x in s ==> q(x, 0))
+  ensures forall x: Ref :: x in s ==> q(x, x == y ? 1 : 0)
+{
+  unfold forall x: Ref :: x in s ==> q(x, 0);
+  y.f := 1;
+  fold forall x: Ref :: x in s ==> q(x, x == y ? 1 : 0);
+}
+
+// Nested predicates, folded one after the other, and output parameters.
+lemma nested(s: Set[Ref], b: Map[Ref, Bool], m: Map[Ref, Int])
+  requires forall x: Ref :: x in s && b[x] ==> own(x.f, 1)
+  requires forall x: Ref :: x in s ==> own(x.g, m[x])
+  ensures forall x: Ref :: x in s ==> r(x, b[x]) && out(x, m[x])
+{
+  fold forall x: Ref :: x in s && b[x] ==> q(x, 1);
+  fold forall x: Ref :: x in s ==> r(x, b[x]);
+  fold forall x: Ref :: x in s ==> out(x, m[x]);
+}
+
+// Without a guard, with triggers, over two variables and shadowing one in scope.
+lemma binders(loc: Map[(Int, Int), Ref], x: Int)
+  requires forall i: Int, j: Int, k: Int, l: Int :: {loc[(i, j)], loc[(k, l)]}
+    loc[(i, j)] == loc[(k, l)] ==> i == k && j == l
+  requires forall i: Int, j: Int :: {loc[(i, j)]} own(loc[(i, j)].g, i)
+  ensures forall i: Int, j: Int :: {loc[(i, j)]} out(loc[(i, j)], i)
+{
+  val z: Int := x;
+  fold forall x: Int, y: Int :: {loc[(x, y)]} out(loc[(x, y)], x);
+  assert x == z;
+}
+
+inv shared(c: Ref, s: Set[Ref]) {
+  own(c.g, 0) && (forall x: Ref :: x in s ==> q(x, 3))
+}
+
+proc under_invariant(c: Ref, s: Set[Ref], y: Ref) returns (v: Int)
+  requires shared(c, s) && y in s
+  ensures v == 3
+  opens shared
+{
+  unfold shared(c, s);
+  unfold forall x: Ref :: x in s ==> q(x, 3);
+  v := y.f;
+  fold forall x: Ref :: x in s ==> q(x, 3);
+  fold shared(c, s);
+}

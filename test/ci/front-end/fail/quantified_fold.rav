@@ -1,0 +1,46 @@
+// What cannot be folded or unfolded under a quantifier.
+
+field f: Int
+
+pred ex(x: Ref) {
+  exists v: Int :: own(x.f, v)
+}
+
+pred out(x: Ref; v: Int) {
+  own(x.f, v)
+}
+
+inv shared(x: Ref) {
+  own(x.f, 0)
+}
+
+func same(x: Ref) returns (y: Ref) { x }
+
+lemma invariant_unfold(s: Set[Ref]) {
+  unfold forall x: Ref :: x in s ==> shared(x);
+}
+
+lemma function_unfold(s: Set[Ref]) {
+  unfold forall x: Ref :: x in s ==> same(x);
+}
+
+lemma omitted_argument(s: Set[Ref]) {
+  fold forall x: Ref :: x in s ==> out(x);
+}
+
+lemma witness_binding(s: Set[Ref]) {
+  unfold forall x: Ref :: x in s ==> ex(x)[ghost val v := v];
+}
+
+lemma trigger_variable(s: Set[Ref], m: Map[Ref, Int]) {
+  fold forall x: Ref, y: Ref :: {m[x]} x in s && y in s ==> ex(x)[v := m[x]];
+}
+
+lemma guard_type(s: Set[Ref]) {
+  fold forall x: Ref :: x ==> ex(x);
+}
+
+lemma variable_scope(s: Set[Ref]) {
+  fold forall x: Ref :: x in s ==> ex(x);
+  assert ex(x);
+}

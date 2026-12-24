@@ -52,11 +52,18 @@ type invs = {
    its existentials to. *)
 type pred_step = {
   pred_kind : Stmt.use_kind;
+  pred_quantifier : Stmt.use_quantifier option;
   pred_name : QualIdent.t;
   pred_args : Expr.t list;
   pred_witnesses : (Ident.t * Expr.t) list;
   pred_loc : location;
 }
+
+(* The instance [pred] is about, or all of them if it is quantified. *)
+let pred_instance (pred : pred_step) : Expr.t =
+  let loc = pred.pred_loc in
+  Stmt.quantify_use ~loc pred.pred_quantifier
+    (Expr.mk_app ~loc ~typ:Type.perm (Expr.Var pred.pred_name) pred.pred_args)
 
 (* The outermost opening of the atomic updates and invariants open: a ghost marker
    assigned there, which the claim of a logically atomic call made while they are open
@@ -1053,8 +1060,7 @@ let join_claims ~(before : atomicity_check) (then_claims : claim list)
 let common_pred_steps (l1 : pred_step list) (l2 : pred_step list) : pred_step list =
   let same p1 p2 =
     Poly.equal p1.pred_kind p2.pred_kind
-    && QualIdent.equal p1.pred_name p2.pred_name
-    && List.equal Expr.alpha_equal p1.pred_args p2.pred_args
+    && Expr.alpha_equal (pred_instance p1) (pred_instance p2)
   in
   let rec common acc = function
     | p1 :: l1, p2 :: l2 when same p1 p2 -> common (p1 :: acc) (l1, l2)
@@ -1246,6 +1252,7 @@ let abort_check ~loc (call_decl : Callable.call_decl) (call_desc : Stmt.call_des
                 (Use
                    {
                      use_kind = Fold;
+                     use_quantifier = pred.pred_quantifier;
                      use_name = pred.pred_name;
                      use_args = pred.pred_args;
                      use_witnesses_or_binds = pred.pred_witnesses;
@@ -1267,11 +1274,7 @@ let abort_check ~loc (call_decl : Callable.call_decl) (call_desc : Stmt.call_des
             stmt_loc = loc;
           }
       in
-      [
-        fold;
-        Stmt.mk_assert_expr ~loc
-          (Expr.mk_app ~loc ~typ:Type.perm (Expr.Var pred.pred_name) pred.pred_args);
-      ]
+      [ fold; Stmt.mk_assert_expr ~loc (Expr.set_loc (pred_instance pred) loc) ]
     in
     let undo_fold pred =
       Stmt.
@@ -1281,6 +1284,7 @@ let abort_check ~loc (call_decl : Callable.call_decl) (call_desc : Stmt.call_des
               (Use
                  {
                    use_kind = Unfold;
+                   use_quantifier = pred.pred_quantifier;
                    use_name = pred.pred_name;
                    use_args = pred.pred_args;
                    use_witnesses_or_binds = [];
@@ -1326,6 +1330,7 @@ let abort_check ~loc (call_decl : Callable.call_decl) (call_desc : Stmt.call_des
                     (Use
                        {
                          use_kind = Fold;
+                         use_quantifier = None;
                          use_name = inv.inv_resource_name;
                          use_args;
                          use_witnesses_or_binds = [];
@@ -1857,8 +1862,7 @@ let rewrite_au_cmnds (stmt : Stmt.t) : (Stmt.t, atomicity_check) Rewriter.t_ext 
         atomicity_check =
       let assigned = Set.of_list (module Ident) idents in
       let mentions_assigned pred =
-        List.exists
-          (pred.pred_args @ List.map pred.pred_witnesses ~f:snd)
+        List.exists (pred_instance pred :: List.map pred.pred_witnesses ~f:snd)
           ~f:(fun arg -> not (Set.is_empty (Set.inter (Expr.local_vars arg) assigned)))
       in
       {
@@ -2305,13 +2309,22 @@ let rewrite_au_cmnds (stmt : Stmt.t) : (Stmt.t, atomicity_check) Rewriter.t_ext 
                     (List.is_empty atomicity_state.au_opened
                     && List.is_empty atomicity_state.invs_opened)
                 in
+                let step =
+                  {
+                    pred_kind = use_desc.use_kind;
+                    pred_quantifier = use_desc.use_quantifier;
+                    pred_name = use_desc.use_name;
+                    pred_args = use_desc.use_args;
+                    pred_witnesses = [];
+                    pred_loc = loc;
+                  }
+                in
                 (* A step undoes the latest opposite step on the same instance; otherwise,
                    while something is open, it is recorded. *)
                 let opposite =
                   list_find_remove_first atomicity_state.pred_steps ~f:(fun pred ->
-                      (not (Poly.equal pred.pred_kind use_desc.use_kind))
-                      && QualIdent.equal pred.pred_name use_desc.use_name
-                      && List.equal Expr.alpha_equal pred.pred_args use_desc.use_args)
+                      (not (Poly.equal pred.pred_kind step.pred_kind))
+                      && Expr.alpha_equal (pred_instance pred) (pred_instance step))
                 in
                 let* pred_steps =
                   match opposite with
@@ -2332,16 +2345,7 @@ let rewrite_au_cmnds (stmt : Stmt.t) : (Stmt.t, atomicity_check) Rewriter.t_ext 
                                 in
                                 (Expr.to_ident exist, Expr.from_var_decl local_decl))
                       in
-                      let step =
-                        {
-                          pred_kind = use_desc.use_kind;
-                          pred_name = use_desc.use_name;
-                          pred_args = use_desc.use_args;
-                          pred_witnesses;
-                          pred_loc = loc;
-                        }
-                      in
-                      Some (step :: atomicity_state.pred_steps)
+                      Some ({ step with pred_witnesses } :: atomicity_state.pred_steps)
                 in
                 let* _ =
                   match pred_steps with

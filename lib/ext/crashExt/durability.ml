@@ -92,7 +92,8 @@ let rec check_accesses ~atomic (stmt : Stmt.t) : unit Rewriter.t =
   match stmt.stmt_desc with
   | Block { block_kind; block_body } ->
       let atomic =
-        atomic || match block_kind with Atomic -> true | Regular | Ghost -> false
+        atomic
+        || match block_kind with Atomic -> true | Regular | Ghost | Isolated -> false
       in
       Rewriter.List.iter block_body ~f:(check_accesses ~atomic)
   | Cond { cond_then; cond_else; _ } ->

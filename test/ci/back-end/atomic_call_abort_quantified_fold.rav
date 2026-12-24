@@ -1,0 +1,46 @@
+// Quantified folds and unfolds after openAU, around a logically atomic call: they are
+// undone if the call aborts.
+
+field c: Int
+
+pred cell(x: Ref; v: Int) {
+  own(x.c, v, 1.0)
+}
+
+pred wrap(x: Ref, v: Int) {
+  cell(x, v)
+}
+
+free proc bump(s: Set[Ref], implicit ghost m: Map[Ref, Int])
+  atomic requires forall x: Ref :: x in s ==> cell(x, m[x])
+  atomic ensures forall x: Ref :: x in s ==> cell(x, m[x] + 1)
+
+free proc bump_wrap(s: Set[Ref], implicit ghost m: Map[Ref, Int])
+  atomic requires forall x: Ref :: x in s ==> wrap(x, m[x])
+  atomic ensures forall x: Ref :: x in s ==> wrap(x, m[x] + 1)
+
+proc unfolded(s: Set[Ref], implicit ghost m: Map[Ref, Int])
+  atomic requires forall x: Ref :: x in s ==> wrap(x, m[x])
+  atomic ensures forall x: Ref :: x in s ==> wrap(x, m[x] + 1)
+{
+  ghost var phi := bindAU();
+  ghost var m0: Map[Ref, Int];
+  m0 := openAU(phi);
+  unfold forall x: Ref :: x in s ==> wrap(x, m0[x]);
+  bump(s);
+  fold forall x: Ref :: x in s ==> wrap(x, m0[x] + 1);
+  commitAU(phi, ());
+}
+
+proc folded(s: Set[Ref], implicit ghost m: Map[Ref, Int])
+  atomic requires forall x: Ref :: x in s ==> cell(x, m[x])
+  atomic ensures forall x: Ref :: x in s ==> cell(x, m[x] + 1)
+{
+  ghost var phi := bindAU();
+  ghost var m0: Map[Ref, Int];
+  m0 := openAU(phi);
+  fold forall x: Ref :: x in s ==> wrap(x, m0[x]);
+  bump_wrap(s);
+  unfold forall x: Ref :: x in s ==> wrap(x, m0[x] + 1);
+  commitAU(phi, ());
+}

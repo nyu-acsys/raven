@@ -1,0 +1,17 @@
+// A quantified unfold gives no descendants for a structural measure, and what is folded
+// again is not one either.
+
+field next: Ref
+
+pred list(x: Ref) {
+  x != null ==> (exists n: Ref :: own(x.next, n) && list(n))
+}
+
+lemma refolded(x: Ref)
+  requires list(x)
+  decreases list(x)
+{
+  unfold forall y: Ref :: y == x ==> list(y);
+  fold forall y: Ref :: y == x ==> list(y);
+  refolded(x);
+}

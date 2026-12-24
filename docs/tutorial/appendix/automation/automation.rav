@@ -196,6 +196,14 @@ proc demoAssertWithRequires(s: Set[Ref])
   }
 }
 
+// The same for any counts, in one statement.
+proc demoQuantifiedFold(s: Set[Ref], m: Map[Ref, Int])
+  requires forall c: Ref :: c in s ==> own(c.count, m[c])
+  ensures forall c: Ref :: c in s ==> counted(c, m[c])
+{
+  fold forall c: Ref :: c in s ==> counted(c, m[c])
+}
+
 // --- Inline functions -------------------------------------------------------
 //
 // `inline` makes the body of `union` a macro: the solver sees the body wherever

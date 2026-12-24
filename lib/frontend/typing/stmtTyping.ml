@@ -932,6 +932,44 @@ and check_use (use_desc : Stmt.use_desc) (call_decl : Callable.call_decl)
     (stmt_loc : location) (disam_tbl : DisambiguationTbl.t) :
     (Stmt.basic_stmt_desc * DisambiguationTbl.t) t =
   let open Rewriter.Syntax in
+  match use_desc.use_quantifier with
+  | None -> check_use_instance use_desc call_decl stmt_loc disam_tbl
+  | Some quantifier ->
+      let* quantifier, inner_tbl = check_use_quantifier quantifier disam_tbl in
+      let use_desc = { use_desc with use_quantifier = Some quantifier } in
+      let+ use, _ = check_use_instance use_desc call_decl stmt_loc inner_tbl in
+      (use, disam_tbl)
+
+(** The quantifier of a fold or unfold, and the table with its variables, which the
+    instance is checked in. *)
+and check_use_quantifier (quantifier : Stmt.use_quantifier)
+    (disam_tbl : DisambiguationTbl.t) : (Stmt.use_quantifier * DisambiguationTbl.t) t =
+  let open Rewriter.Syntax in
+  let disam_tbl, use_vars =
+    List.fold_map quantifier.use_vars ~init:(DisambiguationTbl.push disam_tbl)
+      ~f:(fun disam_tbl var_decl ->
+        let var_decl, disam_tbl = DisambiguationTbl.add_var_decl var_decl disam_tbl in
+        (disam_tbl, var_decl))
+  in
+  let* use_vars = Rewriter.List.map use_vars ~f:TypeExpr.check_var_decl in
+  let* () = Rewriter.add_locals use_vars in
+  let check typ expr =
+    disambiguate_and_check_expr expr (Type.set_ghost true typ) disam_tbl
+  in
+  let* use_guard = Rewriter.Option.map quantifier.use_guard ~f:(check Type.bool) in
+  let+ use_triggers =
+    Rewriter.List.map quantifier.use_triggers ~f:(Rewriter.List.map ~f:(check Type.any))
+  in
+  ExprTyping.check_triggers_mention ~kind:"variable" use_vars use_triggers;
+  ExprTyping.check_trigger_patterns use_triggers;
+  (Stmt.{ use_vars; use_triggers; use_guard }, disam_tbl)
+
+(** The predicate or function application of a fold or unfold, in the scope of its
+    quantifier. *)
+and check_use_instance (use_desc : Stmt.use_desc) (call_decl : Callable.call_decl)
+    (stmt_loc : location) (disam_tbl : DisambiguationTbl.t) :
+    (Stmt.basic_stmt_desc * DisambiguationTbl.t) t =
+  let open Rewriter.Syntax in
   let* name = disambiguate_ident use_desc.use_name disam_tbl in
   let* args =
     Rewriter.List.map use_desc.use_args ~f:(fun e -> disambiguate_expr e disam_tbl)
@@ -949,6 +987,14 @@ and check_use (use_desc : Stmt.use_desc) (call_decl : Callable.call_decl)
     | None -> Rewriter.resolve_and_find name
   in
   let* symbol = Rewriter.Symbol.reify symbol in
+  let () =
+    match symbol with
+    | CallDef { call_decl = { call_decl_kind = (Func | Invariant) as kind; _ }; _ }
+      when Option.is_some use_desc.use_quantifier ->
+        let kind = match kind with Func -> "a function" | _ -> "an invariant" in
+        quantified_use_kind_error stmt_loc use_name kind
+    | _ -> ()
+  in
   match symbol with
   | CallDef
       {
@@ -999,6 +1045,18 @@ and check_resource_use (use_desc : Stmt.use_desc) call_decl stmt_loc disam_tbl u
   in
 
   let* use_args = ExprTyping.check_args stmt_loc true pred_decl use_args in
+
+  let () =
+    if Option.is_some use_desc.use_quantifier then begin
+      let params = pred_decl.call_decl_formals @ pred_decl.call_decl_returns in
+      if List.length use_args < List.length params then
+        quantified_use_arity_error stmt_loc use_name;
+      if
+        Poly.(use_desc.use_kind = Unfold)
+        && not (List.is_empty use_desc.use_witnesses_or_binds)
+      then quantified_unfold_binding_error stmt_loc
+    end
+  in
 
   let () =
     if Poly.(use_desc.use_kind = Unfold) then

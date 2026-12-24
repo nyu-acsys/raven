@@ -1,0 +1,9 @@
+field f: Int
+
+pred ex(x: Ref) {
+  exists v: Int :: own(x.f, v)
+}
+
+lemma syntax(s: Set[Ref]) {
+  unfold exists x: Ref :: x in s ==> ex(x);
+}

@@ -685,6 +685,10 @@ and rewrite_use (unfolded : unfolded list) (stmt : Stmt.t) (use_desc : Stmt.use_
           | Fold ->
               Rewriter.return
                 { fresh = []; havocs = []; instantiated = new_body; agreements = [] }
+          | Unfold when Option.is_some use_desc.use_quantifier ->
+              (* The existentials depend on the instance. *)
+              Rewriter.return
+                { fresh = []; havocs = []; instantiated = new_body; agreements = [] }
           | Unfold ->
               bind_existentials ~loc ~prefix:WitnessComputation.fallback_prefix
                 ~user_binds:user_exist_binds_renam_map new_body
@@ -727,17 +731,19 @@ and rewrite_use (unfolded : unfolded list) (stmt : Stmt.t) (use_desc : Stmt.use_
         in
 
         (* The out-parameters are bound without the fallbacks, which may not fit any more. *)
+        let quantified = Stmt.quantify_use ~loc use_desc.use_quantifier in
         let body_fold_expr, body_bind_expr, body_unfold_expr =
           let exhale_expr = Expr.supply_witnesses fallback_renam_map new_body in
           let bind_expr = Expr.supply_witnesses user_witness_renam_map new_body in
-          (exhale_expr, bind_expr, bound.instantiated)
+          (quantified exhale_expr, bind_expr, quantified bound.instantiated)
         in
 
         (* The instance as written: its arguments are the caller's own expressions, to
              which the predicate's parameters do not apply. *)
         let pred_expr =
-          Expr.mk_app ~loc ~typ:Type.perm (Expr.Var use_desc.use_name)
-            (use_desc.use_args @ new_dropped_args_exprs)
+          quantified
+            (Expr.mk_app ~loc ~typ:Type.perm (Expr.Var use_desc.use_name)
+               (use_desc.use_args @ new_dropped_args_exprs))
         in
 
         let new_stmt =
@@ -823,9 +829,16 @@ and rewrite_use (unfolded : unfolded list) (stmt : Stmt.t) (use_desc : Stmt.use_
               | [] -> Stmt.mk_block_stmt ~loc [ exhale_stmt; inhale_stmt ]
               | _ -> Stmt.mk_block_stmt ~loc [ bind_stmt; exhale_stmt; inhale_stmt ])
         in
+        (* Merged with its neighbors, a quantified transfer would leave no heap version for
+           the terms that instantiate it to be about. *)
+        let new_stmt =
+          if Option.is_none use_desc.use_quantifier then new_stmt
+          else Stmt.mk_block_stmt ~loc ~kind:Isolated [ new_stmt ]
+        in
         (* A fold closes the instance, and an unfold opens it, with its bindings. *)
         let after =
           match use_desc.use_kind with
+          | _ when Option.is_some use_desc.use_quantifier -> unfolded
           | Fold -> others
           | Unfold ->
               (* The fallback variables, also of the existentials the user binds, whose

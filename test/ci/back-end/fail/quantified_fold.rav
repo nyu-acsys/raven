@@ -1,0 +1,44 @@
+// What a fold or unfold under a quantifier does not prove.
+
+field f: Int
+
+pred q(x: Ref, v: Int) {
+  own(x.f, v) && 0 <= v
+}
+
+pred half(x: Ref) {
+  own(x.f, 0, 0.5)
+}
+
+proc body_missing(s: Set[Ref], m: Map[Ref, Int])
+  requires forall x: Ref :: x in s ==> own(x.f, m[x])
+{
+  fold forall x: Ref :: x in s ==> q(x, m[x]);
+}
+
+proc instance_missing(s: Set[Ref], t: Set[Ref])
+  requires forall x: Ref :: x in s ==> q(x, 0)
+{
+  unfold forall x: Ref :: x in t ==> q(x, 0);
+}
+
+proc same_instance_twice(x: Ref, s: Set[Int])
+  requires half(x)
+{
+  unfold forall i: Int :: i in s ==> half(x);
+}
+
+proc gone(s: Set[Ref], y: Ref)
+  requires y in s && (forall x: Ref :: x in s ==> q(x, 0))
+{
+  unfold forall x: Ref :: x in s ==> q(x, 0);
+  assert q(y, 0);
+}
+
+proc not_false(s: Set[Ref])
+  requires forall x: Ref :: x in s ==> q(x, 0)
+{
+  unfold forall x: Ref :: x in s ==> q(x, 0);
+  fold forall x: Ref :: x in s ==> q(x, 0);
+  assert false;
+}
