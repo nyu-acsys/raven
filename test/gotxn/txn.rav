@@ -78,6 +78,14 @@ interface TxnClient {
     requires forall a: Int :: a in s ==> ex(a, mc[a]) && lent(a, mc[a], mg[a])
     ensures forall a: Int :: a in s ==> ex(a, mc[a]) && lent(a, mc[a], mg[a])
     ensures facts(s, mc, mg)
+
+  // What the resources of the object a tell a client that has `asks(a)`.
+  pred asks(a: Int)
+  func tells(a: Int, v: Int, g: G) returns (r: Bool)
+
+  lemma check(a: Int, v: Int, g: G)
+    requires asks(a) && ex(a, v) && lent(a, v, g)
+    ensures ex(a, v) && lent(a, v, g) && tells(a, v, g)
 }
 
 // The objects' crash borrows, and the locks' resources: Perennial's twophase_crash_inv
@@ -224,6 +232,22 @@ module Blocks[K: KindSchema, C: TxnClient] : AddrResource {
       with {
       fold access(e, a, mc[a], mg[a]);
     }
+  }
+
+  // What the object a's resources tell the client, from its borrow.
+  lemma peek(e: Ref, a: Int, v: Int, g: C.G)
+    requires bor(e) && covered(a) && access(e, a, v, g) && C.asks(a)
+    ensures access(e, a, v, g) && C.tells(a, v, g)
+    opens bor(e)
+  {
+    unfold access(e, a, v, g);
+    unfold bor(e)[ghost val o := o, ghost val vm := vm, ghost val gm := gm];
+    assert !o[a] && vm[a] == v && gm[a] == g;
+    unfold contents(a, v, g);
+    C.check(a, v, g);
+    fold contents(a, v, g);
+    fold bor(e)[o := o, vm := vm, gm := gm];
+    fold access(e, a, v, g);
   }
 
   // Lends the borrows of the objects ks to the caller.
@@ -575,6 +599,20 @@ module Txn[K: KindSchema, C: TxnClient] {
     }
   }
 
+  // What the resources of an object the transaction holds tell the client.
+  lemma peek(t: Ref, a: Int, implicit ghost l: Ref, implicit ghost sh: Map[Int, Ref],
+             implicit ghost e: Ref, implicit ghost s: Set[Int],
+             implicit ghost mc: Map[Int, Int], implicit ghost mm: Map[Int, Int],
+             implicit ghost mg: Map[Int, C.G])
+    requires txn(t, l, sh, e, s, mc, mm, mg) && a in s && C.asks(a)
+    ensures txn(t, l, sh, e, s, mc, mm, mg) && C.tells(a, mc[a], mg[a])
+    opens B.bor(_)
+  {
+    unfold locks_rep(t, sh, e, s, mc, mg)[ghost val h := h];
+    B.peek(e, a, mc[a], mg[a]);
+    fold locks_rep(t, sh, e, s, mc, mg)[h := h];
+  }
+
   // ReadBuf of an object the transaction holds: a miss reads it under its borrow.
   proc read_buf_no_acquire(t: Ref, blkno: Int, off: Int, sz: Int, implicit ghost l: Ref,
                            implicit ghost sh: Map[Int, Ref], implicit ghost e: Ref,
@@ -919,6 +957,17 @@ module Nats : TxnClient {
 
   func facts(s: Set[Int], mc: Map[Int, Int], mg: Map[Int, G]) returns (r: Bool) {
     forall a: Int :: {mc[a]} a in s ==> 0 <= mc[a]
+  }
+
+  pred asks(a: Int) {
+    true
+  }
+
+  func tells(a: Int, v: Int, g: G) returns (r: Bool) {
+    true
+  }
+
+  lemma check(a: Int, v: Int, g: G) {
   }
 
   lemma learn(s: Set[Int], mc: Map[Int, Int], mg: Map[Int, G]) {

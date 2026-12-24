@@ -42,6 +42,10 @@ module ObjBytes[K: KindSchema] {
       obj(o) && 8 <= kind(blkof(o)) && Seq.length(s) * 8 == kind(blkof(o)) &&
       (forall i: Int :: {s[i]} 0 <= i && i < Seq.length(s) ==> 0 <= s[i] && s[i] < 256) ==>
         fits(of_bytes(s), o) && obj_bytes(of_bytes(s), o) == s
+
+  free lemma obj_bytes_0(o: Int)
+    requires obj(o) && 8 <= kind(blkof(o))
+    ensures obj_bytes(0, o) == Bytes.repeat(0, kind(blkof(o)) / 8)
 }
 
 // DaisyNFS's Kinds: an object of kind k has 2^k bits, for k = 0 or 3 <= k <= 15.
@@ -271,6 +275,18 @@ module JrnlSpec[K: KindSchema, C: TxnClient] {
     fold txn_core(tx, l, sh, e, t1);
   }
 
+  // What the resources of the object o, which the transaction holds, tell the client.
+  lemma peek(tx: Ref, o: Int, implicit ghost l: Ref, implicit ghost sh: Map[Int, Ref],
+             implicit ghost e: Ref, implicit ghost t: TS)
+    requires txn_rep(tx, l, sh, e, t) && o in t.s && C.asks(o)
+    ensures txn_rep(tx, l, sh, e, t) && C.tells(o, t.mc[o], t.mg[o])
+    opens T.B.bor(_)
+  {
+    unfold txn_core(tx, l, sh, e, t)[ghost val r := r];
+    T.peek(r, o, l, sh, e, t.s, t.mc, t.mm, t.mg);
+    fold txn_core(tx, l, sh, e, t)[r := r];
+  }
+
   // Write: the bytes d to the object at a, which takes them from bs.
   proc write(tx: Ref, a: Addr, bs: Ref, implicit ghost d: Seq[Int], implicit ghost l: Ref,
              implicit ghost sh: Map[Int, Ref], implicit ghost e: Ref, implicit ghost t: TS)
@@ -404,6 +420,17 @@ module Anything : TxnClient {
 
   func facts(s: Set[Int], mc: Map[Int, Int], mg: Map[Int, G]) returns (r: Bool) {
     true
+  }
+
+  pred asks(a: Int) {
+    true
+  }
+
+  func tells(a: Int, v: Int, g: G) returns (r: Bool) {
+    true
+  }
+
+  lemma check(a: Int, v: Int, g: G) {
   }
 
   lemma learn(s: Set[Int], mc: Map[Int, Int], mg: Map[Int, G]) {

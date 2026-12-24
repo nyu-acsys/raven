@@ -7,7 +7,6 @@
 // open.
 //
 // Not modeled: the allocator's print of "inode allocator returned used inode".
-// Not yet ported: Init and Recover.
 
 include "byte_fs.rav"
 include "nfs.rav"
@@ -22,6 +21,9 @@ module TypedContent[O: FileContent] : InodeContent {
     iv.meta.attrs.ty == Inodes.invalid_type
       ? FileData.bytes_of(iv, bm) == []
       : O.ok(iv.meta.attrs.ty, FileData.bytes_of(iv, bm))
+  }
+
+  lemma ok_zero(bm: Map[Int, Seq[Int]]) {
   }
 }
 
@@ -97,6 +99,124 @@ module TypedFs[O: FileContent] {
     unfold tfs_inv(t, fs, a);
     a1 := t.ialloc;
     fold tfs_inv(t, fs, a);
+  }
+
+  // The file system on fs, with an allocator of the inodes but the root.
+  proc make(fs: Ref, ghost e: F.Env)
+    returns (t: Ref, a: Ref, ghost g: Env)
+    requires F.is_fs(fs, e)
+    ensures is_tfs(t, g) && g == env(fs, e, a)
+    opens A.alloc_lock(_, _), tfs_inv(_, _, _)
+  {
+    assert forall n: Int :: {AnyNum.p(n)} 0 < n && n < nr_inodes ==> AnyNum.p(n)
+      requires true
+      with {
+      fold AnyNum.p(n);
+    }
+    a := A.mk_max_alloc(nr_inodes);
+    A.mark_used(a, 1, nr_inodes / 8);
+    t := new(bfs: fs, ialloc: a);
+    fold tfs_inv(t, fs, a);
+    g := env(fs, e, a);
+  }
+
+  // Init, on a zero disk of num_blks blocks.
+  proc init(num_blks: Int)
+    returns (ok: Bool, t: Ref, ghost g: Env, ghost c: Ref, ghost m: Map[Int, FsHist.V])
+    requires F.zero_disk() && Machine.is_u64(num_blks)
+    ensures is_tfs(t, g) && F.mounted(g.e, c)
+    ensures ok ==> FsHist.formatted() && FsHist.may(g.e.q, Option.some(m)) &&
+      FsHist.empty(m)
+    crashes F.disk()
+    opens Circ.circ_inv(_), F.JWal.wal_inv(_), F.JWal.lock_inv(_), F.J.T.B.bor(_),
+      FsHist.hist_inv(_), F.A.alloc_lock(_, _), F.J.jrnl_inv(_, _, _, _),
+      F.J.Obj.is_obj(_, _), F.BClient.step, F.J.T.Locks.shard_inv(_, _, _),
+      F.J.T.log_inv(_, _, _, _), A.alloc_lock(_, _), tfs_inv(_, _, _)
+  {
+    var fs: Ref;
+    ghost var e: F.Env;
+    ok, fs, e, c, m := F.init(num_blks);
+    crash with {
+      crash from F.JWal.wal_inv(e.w)[WalSpec.wkey];
+      crash from Circ.circ_inv(c);
+      crash from F.J.T.B.bor(e.b);
+      crash from FsHist.hist_inv(e.q);
+      fold F.disk();
+    }
+    var a: Ref;
+    t, a, g := make(fs, e);
+  }
+
+  // Recover: also the inode allocator learns the allocated inodes.
+  recovery proc recover()
+    returns (t: Ref, ghost g: Env, ghost c: Ref)
+    requires F.disk() && FsHist.formatted()
+    ensures is_tfs(t, g) && F.mounted(g.e, c) && FsHist.may(g.e.q, Option.none)
+    crashes F.disk() && FsHist.formatted()
+    opens Circ.circ_inv(_), F.JWal.wal_inv(_), F.JWal.lock_inv(_), F.J.T.B.bor(_),
+      FsHist.hist_inv(_), F.A.alloc_lock(_, _), F.J.jrnl_inv(_, _, _, _),
+      F.J.Obj.is_obj(_, _), F.BClient.step, F.J.T.Locks.shard_inv(_, _, _),
+      F.J.T.log_inv(_, _, _, _), A.alloc_lock(_, _), tfs_inv(_, _, _),
+      F.fs_inv(_, _, _, _)
+  {
+    var fs: Ref;
+    ghost var e: F.Env;
+    fs, e, c := F.recover();
+    crash with {
+      crash from F.JWal.wal_inv(e.w)[WalSpec.wkey];
+      crash from Circ.circ_inv(c);
+      crash from F.J.T.B.bor(e.b);
+      crash from FsHist.hist_inv(e.q);
+      fold F.disk();
+    }
+    var a: Ref;
+    t, a, g := make(fs, e);
+    recover_ialloc(fs, a, e);
+  }
+
+  // Marks the allocated inodes as used.
+  proc recover_ialloc(fs: Ref, a: Ref, ghost e: F.Env)
+    requires F.is_fs(fs, e) && A.alloc_lock(a, nr_inodes / 8)
+    requires FsHist.hist_inv(e.q) && FsHist.may(e.q, Option.none)
+    opens F.is_fs(fs, e), FsHist.hist_inv(e.q), F.BClient.step, F.J.T.B.bor(_),
+      F.J.T.Locks.shard_inv(_, _, _), A.alloc_lock(_, _)
+  {
+    FsKinds.super_size();
+    var tx: Ref;
+    ghost var h: Ref;
+    tx, h := F.begin(fs, e);
+    ghost var o: Set[Int] := {};
+    ghost var v: Map[Int, FsHist.V];
+    var ino: Int := 1;
+    while (ino < nr_inodes)
+      invariant F.is_fs(fs, e) && A.alloc_lock(a, nr_inodes / 8)
+      invariant F.txn(tx, e, h, o) && 1 <= ino && ino <= nr_inodes
+      invariant forall k: Int :: {v[k]} ino_ok(k) && inode_id(k) in o ==> k < ino
+      invariant forall k: Int :: {v[k]} ino_ok(k) && inode_id(k) in o ==>
+        F.found(h, k, v[k]) && F.closed(h, k, v[k].viv, v[k].vbm, v[k].vus)
+    {
+      var i: Ref;
+      ghost var iv: Inodes.Inode;
+      ghost var bm: Map[Int, Seq[Int]];
+      ghost var us: Set[Int];
+      ghost val o0: Set[Int] := o;
+      ghost val v0: Map[Int, FsHist.V] := v;
+      assert !(inode_id(ino) in o) with {
+        if (inode_id(ino) in o) { assert v[ino] == v[ino]; }
+      }
+      i, iv, bm, us := F.get_inode(fs, tx, ino, e, h, o);
+      o := o ++ {inode_id(ino)};
+      v := v[ino := FsHist.mk_v(iv, bm, us)];
+      val ty0: InodeType := MemInodes.ty(i);
+      F.finish_inode_readonly(ino, tx, e, h, o, iv, bm, us);
+      if (ty0 != invalid_type) {
+        A.mark_used(a, ino, nr_inodes / 8);
+      }
+      ino := ino + 1;
+    }
+    FsHist.since_0(e.q);
+    val ok: Bool := F.commit(fs, tx, v, v, Option.none, e, h, o, 0);
+    FsKinds.expect(ok);
   }
 
   // startInode: opens the inode ino, if it is allocated, with the view it was closed

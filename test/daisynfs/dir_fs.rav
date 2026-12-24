@@ -5,7 +5,7 @@
 // transaction found and what it leaves to the files of the whole file system.
 //
 // Not modeled: the prints of invalid names and of files that exist already.
-// Not yet ported: that the root is a directory, and Init and Recover.
+// Not yet ported: that the root is a directory.
 
 include "mem_dirent.rav"
 
@@ -523,14 +523,27 @@ module DirFs {
     i := null;
     ino := TypedFs.alloc_ino(t);
     if (ino != 0) {
-      ghost var o0: Set[Int];
-      ghost var st0: View;
-      ghost var st1: View;
-      o0, st0 := take(ino);
-      o := o0 ++ {inode_id(ino)};
-      ok, i, st, st1 := TypedFs.alloc_inode(t, tx, ino, ty1, h, o0, g, st0);
-      {! if (ok) { see(ino, tx, g.e, h, m, o0, st0, st1); } !}
+      ok, i, st, o := alloc_inode_at(t, tx, ino, ty1);
     }
+  }
+
+  // Opens the inode ino, and gives it the type ty1 if it is unallocated.
+  proc alloc_inode_at(t: Ref, tx: Ref, ino: Int, ty1: InodeType, implicit ghost h: Ref,
+      implicit ghost m: Files, implicit ghost g: Env)
+    returns (ok: Bool, i: Ref, implicit ghost st: View, implicit ghost o: Set[Int])
+    requires is_tfs(t, g) && txn(tx, g.e, h, m) && ino_ok(ino) && ty1 != invalid_type
+    ensures ok ? txn_open(tx, g.e, h, o, with_file(m, ino, no_file), ino) &&
+                 valid_ino(h, ino, i, st)
+               : failed(tx, g.e, h)
+    ensures ok ==> finds(m, ino, no_file) && ty(st) == ty1 && file_data(st) == []
+  {
+    ghost var o0: Set[Int];
+    ghost var st0: View;
+    ghost var st1: View;
+    o0, st0 := take(ino);
+    o := o0 ++ {inode_id(ino)};
+    ok, i, st, st1 := TypedFs.alloc_inode(t, tx, ino, ty1, h, o0, g, st0);
+    {! if (ok) { see(ino, tx, g.e, h, m, o0, st0, st1); } !}
   }
 
   // allocFile: a new file of sz zeros, with attributes a, in no directory.
@@ -795,8 +808,7 @@ module DirFs {
     a := setattr_attributes(s1, Inodes.attrs_zero_dir);
   }
 
-  // allocDir, with writeEmptyDirToFs: a new empty directory, with attributes a, in no
-  // directory.
+  // allocDir: a new empty directory, with attributes a, in no directory.
   proc alloc_dir(t: Ref, tx: Ref, a: Attrs, implicit ghost h: Ref,
       implicit ghost m: Files, implicit ghost g: Env)
     returns (ok: Bool, ino: Int)
@@ -814,15 +826,32 @@ module DirFs {
     found, ino, i, st, o := alloc_inode(t, tx, dir_type);
     ok := false;
     if (found) {
-      val bs: Ref := Bytes.new_bytes(4096);
-      ok, st := TypedFs.write(t, tx, ino, i, 0, bs);
-      if (ok) {
-        assert file_data(st) == Bytes.repeat(0, 4096);
-        DirEntries.zero_dir();
-        st := TypedFs.set_attrs(ino, i, a);
-        st := TypedFs.finish_inode(t, tx, ino, i);
-        close(ino);
-      }
+      ok := write_empty_dir(t, tx, ino, i, a);
+    }
+  }
+
+  // writeEmptyDirToFs: the opened inode ino, just allocated, becomes an empty directory
+  // with attributes a, and is closed.
+  proc write_empty_dir(t: Ref, tx: Ref, ino: Int, i: Ref, a: Attrs, implicit ghost h: Ref,
+      implicit ghost m: Files, implicit ghost g: Env, implicit ghost o: Set[Int],
+      implicit ghost st: View)
+    returns (ok: Bool)
+    requires is_tfs(t, g) && txn_open(tx, g.e, h, o, m, ino) && valid_ino(h, ino, i, st)
+    requires ino_ok(ino) && ty(st) == dir_type && file_data(st) == []
+    requires Inodes.attrs_valid(a) && a.ty == dir_type
+    ensures ok
+      ? txn(tx, g.e, h, put(m, ino, no_file, dir_file(DirEntries.empty_dir, a)))
+      : failed(tx, g.e, h)
+  {
+    ghost var st1: View;
+    val bs: Ref := Bytes.new_bytes(4096);
+    ok, st1 := TypedFs.write(t, tx, ino, i, 0, bs);
+    if (ok) {
+      assert file_data(st1) == Bytes.repeat(0, 4096);
+      DirEntries.zero_dir();
+      st1 := TypedFs.set_attrs(ino, i, a);
+      st1 := TypedFs.finish_inode(t, tx, ino, i);
+      close(ino);
     }
   }
 
@@ -1565,6 +1594,11 @@ module DirFs {
     file_of(IndFs.view(v.viv, v.vbm, v.vus, true))
   }
 
+  // The files of the inodes m.
+  func files_of(m: Map[Int, FsHist.V]) returns (fs: Map[Int, File]) {
+    { ino: Int :: file_val(m[inode_id(ino)]) }
+  }
+
   // The n-th commit of the file system took its files from fs to fs1.
   pred committed(n: Int, fs: Map[Int, File], fs1: Map[Int, File]) {
     exists x: FsHist.Entry :: FsHist.logged(x) && x.n == n &&
@@ -1583,15 +1617,19 @@ module DirFs {
 
   // What HandleResult does if there is no error: commits the transaction, which has seen
   // m. It runs after the k commits that the caller knows of.
-  proc commit(t: Ref, tx: Ref, implicit ghost h: Ref, implicit ghost m: Files,
-      implicit ghost g: Env, implicit ghost k: Int)
+  proc commit(t: Ref, tx: Ref, ghost w: Option[Map[Int, FsHist.V]],
+      implicit ghost h: Ref, implicit ghost m: Files, implicit ghost g: Env,
+      implicit ghost k: Int)
     returns (ok: Bool, implicit ghost n: Int, implicit ghost fs: Map[Int, File],
-             implicit ghost fs1: Map[Int, File])
-    requires is_tfs(t, g) && FsHist.hist_inv(g.e.b) && txn(tx, g.e, h, m)
-    requires FsHist.since(k)
+             implicit ghost fs1: Map[Int, File],
+             implicit ghost w1: Option[Map[Int, FsHist.V]])
+    requires is_tfs(t, g) && FsHist.hist_inv(g.e.q) && txn(tx, g.e, h, m)
+    requires FsHist.since(k) && FsHist.may(g.e.q, w)
     ensures ok ==> committed(n, fs, fs1) && ran(m, fs, fs1) && k <= n &&
       FsHist.since(n + 1)
-    opens is_tfs(t, g), FsHist.hist_inv(g.e.b), F.BClient.step, F.J.T.B.bor(_),
+    ensures ok ==> FsHist.may(g.e.q, w1) && (w is none ? w1 == w
+      : w1 is some && fs == files_of(w.value) && fs1 == files_of(w1.value))
+    opens is_tfs(t, g), FsHist.hist_inv(g.e.q), F.BClient.step, F.J.T.B.bor(_),
       F.J.T.Locks.shard_inv(_, _, _)
   {
     ghost var o: Set[Int];
@@ -1620,12 +1658,17 @@ module DirFs {
       unfold closed(h, ino, s1[ino]);
     }
     val bfs: Ref := TypedFs.get_bfs(t, g.fs, g.a);
-    ok, n := F.commit(bfs, tx, v0, v1, g.e, h, o, k);
+    ok, n, w1 := F.commit(bfs, tx, v0, v1, w, g.e, h, o, k);
     {!
       if (ok) {
-        unfold F.committed(n, o, v0, v1)[ghost val x := x];
-        fs := { ino: Int :: file_val(x.pre[inode_id(ino)]) };
-        fs1 := { ino: Int :: file_val(x.post[inode_id(ino)]) };
+        ghost var x: FsHist.Entry;
+        if (w is some) {
+          x := FsHist.entry(n, w.value, w1.value);
+        } else {
+          unfold F.committed(n, o, v0, v1)[x := x];
+        }
+        fs := files_of(x.pre);
+        fs1 := files_of(x.post);
         fold committed(n, fs, fs1)[x := x];
         assert ran(m, fs, fs1);
       }
@@ -1637,5 +1680,137 @@ module DirFs {
     requires failed(tx, e, h)
   {
     F.abort(tx);
+  }
+
+  // createRootDir. Dafny allocates the root without checking that its inode is
+  // unallocated, which it knows of a new disk; here the check fails if it is not.
+  proc create_root_dir(t: Ref, tx: Ref, a: Attrs, implicit ghost h: Ref,
+      implicit ghost m: Files, implicit ghost g: Env)
+    returns (ok: Bool)
+    requires is_tfs(t, g) && txn(tx, g.e, h, m)
+    requires Inodes.attrs_valid(a) && a.ty == dir_type
+    ensures ok
+      ? txn(tx, g.e, h, update(m, root_ino, no_file, dir_file(DirEntries.empty_dir, a)))
+      : failed(tx, g.e, h)
+    ensures ok ==> finds(m, root_ino, no_file)
+  {
+    var i: Ref;
+    ghost var st: View;
+    ghost var o: Set[Int];
+    var found: Bool;
+    found, i, st, o := alloc_inode_at(t, tx, root_ino, dir_type);
+    ok := false;
+    if (found) {
+      ok := write_empty_dir(t, tx, root_ino, i, a);
+    }
+  }
+
+  // RootAttrs
+  proc root_attrs(uid: Int, gid: Int)
+    returns (a: Attrs)
+    requires Machine.is_u32(uid) && Machine.is_u32(gid)
+    ensures has_root_attrs(a, uid, gid) && Inodes.attrs_valid(a)
+  {
+    val mtime: NfsTime := server_time();
+    a := Inodes.mk_attrs(dir_type, 511, uid, gid, mtime);
+  }
+
+  // New's transaction, by the only user of a file system with zero inodes v.
+  proc make_root(t: Ref, a: Attrs, ghost g: Env, ghost v: Map[Int, FsHist.V])
+    returns (ok: Bool, ghost n: Int, ghost fs: Map[Int, File], ghost fs1: Map[Int, File])
+    requires is_tfs(t, g) && FsHist.hist_inv(g.e.q)
+    requires FsHist.may(g.e.q, Option.some(v)) && FsHist.empty(v)
+    requires Inodes.attrs_valid(a) && a.ty == dir_type
+    ensures ok ==> FsHist.may(g.e.q, Option.none) &&
+      committed(n, fs, fs1) && FsHist.since(n + 1) && only_root(fs1, a)
+    opens is_tfs(t, g), FsHist.hist_inv(g.e.q), F.BClient.step, F.J.T.B.bor(_),
+      F.J.T.Locks.shard_inv(_, _, _)
+  {
+    var tx: Ref;
+    ghost var h: Ref;
+    tx, h := begin(t);
+    ok := false;
+    val made: Bool := create_root_dir(t, tx, a);
+    if (made) {
+      FsHist.since_0(g.e.q);
+      ghost var v1: Option[Map[Int, FsHist.V]];
+      ok, n, fs, fs1, v1 := commit(t, tx, Option.some(v));
+      {!
+        if (ok) {
+          FsHist.share(g.e.q, v1.value);
+          empty_files(v);
+        }
+      !}
+    }
+  }
+
+  // The only file is an empty root directory with attributes a.
+  func only_root(fs: Map[Int, File], a: Attrs) returns (r: Bool) {
+    forall ino: Int :: {fs[ino]} ino_ok(ino) ==>
+      fs[ino] == (ino == root_ino ? dir_file(DirEntries.empty_dir, a) : no_file)
+  }
+
+  // New: makes a file system on a zero disk of num_blks blocks, whose only file is an
+  // empty root directory with attributes a.
+  proc new_fs(num_blks: Int, uid: Int, gid: Int)
+    returns (r: Option[Ref], ghost g: Env, ghost c: Ref, ghost a: Attrs, ghost n: Int,
+             ghost fs: Map[Int, File], ghost fs1: Map[Int, File])
+    requires F.zero_disk() && is_u64(num_blks)
+    requires Machine.is_u32(uid) && Machine.is_u32(gid)
+    ensures F.mounted(g.e, c)
+    ensures r is some ==> is_tfs(r.value, g) && FsHist.may(g.e.q, Option.none) &&
+      FsHist.formatted() && has_root_attrs(a, uid, gid) &&
+      committed(n, fs, fs1) && FsHist.since(n + 1) && only_root(fs1, a)
+    crashes F.disk()
+    opens Circ.circ_inv(_), F.JWal.wal_inv(_), F.JWal.lock_inv(_), F.J.T.B.bor(_),
+      FsHist.hist_inv(_), F.A.alloc_lock(_, _), F.J.jrnl_inv(_, _, _, _),
+      F.J.Obj.is_obj(_, _), F.BClient.step, F.J.T.Locks.shard_inv(_, _, _),
+      F.J.T.log_inv(_, _, _, _), TypedFs.A.alloc_lock(_, _), TypedFs.tfs_inv(_, _, _),
+      F.fs_inv(_, _, _, _)
+  {
+    var t: Ref;
+    var ok: Bool;
+    ghost var v: Map[Int, FsHist.V];
+    ok, t, g, c, v := TypedFs.init(num_blks);
+    crash with {
+      crash from F.JWal.wal_inv(g.e.w)[WalSpec.wkey];
+      crash from Circ.circ_inv(c);
+      crash from F.J.T.B.bor(g.e.b);
+      crash from FsHist.hist_inv(g.e.q);
+      fold F.disk();
+    }
+    r := Option.none;
+    if (ok) {
+      val attrs: Attrs := root_attrs(uid, gid);
+      a := attrs;
+      var made: Bool;
+      crash with {
+        crash from F.JWal.wal_inv(g.e.w)[WalSpec.wkey];
+        crash from Circ.circ_inv(c);
+        crash from F.J.T.B.bor(g.e.b);
+        crash from FsHist.hist_inv(g.e.q);
+        fold F.disk();
+      }
+      made, n, fs, fs1 := make_root(t, attrs, g, v);
+      if (made) {
+        r := Option.some(t);
+      }
+    }
+  }
+
+  // The zero inodes are no files.
+  lemma empty_files(m: Map[Int, FsHist.V])
+    requires FsHist.empty(m)
+    ensures forall ino: Int :: {files_of(m)[ino]} ino_ok(ino) ==>
+      files_of(m)[ino] == no_file
+  {
+    assert forall ino: Int :: {files_of(m)[ino]} ino_ok(ino) ==>
+      files_of(m)[ino] == no_file
+      with {
+      if (ino_ok(ino)) {
+        FsState.inode_obj(ino);
+        assert m[inode_id(ino)] == FsHist.v_zero();
+      }
+    }
   }
 }

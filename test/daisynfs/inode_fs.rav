@@ -7,7 +7,6 @@
 // Not modeled: the ghost bookkeeping of cur_inode and of the exception block, which the
 // views make unnecessary, and the allocator's print of "block allocator returned used
 // block".
-// Not yet ported: Init and Recover.
 
 include "fs_client.rav"
 include "../gotxn/alloc.rav"
@@ -23,6 +22,7 @@ module InodeFs[O: InodeContent] {
   module BClient = BClient[O]
   module J = JrnlSpec[FsKinds, BClient]
   module A = Alloc[AnyNum]
+  module JWal = J.JWal
   import JrnlTypes.Addr
   import JrnlTypes.is_block
   import FsKinds._
@@ -49,8 +49,9 @@ module InodeFs[O: InodeContent] {
   import BClient.St
   import BClient.ino_in
   import BClient.tree_at
-
-  val balloc_max: Int = nr_data_bitmaps * (4096 * 8) - 8
+  import FsState.sup
+  import FsState.balloc_max
+  import FsState.max_ok
 
   field jrnl: Ref
   field balloc: Ref
@@ -61,14 +62,15 @@ module InodeFs[O: InodeContent] {
   }
 
   // The file system's ghost environment: the journal, its log, lock map and WAL, the
-  // allocator and its bound, and the journal's borrows.
+  // allocator and its bound, the journal's borrows, and the history.
   type Env = data {
-    case env(j: Ref, l: Ref, sh: Map[Int, Ref], w: Ref, a: Ref, max: Int, b: Ref)
+    case env(j: Ref, l: Ref, sh: Map[Int, Ref], w: Ref, a: Ref, max: Int, b: Ref,
+             q: Ref)
   }
 
   inline pred is_fs(fs: Ref, e: Env) {
     fs_inv(fs, e.j, e.a, e.max) && is_jrnl(e.j, e.l, e.sh, e.b, e.w) &&
-    A.alloc_lock(e.a, e.max / 8) && 0 < e.max && e.max <= balloc_max && e.max % 8 == 0
+    A.alloc_lock(e.a, e.max / 8) && max_ok(e.max)
   }
 
   // The views of the inodes: half of each opened one, of those in o.
@@ -107,7 +109,7 @@ module InodeFs[O: InodeContent] {
     exists t: TS, c: St ::
       txn_rep(tx, e.l, e.sh, e.b, t) && cstate(e.b, h, c) &&
       c.s == t.s && c.mc == t.mc && c.mm == t.mm && c.mg == t.mg &&
-      views(h, o, t.mm, c.us1, c.bm1) && founds(h, o, t) &&
+      views(h, o, t.mm, c.us1, c.bm1) && founds(h, o, t) && !(sup() in t.s) &&
       (forall a: Int :: {ino_in(t.s, a)} ino_in(t.s, a) ==> a in o) &&
       (forall a: Int :: {a in o} a in o ==> ino_in(t.s, a) && v_ok(a, t.mm[a]))
   }
@@ -195,9 +197,7 @@ module InodeFs[O: InodeContent] {
     ghost var t: TS;
     tx, t := J.begin(jr, e.l, e.sh, e.b);
     h := BCells.new_tokens();
-    ghost val c: St := BClient.st(t.s, t.mc, t.mm, t.mg, { a: Int :: {} },
-      { a: Int :: { q: Int :: [] } }, { b: Int :: [] }, {}, { b: Int :: 0 },
-      { b: Int :: [] });
+    ghost val c: St := st0(t);
     BClient.start(e.b, h, c);
     fold txn(tx, e, h, {})[t := t, c := c];
   }
@@ -549,20 +549,33 @@ module InodeFs[O: InodeContent] {
          x.post[inode_id(ino)] == x.pre[inode_id(ino)])
   }
 
+  // The inodes o, and no others, went from v0 to v1 between the states m and m1.
+  func became(o: Set[Int], v0: Map[Int, V], v1: Map[Int, V], m: Map[Int, V],
+              m1: Map[Int, V]) returns (r: Bool)
+  {
+    forall ino: Int :: {inode_id(ino)} {v1[ino]} ino_ok(ino) ==>
+      (inode_id(ino) in o ? m[inode_id(ino)] == v0[ino] && m1[inode_id(ino)] == v1[ino]
+                          : m1[inode_id(ino)] == m[inode_id(ino)])
+  }
+
   // Commit, with all inodes closed: they were v0 and are v1. It is after the k commits
   // that the caller knows of.
   proc commit(fs: Ref, tx: Ref, ghost v0: Map[Int, V], ghost v1: Map[Int, V],
+              ghost w: Option[Map[Int, V]],
               implicit ghost e: Env, implicit ghost h: Ref, implicit ghost o: Set[Int],
               implicit ghost k: Int)
-    returns (ok: Bool, implicit ghost n: Int)
-    requires is_fs(fs, e) && FsHist.hist_inv(e.b) && txn(tx, e, h, o)
-    requires FsHist.since(k)
+    returns (ok: Bool, implicit ghost n: Int, implicit ghost w1: Option[Map[Int, V]])
+    requires is_fs(fs, e) && FsHist.hist_inv(e.q) && txn(tx, e, h, o)
+    requires FsHist.since(k) && FsHist.may(e.q, w)
     requires forall ino: Int :: {v0[ino]} ino_ok(ino) && inode_id(ino) in o ==>
       found(h, ino, v0[ino])
     requires forall ino: Int :: {v1[ino]} ino_ok(ino) && inode_id(ino) in o ==>
       closed(h, ino, v1[ino].viv, v1[ino].vbm, v1[ino].vus)
     ensures ok ==> committed(n, o, v0, v1) && k <= n && FsHist.since(n + 1)
-    opens is_fs(fs, e), FsHist.hist_inv(e.b), BClient.step, J.T.B.bor(_),
+    ensures ok ==> FsHist.may(e.q, w1) && (w is none ? w1 == w
+      : w1 is some && became(o, v0, v1, w.value, w1.value) &&
+        FsHist.logged(FsHist.entry(n, w.value, w1.value)))
+    opens is_fs(fs, e), FsHist.hist_inv(e.q), BClient.step, J.T.B.bor(_),
       J.T.Locks.shard_inv(_, _, _)
   {
     unfold txn(tx, e, h, o)[ghost val t := t, ghost val c := c];
@@ -591,13 +604,14 @@ module InodeFs[O: InodeContent] {
       reveal tree_at;
       reveal v_ok;
     }
-    ghost val p: BClient.P := BClient.par(c, k);
+    ghost val p: BClient.P := BClient.par(c, k, e.q, w);
     fold BClient.step(e.b, p, t.s, t.mc, t.mm, t.mg)[h := h];
     ok := J.commit(tx, true, e.l, e.sh, e.b, t, e.w, p);
     {!
       if (ok) {
         unfold BClient.done(e.b, p, t.s, t.mc, t.mm, t.mg)[ghost val x := x];
         n := x.n;
+        w1 := w is none ? w : Option.some(x.post);
         assert forall ino: Int :: {inode_id(ino)} ino_ok(ino) && !(inode_id(ino) in o) ==>
           x.post[inode_id(ino)] == x.pre[inode_id(ino)]
           with {
@@ -607,6 +621,449 @@ module InodeFs[O: InodeContent] {
         fold committed(n, o, v0, v1)[x := x];
       }
     !}
+  }
+
+  // The disk, as a crash leaves it, and with the last committed state m.
+  durable pred disk() {
+    objs() && FsHist.hist()
+  }
+
+  durable pred disk_at(m: Map[Int, V]) {
+    objs() && FsHist.hist_at(m)
+  }
+
+  inline pred objs() {
+    JWal.wal_crash() && Circ.circ_crash() &&
+    (forall a: Int :: J.T.B.covered(a) ==> J.T.B.crash(a))
+  }
+
+  // The crash tokens of the mounted file system.
+  inline pred mounted(e: Env, c: Ref) {
+    own(e.w.WalSpec.ctoks, WalSpec.Keys.set({WalSpec.wkey})) &&
+    Circ.circ_inv(c) && own(c.Circ.ctok, true) &&
+    J.T.B.bor(e.b) && own(e.b.J.T.B.tok, true) &&
+    FsHist.hist_inv(e.q) && own(e.q.FsHist.htok, true)
+  }
+
+  // A disk of zeros, and the durable ghost state before its first use.
+  durable pred zero_disk() {
+    JWal.wal_crash() && Circ.circ_crash() &&
+    (forall a: Int :: J.T.B.covered(a) ==> J.T.Jrnl.dpt(a, 0)) &&
+    (forall b: Int :: {FsGhost.loc(b)}
+       own(FsGhost.loc(b).FsGhost.bv, FsTree.zero_block())) &&
+    (forall a: Int :: {FsHist.cell(a)} own(FsHist.cell(a).FsHist.fv, FsHist.v_zero())) &&
+    own(FsHist.cell(0).FsHist.log, FsHist.Log.full(FsHist.Entries.set({}))) &&
+    own(FsHist.cell(0).FsHist.cnt, FsHist.Count.full(0)) &&
+    own(FsHist.cell(0).FsHist.fm, FsHist.Count.full(0))
+  }
+
+  lemma zero_inode(a: Int, bm: Map[Int, Seq[Int]])
+    requires is_inode_obj(a)
+    ensures inode_of(a, 0) == Inodes.inode_zero && tree_at(a, 0, bm, {})
+  {
+    reveal tree_at;
+    Inodes.zero_encoding();
+    inode_in_data(FsState.ino_of(a));
+    FsState.ObjBytes.obj_bytes_0(a);
+    Inodes.dec_enc(Inodes.inode_zero);
+    O.ok_zero(bm);
+    FsTree.zero_tree(bm);
+  }
+
+  // The values of the objects of a zero disk.
+  lemma zero_objs()
+    ensures forall a: Int :: {inode_of(a, 0)}
+      is_inode_obj(a) ==> inode_of(a, 0) == Inodes.inode_zero
+    ensures forall a: Int, bm: Map[Int, Seq[Int]] :: {tree_at(a, 0, bm, {})}
+      is_inode_obj(a) ==> tree_at(a, 0, bm, {})
+    ensures forall a: Int :: {FsState.ObjBytes.obj_bytes(0, a)}
+      FsState.is_data_obj(a) ==> FsState.ObjBytes.obj_bytes(0, a) == FsTree.zero_block()
+  {
+    assert forall a: Int :: {FsState.ObjBytes.obj_bytes(0, a)}
+      FsState.is_data_obj(a) ==> FsState.ObjBytes.obj_bytes(0, a) == FsTree.zero_block()
+      with {
+      if (FsState.is_data_obj(a)) {
+        datablk_inbounds(FsState.data_bn(a));
+        FsState.ObjBytes.obj_bytes_0(a);
+      }
+    }
+    assert forall a: Int :: {inode_of(a, 0)}
+      is_inode_obj(a) ==> inode_of(a, 0) == Inodes.inode_zero
+      with {
+      if (is_inode_obj(a)) { zero_inode(a, { b: Int :: [] }); }
+    }
+    assert forall a: Int, bm: Map[Int, Seq[Int]] :: {tree_at(a, 0, bm, {})}
+      is_inode_obj(a) ==> tree_at(a, 0, bm, {})
+      with {
+      if (is_inode_obj(a)) { zero_inode(a, bm); }
+    }
+  }
+
+  // The object a of a disk of zeros, with its part of the durable ghost state.
+  durable pred zero_part(a: Int) {
+    J.T.Jrnl.dpt(a, 0) &&
+    (is_inode_obj(a) ==> own(FsHist.cell(a).FsHist.fv, FsHist.v_zero(), 0.5)) &&
+    (FsState.is_data_obj(a) ==>
+       own(FsGhost.loc(FsState.data_bn(a)).FsGhost.bv, FsTree.zero_block(), 1.0 / 3.0)) &&
+    (FsState.is_bit_obj(a) ==>
+       own(FsGhost.loc(FsState.bit_bn(a)).FsGhost.bv, FsTree.zero_block(), 2.0 / 3.0)) &&
+    (a == sup() ==> own(FsHist.cell(0).FsHist.fm, FsHist.Count.full(0)))
+  }
+
+  lemma zero_crash(a: Int)
+    requires J.T.B.covered(a) && zero_part(a)
+    ensures J.T.B.crash(a)
+  {
+    unfold zero_part(a);
+    ghost val g: BClient.G := FsState.mk_g({ b: Int :: [] }, {}, FsTree.zero_block());
+    zero_objs();
+    FsState.sup_apart();
+    FsState.objs_apart(a);
+    fold BClient.ex(a, 0);
+    if (is_inode_obj(a)) { fold BClient.d_ino(a, {}, g.tb); }
+    if (FsState.is_data_obj(a)) {
+      fold BClient.d_dat(FsState.data_bn(a), FsTree.zero_block());
+    }
+    if (FsState.is_bit_obj(a)) {
+      fold BClient.d_bit(FsState.bit_bn(a), FsTree.zero_block());
+    }
+    fold BClient.parts(a, 0, g);
+    fold BClient.value(a, 0, g);
+    fold BClient.format(a, 0);
+    fold BClient.lent(a, 0, g);
+    fold J.T.B.contents(a, 0, g);
+    fold J.T.B.crash(a)[v := 0, g := g];
+  }
+
+  // Splits a disk of zeros into its objects and the history.
+  lemma zero_split(m: Map[Int, V])
+    requires zero_disk() && m == { a: Int :: FsHist.v_zero() }
+    ensures JWal.wal_crash() && Circ.circ_crash() && FsHist.hist_at(m)
+    ensures forall a: Int :: J.T.B.covered(a) ==> zero_part(a)
+  {
+    unfold zero_disk();
+    FsState.sup_apart();
+    BClient.objs();
+    assert FsHist.last([m]) == m;
+    fold FsHist.hist_at(m)[es := {}, hs := [m]];
+    assert forall a: Int :: J.T.B.covered(a) ==> zero_part(a)
+      requires J.T.Jrnl.dpt(a, 0) &&
+        (is_inode_obj(a) ==> own(FsHist.cell(a).FsHist.fv, FsHist.v_zero(), 0.5)) &&
+        (FsState.is_data_obj(a) ==>
+           own(FsGhost.loc(FsState.data_bn(a)).FsGhost.bv, FsTree.zero_block(),
+               1.0 / 3.0)) &&
+        (FsState.is_bit_obj(a) ==>
+           own(FsGhost.loc(FsState.bit_bn(a)).FsGhost.bv, FsTree.zero_block(),
+               2.0 / 3.0)) &&
+        (a == sup() ==> own(FsHist.cell(0).FsHist.fm, FsHist.Count.full(0)))
+      with {
+      fold zero_part(a);
+    }
+  }
+
+  // A disk of zeros is one with zero inodes.
+  lemma format()
+    returns (ghost m: Map[Int, V])
+    requires zero_disk()
+    ensures disk_at(m) && FsHist.empty(m)
+  {
+    m := { a: Int :: FsHist.v_zero() };
+    zero_split(m);
+    assert forall a: Int :: J.T.B.covered(a) ==> J.T.B.crash(a)
+      requires zero_part(a)
+      with {
+      zero_crash(a);
+    }
+    fold disk_at(m);
+  }
+
+  // NewJrnl, and the history, of which the caller is the only user.
+  proc mount(ghost m: Map[Int, V])
+    returns (jr: Ref, ghost e: Env, ghost c: Ref)
+    requires disk_at(m)
+    ensures is_jrnl(jr, e.l, e.sh, e.b, e.w) && mounted(e, c)
+    ensures FsHist.may(e.q, Option.some(m))
+    crashes disk()
+    opens Circ.circ_inv(_), JWal.wal_inv(_), JWal.lock_inv(_), J.T.B.bor(_),
+      FsHist.hist_inv(_)
+  {
+    unfold disk_at(m);
+    crash with {
+      fold FsHist.hist()[m := m];
+      fold disk();
+    }
+    ghost var l: Ref;
+    ghost var sh: Map[Int, Ref];
+    ghost var w: Ref;
+    ghost var b: Ref;
+    jr, l, sh, w, c, b := J.new_jrnl();
+    crash with {
+      crash from JWal.wal_inv(w)[WalSpec.wkey];
+      crash from Circ.circ_inv(c);
+      crash from J.T.B.bor(b);
+      fold FsHist.hist()[m := m];
+      fold disk();
+    }
+    ghost val q: Ref := new(FsHist.htok: true, FsHist.top: m,
+                            FsHist.sh: FsHist.Count.full(0));
+    fold FsHist.hist_inv(q)[m := m, d := 0, m0 := m];
+    e := env(jr, l, sh, w, null, 0, b, q);
+    crash with {
+      crash from JWal.wal_inv(w)[WalSpec.wkey];
+      crash from Circ.circ_inv(c);
+      crash from J.T.B.bor(b);
+      crash from FsHist.hist_inv(q);
+      fold disk();
+    }
+  }
+
+  // The file system of a mounted journal and an allocator of the blocks below max.
+  proc make(jr: Ref, a: Ref, max: Int, ghost e0: Env)
+    returns (fs: Ref, ghost e: Env)
+    requires is_jrnl(jr, e0.l, e0.sh, e0.b, e0.w)
+    requires A.alloc_lock(a, max / 8) && max_ok(max)
+    ensures is_fs(fs, e) && e == env(jr, e0.l, e0.sh, e0.w, a, max, e0.b, e0.q)
+  {
+    fs := new(jrnl: jr, balloc: a, balloc_actual_max: max);
+    fold fs_inv(fs, jr, a, max);
+    e := env(jr, e0.l, e0.sh, e0.w, a, max, e0.b, e0.q);
+  }
+
+  proc new_allocator(max: Int)
+    returns (a: Ref)
+    requires max_ok(max)
+    ensures A.alloc_lock(a, max / 8)
+    opens A.alloc_lock(_, _)
+  {
+    assert forall n: Int :: {AnyNum.p(n)} 0 < n && n < max ==> AnyNum.p(n)
+      requires true
+      with {
+      fold AnyNum.p(n);
+    }
+    a := A.mk_max_alloc(max);
+  }
+
+  lemma open_disk()
+    returns (ghost m: Map[Int, V])
+    requires disk()
+    ensures disk_at(m)
+  {
+    unfold disk();
+    unfold FsHist.hist()[m := m];
+    fold disk_at(m);
+  }
+
+  // Recover: mounts a formatted disk, whose used blocks the allocator learns.
+  recovery proc recover()
+    returns (fs: Ref, ghost e: Env, ghost c: Ref)
+    requires disk() && FsHist.formatted()
+    ensures is_fs(fs, e) && mounted(e, c) && FsHist.may(e.q, Option.none)
+    crashes disk() && FsHist.formatted()
+    opens Circ.circ_inv(_), JWal.wal_inv(_), JWal.lock_inv(_), J.T.B.bor(_),
+      FsHist.hist_inv(_), A.alloc_lock(_, _), J.jrnl_inv(_, _, _, _), J.Obj.is_obj(_, _),
+      BClient.step, J.T.Locks.shard_inv(_, _, _), J.T.log_inv(_, _, _, _)
+  {
+    var jr: Ref;
+    ghost var e0: Env;
+    ghost var m: Map[Int, V];
+    m := open_disk();
+    jr, e0, c := mount(m);
+    crash with {
+      crash from JWal.wal_inv(e0.w)[WalSpec.wkey];
+      crash from Circ.circ_inv(c);
+      crash from J.T.B.bor(e0.b);
+      crash from FsHist.hist_inv(e0.q);
+      fold disk();
+    }
+    FsHist.share(e0.q, m);
+    var a: Ref;
+    var max: Int;
+    a, max := recover_balloc(jr, e0);
+    fs, e := make(jr, a, max, e0);
+  }
+
+  // The number of data blocks of a disk of num_blks blocks.
+  proc actual_max(num_blks: Int)
+    returns (max: Int)
+    ensures max_ok(max)
+  {
+    max := balloc_max;
+    if (super_data_start + 8 < num_blks && num_blks <= max) {
+      // roundup64(num_blks - super_data_start - 8, 8)
+      max := (num_blks - super_data_start - 8 + 7) / 8 * 8;
+    }
+  }
+
+  // Init, on a disk of num_blks blocks, all zero. Go ignores a failure of the commit,
+  // which leaves a disk that cannot be recovered; here ok is false.
+  proc init(num_blks: Int)
+    returns (ok: Bool, fs: Ref, ghost e: Env, ghost c: Ref, ghost m: Map[Int, V])
+    requires zero_disk() && Machine.is_u64(num_blks)
+    ensures is_fs(fs, e) && mounted(e, c)
+    ensures ok ==> FsHist.formatted() && FsHist.may(e.q, Option.some(m)) &&
+      FsHist.empty(m)
+    crashes disk()
+    opens Circ.circ_inv(_), JWal.wal_inv(_), JWal.lock_inv(_), J.T.B.bor(_),
+      FsHist.hist_inv(_), A.alloc_lock(_, _), J.jrnl_inv(_, _, _, _), J.Obj.is_obj(_, _),
+      BClient.step, J.T.Locks.shard_inv(_, _, _), J.T.log_inv(_, _, _, _)
+  {
+    ghost var m0: Map[Int, V];
+    m0 := format();
+    var jr: Ref;
+    ghost var e0: Env;
+    jr, e0, c := mount(m0);
+    crash with {
+      crash from JWal.wal_inv(e0.w)[WalSpec.wkey];
+      crash from Circ.circ_inv(c);
+      crash from J.T.B.bor(e0.b);
+      crash from FsHist.hist_inv(e0.q);
+      fold disk();
+    }
+    val max: Int := actual_max(num_blks);
+    crash with {
+      crash from JWal.wal_inv(e0.w)[WalSpec.wkey];
+      crash from Circ.circ_inv(c);
+      crash from J.T.B.bor(e0.b);
+      crash from FsHist.hist_inv(e0.q);
+      fold disk();
+    }
+    ok, m := write_sup(jr, max, e0, m0);
+    val a: Ref := new_allocator(max);
+    fs, e := make(jr, a, max, e0);
+  }
+
+  // Formats the disk by writing the superblock.
+  proc write_sup(jr: Ref, max: Int, ghost e: Env, ghost m0: Map[Int, V])
+    returns (ok: Bool, ghost m: Map[Int, V])
+    requires is_jrnl(jr, e.l, e.sh, e.b, e.w) && FsHist.hist_inv(e.q) && max_ok(max)
+    requires FsHist.may(e.q, Option.some(m0)) && FsHist.empty(m0)
+    ensures ok ==> FsHist.formatted() && FsHist.may(e.q, Option.some(m)) &&
+      FsHist.empty(m)
+    opens J.jrnl_inv(_, _, _, _), J.Obj.is_obj(_, _), FsHist.hist_inv(_),
+      J.T.log_inv(_, _, _, _), BClient.step, J.T.B.bor(_), J.T.Locks.shard_inv(_, _, _)
+  {
+    super_ok();
+    ghost val d: Seq[Int] := sb_enc(mk_sb(fs_super(), max));
+    val b: Ref := sb_encode(mk_sb(fs_super(), max));
+    var tx: Ref;
+    ghost var t: TS;
+    tx, t := J.begin(jr, e.l, e.sh, e.b);
+    ghost val h: Ref := BCells.new_tokens();
+    ghost var c: St := st0(t);
+    BClient.start(e.b, h, c);
+    super_block_inbounds();
+    FsState.sup_apart();
+    ghost var t1: TS;
+    t1 := J.write(tx, super_blk_addr, b, d, e.l, e.sh, e.b, t);
+    BClient.acquire_sup(e.b, h, t1.mc[sup()], t1.mm[sup()], t1.mg[sup()]);
+    c := BClient.add_sup(c, t1.mc[sup()], t1.mm[sup()], t1.mg[sup()]);
+    sup_nonzero(max);
+    assert FsState.sup_ok(t1.mm[sup()]);
+    ghost val p: BClient.P := BClient.par(c, 0, e.q, Option.some(m0));
+    FsHist.since_0(e.q);
+    fold BClient.step(e.b, p, t1.s, t1.mc, t1.mm, t1.mg)[h := h];
+    ok := J.commit(tx, true, e.l, e.sh, e.b, t1, e.w, p);
+    {!
+      if (ok) {
+        unfold BClient.done(e.b, p, t1.s, t1.mc, t1.mm, t1.mg)[ghost val x := x];
+        m := x.post;
+        assert forall a: Int :: {x.post[a]} is_inode_obj(a) ==> x.post[a] == x.pre[a];
+      }
+    !}
+  }
+
+  // A valid superblock is not zero.
+  lemma sup_nonzero(max: Int)
+    requires max_ok(max)
+    ensures J.ObjBytes.of_bytes(sb_enc(mk_sb(fs_super(), max))) != 0
+    ensures FsState.ObjBytes.obj_bytes(
+      J.ObjBytes.of_bytes(sb_enc(mk_sb(fs_super(), max))), sup()) ==
+      sb_enc(mk_sb(fs_super(), max))
+  {
+    ghost val d: Seq[Int] := sb_enc(mk_sb(fs_super(), max));
+    super_block_inbounds();
+    FsState.ObjBytes.obj_bytes_0(sup());
+    IntEncoding.lemma_enc_0();
+    assert d[0..8] == IntEncoding.le_enc64(magic);
+    assert Bytes.repeat(0, 4096)[0..8] == IntEncoding.le_enc64(0);
+    assert IntEncoding.le_dec64(IntEncoding.le_enc64(magic)) == magic;
+    assert IntEncoding.le_dec64(IntEncoding.le_enc64(0)) == 0;
+  }
+
+  // A transaction's state with nothing locked.
+  func st0(t: TS) returns (c: St) {
+    BClient.st(t.s, t.mc, t.mm, t.mg, { a: Int :: {} },
+      { a: Int :: { q: Int :: [] } }, { b: Int :: [] }, {}, { b: Int :: 0 },
+      { b: Int :: [] })
+  }
+
+  // The superblock, and the allocator of the blocks whose bits are clear.
+  proc recover_balloc(jr: Ref, ghost e: Env)
+    returns (a: Ref, max: Int)
+    requires is_jrnl(jr, e.l, e.sh, e.b, e.w) && FsHist.hist_inv(e.q)
+    requires FsHist.formatted() && FsHist.may(e.q, Option.none)
+    ensures A.alloc_lock(a, max / 8) && max_ok(max)
+    opens J.jrnl_inv(_, _, _, _), J.Obj.is_obj(_, _), FsHist.hist_inv(_),
+      A.alloc_lock(_, _), J.T.log_inv(_, _, _, _), BClient.step, J.T.B.bor(_),
+      J.T.Locks.shard_inv(_, _, _)
+  {
+    var tx: Ref;
+    ghost var t: TS;
+    tx, t := J.begin(jr, e.l, e.sh, e.b);
+    ghost val h: Ref := BCells.new_tokens();
+    ghost var c: St := st0(t);
+    BClient.start(e.b, h, c);
+    super_block_inbounds();
+    FsState.sup_apart();
+    var b: Ref;
+    ghost var t1: TS;
+    b, t1 := J.read(tx, super_blk_addr, 4096 * 8, e.l, e.sh, e.b, t, e.w);
+    BClient.acquire_sup(e.b, h, t1.mc[sup()], t1.mm[sup()], t1.mg[sup()]);
+    c := BClient.add_sup(c, t1.mc[sup()], t1.mm[sup()], t1.mg[sup()]);
+    t := t1;
+    fold BClient.asks(sup());
+    J.peek(tx, sup(), e.l, e.sh, e.b, t);
+    ghost var m: Int;
+    m :| max_ok(m) &&
+      FsState.ObjBytes.obj_bytes(t.mc[sup()], sup()) == sb_enc(mk_sb(fs_super(), m));
+    super_ok();
+    val sb: SuperBlock := sb_decode(b, mk_sb(fs_super(), m));
+    max := sb.actual_blocks;
+    a := new_allocator(max);
+    var bn: Int := 1;
+    while (bn < max)
+      invariant is_jrnl(jr, e.l, e.sh, e.b, e.w) && A.alloc_lock(a, max / 8)
+      invariant 1 <= bn && bn <= max && max_ok(max)
+      invariant txn_rep(tx, e.l, e.sh, e.b, t) && cstate(e.b, h, c)
+      invariant c.s == t.s && c.mc == t.mc && c.mm == t.mm && c.mg == t.mg
+      invariant sup() in t.s && t.mm[sup()] == t.mc[sup()]
+      invariant forall k: Int :: {ino_in(t.s, k)} !ino_in(t.s, k)
+    {
+      ghost val k: Int := FsState.ba(bn);
+      bit_in_data(bn);
+      var used: Bool;
+      used, t1 := J.read_bit(tx, data_bit_addr(bn), e.l, e.sh, e.b, t, e.w);
+      {!
+        BClient.objs();
+        FsState.objs_apart(k);
+        assert forall k2: Int :: {ino_in(t1.s, k2)}
+          ino_in(t1.s, k2) ==> ino_in(t.s, k2);
+        if (!(k in t.s)) {
+          BClient.acquire_bit(e.b, h, bn, t1.mc[k], t1.mg[k]);
+          c := BClient.add_bit(c, bn, t1.mc[k], t1.mg[k]);
+        }
+      !}
+      t := t1;
+      if (used) {
+        A.mark_used(a, bn, max / 8);
+      }
+      bn := bn + 1;
+    }
+    ghost val p: BClient.P := BClient.par(c, 0, e.q, Option.none);
+    FsHist.since_0(e.q);
+    fold BClient.step(e.b, p, t.s, t.mc, t.mm, t.mg)[h := h];
+    val ok: Bool := J.commit(tx, true, e.l, e.sh, e.b, t, e.w, p);
+    expect(ok);
   }
 
   // Abort: the transaction's objects go back to their committed values.

@@ -178,6 +178,11 @@ module Nfs {
     (s.smtime is set_to_client_time ==> a.mtime == s.smtime.time)
   }
 
+  // The mode is 0777.
+  func has_root_attrs(a: Attrs, uid: Int, gid: Int) returns (r: Bool) {
+    a.ty == Inodes.dir_type && a.uid == uid && a.gid == gid && a.mode == 511
+  }
+
   // The name src_name in the directory src is to become dst_name in dst.
   type RenameArgs = data {
     case rename_args(src: Int, src_name: Seq[Int], dst: Int, dst_name: Seq[Int])
