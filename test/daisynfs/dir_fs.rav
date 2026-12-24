@@ -5,7 +5,6 @@
 // transaction found and what it leaves to the files of the whole file system.
 //
 // Not modeled: the prints of invalid names and of files that exist already.
-// Not yet ported: that the root is a directory.
 
 include "mem_dirent.rav"
 
@@ -59,6 +58,7 @@ module DirFs {
   import Inodes.dir_type
   import FsKinds.ino_ok
   import FsView.inode_id
+  import FsHist.root_ino
   import IndFs.View
   import IndFs.closed
   import TypedFs.Env
@@ -76,8 +76,6 @@ module DirFs {
   import Machine.is_u64
 
   val unseen: Option[Seen] = Option.none
-
-  val root_ino: Int = 1
 
   // The file that an inode of view st is.
   func file_of(st: View) returns (f: File) {
@@ -141,6 +139,12 @@ module DirFs {
   func extends(m: Files, m1: Files) returns (r: Bool) {
     forall ino: Int :: {m1[ino]} m1[ino] != m[ino] ==>
       m[ino] is none && ino_ok(ino) && m1[ino].value.now == m1[ino].value.was
+  }
+
+  // The transaction that has seen m leaves the root a directory. (ValidRoot)
+  func keeps_root(m: Files) returns (r: Bool) {
+    m[root_ino] is some && m[root_ino].value.was is dir_file ==>
+      m[root_ino].value.now is dir_file
   }
 
   // Begin: a transaction that has seen no files.
@@ -1459,6 +1463,8 @@ module DirFs {
     ensures r is ok ? txn(tx, g.e, h, rename_spec(rename_args(src, p, dst, q), m1))
                     : failed(tx, g.e, h)
     ensures r is ok ==> extends(m, m1) && rename_ok(rename_args(src, p, dst, q), m1)
+    ensures r is ok && dst_ino(rename_args(src, p, dst, q), m1) == root_ino &&
+      !(src == dst && p == q) ==> !has_dir(m1, root_ino)
     ensures r is err && r.e is lock_order_violated ==> LockOrder.all_u64(r.e.locks)
   {
     var same: Bool := false;
@@ -1525,6 +1531,8 @@ module DirFs {
                     : failed(tx, g.e, h)
     ensures r is ok ==> ino_ok(src) && ino_ok(dst) && valid_name(q) && extends(m, m1) &&
       rename_ok(rename_args(src, p, dst, q), m1)
+    ensures r is ok && keeps_root(m) ==>
+      keeps_root(rename_spec(rename_args(src, p, dst, q), m1))
     ensures r is err && r.e is lock_order_violated ==> LockOrder.all_u64(r.e.locks)
   {
     val pathc: Bool := Paths.check_pathc(src_name);
@@ -1624,7 +1632,7 @@ module DirFs {
              implicit ghost fs1: Map[Int, File],
              implicit ghost w1: Option[Map[Int, FsHist.V]])
     requires is_tfs(t, g) && FsHist.hist_inv(g.e.q) && txn(tx, g.e, h, m)
-    requires FsHist.since(k) && FsHist.may(g.e.q, w)
+    requires FsHist.since(k) && FsHist.may(g.e.q, w) && keeps_root(m)
     ensures ok ==> committed(n, fs, fs1) && ran(m, fs, fs1) && k <= n &&
       FsHist.since(n + 1)
     ensures ok ==> FsHist.may(g.e.q, w1) && (w is none ? w1 == w
@@ -1675,6 +1683,32 @@ module DirFs {
     !}
   }
 
+  // A commit that leaves the root a directory.
+  lemma now_rooted(n: Int, fs: Map[Int, File], fs1: Map[Int, File])
+    requires committed(n, fs, fs1) && fs1[root_ino] is dir_file
+    ensures committed(n, fs, fs1) && FsHist.rooted(n + 1)
+  {
+    unfold committed(n, fs, fs1)[ghost val x := x];
+    assert fs1[root_ino] == file_val(x.post[inode_id(root_ino)]);
+    fold committed(n, fs, fs1)[x := x];
+    assert FsHist.logged(x) && x.n < n + 1 && FsHist.has_root(x.post);
+  }
+
+  // Later commits find and leave the root a directory.
+  lemma root_stays(q: Ref, k: Int, n: Int, fs: Map[Int, File], fs1: Map[Int, File])
+    requires FsHist.hist_inv(q) && FsHist.rooted(k) && k <= n && committed(n, fs, fs1)
+    ensures committed(n, fs, fs1) && fs[root_ino] is dir_file && fs1[root_ino] is dir_file
+    opens FsHist.hist_inv(q)
+  {
+    ghost var x0: FsHist.Entry;
+    x0 :| FsHist.logged(x0) && x0.n < k && FsHist.has_root(x0.post);
+    unfold committed(n, fs, fs1)[ghost val x := x];
+    FsHist.root_stays(q, x0, x);
+    assert fs[root_ino] == file_val(x.pre[inode_id(root_ino)]);
+    assert fs1[root_ino] == file_val(x.post[inode_id(root_ino)]);
+    fold committed(n, fs, fs1)[x := x];
+  }
+
   // What HandleResult does on an error: gives the transaction up.
   proc abort(tx: Ref, implicit ghost e: F.Env, implicit ghost h: Ref)
     requires failed(tx, e, h)
@@ -1722,7 +1756,8 @@ module DirFs {
     requires FsHist.may(g.e.q, Option.some(v)) && FsHist.empty(v)
     requires Inodes.attrs_valid(a) && a.ty == dir_type
     ensures ok ==> FsHist.may(g.e.q, Option.none) &&
-      committed(n, fs, fs1) && FsHist.since(n + 1) && only_root(fs1, a)
+      committed(n, fs, fs1) && FsHist.since(n + 1) && FsHist.rooted(n + 1) &&
+      only_root(fs1, a)
     opens is_tfs(t, g), FsHist.hist_inv(g.e.q), F.BClient.step, F.J.T.B.bor(_),
       F.J.T.Locks.shard_inv(_, _, _)
   {
@@ -1739,6 +1774,7 @@ module DirFs {
         if (ok) {
           FsHist.share(g.e.q, v1.value);
           empty_files(v);
+          now_rooted(n, fs, fs1);
         }
       !}
     }
@@ -1760,7 +1796,8 @@ module DirFs {
     ensures F.mounted(g.e, c)
     ensures r is some ==> is_tfs(r.value, g) && FsHist.may(g.e.q, Option.none) &&
       FsHist.formatted() && has_root_attrs(a, uid, gid) &&
-      committed(n, fs, fs1) && FsHist.since(n + 1) && only_root(fs1, a)
+      committed(n, fs, fs1) && FsHist.since(n + 1) && FsHist.rooted(n + 1) &&
+      only_root(fs1, a)
     crashes F.disk()
     opens Circ.circ_inv(_), F.JWal.wal_inv(_), F.JWal.lock_inv(_), F.J.T.B.bor(_),
       FsHist.hist_inv(_), F.A.alloc_lock(_, _), F.J.jrnl_inv(_, _, _, _),

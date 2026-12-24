@@ -18,6 +18,7 @@ module Nfsd {
   import Nfs._
   import Machine.is_u64
   import FsKinds.ino_ok
+  import FsHist.root_ino
   import FileData.write_data_holes
   import TypedFs.Env
   import MemDirEntries.mem_ents
@@ -26,20 +27,40 @@ module Nfsd {
 
   type Fs = Map[Int, File]
 
-  // The mounted file system, after at least k commits.
+  // The mounted file system, after at least k commits, one of which made the root.
   inline pred sys(t: Ref, g: Env, k: Int) {
     TypedFs.is_tfs(t, g) && FsHist.hist_inv(g.e.q) &&
-    FsHist.may(g.e.q, Option.none) && FsHist.since(k)
+    FsHist.may(g.e.q, Option.none) && FsHist.since(k) &&
+    FsHist.rooted(k)
   }
 
-  // The n-th commit, not one of the first k, took the files from fs to fs1.
+  // The n-th commit, not one of the first k, took the files from fs to fs1. The root is a
+  // directory in both.
   inline pred ran(k: Int, n: Int, fs: Fs, fs1: Fs) {
-    DirFs.committed(n, fs, fs1) && k <= n && FsHist.since(n + 1)
+    DirFs.committed(n, fs, fs1) && k <= n && FsHist.since(n + 1) &&
+    fs[root_ino] is dir_file && fs1[root_ino] is dir_file
   }
 
   mask call(t: Ref, g: Env, q: Ref) {
     TypedFs.is_tfs(t, g), FsHist.hist_inv(q), F.BClient.step, F.J.T.B.bor(_),
     F.J.T.Locks.shard_inv(_, _, _)
+  }
+
+  // Commits the transaction of a call, which has seen m.
+  proc commit(t: Ref, tx: Ref, implicit ghost h: Ref, implicit ghost m: Files,
+      implicit ghost k: Int, implicit ghost g: Env)
+    returns (ok: Bool,
+             implicit ghost n: Int, implicit ghost fs: Fs, implicit ghost fs1: Fs)
+    requires sys(t, g, k) && DirFs.txn(tx, g.e, h, m) && DirFs.keeps_root(m)
+    ensures ok ==> ran(k, n, fs, fs1) && DirFs.ran(m, fs, fs1)
+    opens call(t, g, g.e.q)
+  {
+    ok, n, fs, fs1 := DirFs.commit(t, tx, Option.none);
+    {!
+      if (ok) {
+        DirFs.root_stays(g.e.q, k, n, fs, fs1);
+      }
+    !}
   }
 
   // No file changed.
@@ -94,12 +115,13 @@ module Nfsd {
     r, g, c, a, n, fs, fs1 := DirFs.new_fs(num_blks, uid, gid);
   }
 
-  // RecoverNfs, after a crash: the file system is as its last commit left it.
-  recovery proc recover_nfs()
+  // RecoverNfs, after a crash: the file system is as its last commit left it, and what
+  // is known of its first k commits still holds.
+  recovery proc recover_nfs(ghost k: Int)
     returns (t: Ref, ghost g: Env, ghost c: Ref)
-    requires F.disk() && FsHist.formatted()
-    ensures sys(t, g, 0) && F.mounted(g.e, c)
-    crashes F.disk() && FsHist.formatted()
+    requires F.disk() && FsHist.formatted() && FsHist.since(k) && FsHist.rooted(k)
+    ensures sys(t, g, k) && F.mounted(g.e, c)
+    crashes F.disk() && FsHist.formatted() && FsHist.since(k) && FsHist.rooted(k)
     opens start()
   {
     t, g, c := TypedFs.recover();
@@ -110,7 +132,6 @@ module Nfsd {
       crash from FsHist.hist_inv(g.e.q);
       fold F.disk();
     }
-    FsHist.since_0(g.e.q);
   }
 
   // GETATTR
@@ -131,7 +152,7 @@ module Nfsd {
       DirFs.abort(tx);
     } else {
       var ok: Bool;
-      ok, n, fs, fs1 := DirFs.commit(t, tx, Option.none);
+      ok, n, fs, fs1 := commit(t, tx);
       if (!ok) {
         r := Result.err(server_fault);
       }
@@ -161,7 +182,7 @@ module Nfsd {
       }
     } else {
       var ok: Bool;
-      ok, n, fs, fs1 := DirFs.commit(t, tx, Option.none);
+      ok, n, fs, fs1 := commit(t, tx);
       if (!ok) {
         r := Result.err(server_fault);
       }
@@ -188,7 +209,7 @@ module Nfsd {
       DirFs.abort(tx);
     } else {
       var ok: Bool;
-      ok, n, fs, fs1 := DirFs.commit(t, tx, Option.none);
+      ok, n, fs, fs1 := commit(t, tx);
       if (!ok) {
         r := Result.err(server_fault);
       }
@@ -218,7 +239,7 @@ module Nfsd {
       }
     } else {
       var ok: Bool;
-      ok, n, fs, fs1 := DirFs.commit(t, tx, Option.none);
+      ok, n, fs, fs1 := commit(t, tx);
       if (!ok) {
         r := Result.err(server_fault);
       }
@@ -253,7 +274,7 @@ module Nfsd {
       }
     } else {
       var ok: Bool;
-      ok, n, fs, fs1 := DirFs.commit(t, tx, Option.none);
+      ok, n, fs, fs1 := commit(t, tx);
       if (!ok) {
         r := Result.err(server_fault);
       }
@@ -283,7 +304,7 @@ module Nfsd {
       DirFs.abort(tx);
     } else {
       var ok: Bool;
-      ok, n, fs, fs1 := DirFs.commit(t, tx, Option.none);
+      ok, n, fs, fs1 := commit(t, tx);
       if (!ok) {
         r := Result.err(server_fault);
       }
@@ -310,7 +331,7 @@ module Nfsd {
       DirFs.abort(tx);
     } else {
       var ok: Bool;
-      ok, n, fs, fs1 := DirFs.commit(t, tx, Option.none);
+      ok, n, fs, fs1 := commit(t, tx);
       if (!ok) {
         r := Result.err(server_fault);
       }
@@ -338,7 +359,7 @@ module Nfsd {
       DirFs.abort(tx);
     } else {
       var ok: Bool;
-      ok, n, fs, fs1 := DirFs.commit(t, tx, Option.none);
+      ok, n, fs, fs1 := commit(t, tx);
       if (!ok) {
         r := Result.err(server_fault);
       } else {
@@ -354,7 +375,7 @@ module Nfsd {
              implicit ghost n: Int, implicit ghost fs: Fs, implicit ghost fs1: Fs)
     requires sys(t, g, k) && is_u64(d) && Bytes.valid(name, p)
     ensures r is ok ==> ran(k, n, fs, fs1) && ino_ok(d) && fs[d] is dir_file &&
-      fs[d].dir[p] != 0 && fs[d].dir[p] != DirFs.root_ino && ino_ok(fs[d].dir[p]) &&
+      fs[d].dir[p] != 0 && fs[d].dir[p] != root_ino && ino_ok(fs[d].dir[p]) &&
       fs[fs[d].dir[p]] is dir_file && fs[fs[d].dir[p]].dir == DirEntries.empty_dir &&
       set(fs[d := dir_file(fs[d].dir[p := 0], fs[d].dattrs)],
         fs1, fs[d].dir[p], no_file)
@@ -368,7 +389,7 @@ module Nfsd {
       DirFs.abort(tx);
     } else {
       var ok: Bool;
-      ok, n, fs, fs1 := DirFs.commit(t, tx, Option.none);
+      ok, n, fs, fs1 := commit(t, tx);
       if (!ok) {
         r := Result.err(server_fault);
       }
@@ -395,7 +416,7 @@ module Nfsd {
       DirFs.abort(tx);
     } else {
       var ok: Bool;
-      ok, n, fs, fs1 := DirFs.commit(t, tx, Option.none);
+      ok, n, fs, fs1 := commit(t, tx);
       if (!ok) {
         r := Result.err(server_fault);
       }
@@ -429,7 +450,7 @@ module Nfsd {
       }
     } else {
       var ok: Bool;
-      ok, n, fs, fs1 := DirFs.commit(t, tx, Option.none);
+      ok, n, fs, fs1 := commit(t, tx);
       if (!ok) {
         r := Result.err(server_fault);
       }
@@ -481,7 +502,7 @@ module Nfsd {
       ghost var n: Int;
       ghost var fs: Fs;
       ghost var fs1: Fs;
-      ok, n, fs, fs1 := DirFs.commit(t, tx, Option.none);
+      ok, n, fs, fs1 := commit(t, tx);
       {! if (ok) { assert same(fs, fs1); } !}
       // Go panics if the commit fails.
       done := !ok || r.v;

@@ -567,6 +567,8 @@ module InodeFs[O: InodeContent] {
     returns (ok: Bool, implicit ghost n: Int, implicit ghost w1: Option[Map[Int, V]])
     requires is_fs(fs, e) && FsHist.hist_inv(e.q) && txn(tx, e, h, o)
     requires FsHist.since(k) && FsHist.may(e.q, w)
+    requires inode_id(FsHist.root_ino) in o && FsHist.is_dir(v0[FsHist.root_ino]) ==>
+      FsHist.is_dir(v1[FsHist.root_ino])
     requires forall ino: Int :: {v0[ino]} ino_ok(ino) && inode_id(ino) in o ==>
       found(h, ino, v0[ino])
     requires forall ino: Int :: {v1[ino]} ino_ok(ino) && inode_id(ino) in o ==>
@@ -647,7 +649,11 @@ module InodeFs[O: InodeContent] {
 
   // A disk of zeros, and the durable ghost state before its first use.
   durable pred zero_disk() {
-    JWal.wal_crash() && Circ.circ_crash() &&
+    JWal.wal_crash() && Circ.circ_crash() && zero_state()
+  }
+
+  // The objects of a disk of zeros, and the client's durable ghost state.
+  durable pred zero_state() {
     (forall a: Int :: J.T.B.covered(a) ==> J.T.Jrnl.dpt(a, 0)) &&
     (forall b: Int :: {FsGhost.loc(b)}
        own(FsGhost.loc(b).FsGhost.bv, FsTree.zero_block())) &&
@@ -735,13 +741,13 @@ module InodeFs[O: InodeContent] {
     fold J.T.B.crash(a)[v := 0, g := g];
   }
 
-  // Splits a disk of zeros into its objects and the history.
+  // Splits the state of a disk of zeros into its objects and the history.
   lemma zero_split(m: Map[Int, V])
-    requires zero_disk() && m == { a: Int :: FsHist.v_zero() }
-    ensures JWal.wal_crash() && Circ.circ_crash() && FsHist.hist_at(m)
+    requires zero_state() && m == { a: Int :: FsHist.v_zero() }
+    ensures FsHist.hist_at(m)
     ensures forall a: Int :: J.T.B.covered(a) ==> zero_part(a)
   {
-    unfold zero_disk();
+    unfold zero_state();
     FsState.sup_apart();
     BClient.objs();
     assert FsHist.last([m]) == m;
@@ -767,6 +773,7 @@ module InodeFs[O: InodeContent] {
     requires zero_disk()
     ensures disk_at(m) && FsHist.empty(m)
   {
+    unfold zero_disk();
     m := { a: Int :: FsHist.v_zero() };
     zero_split(m);
     assert forall a: Int :: J.T.B.covered(a) ==> J.T.B.crash(a)

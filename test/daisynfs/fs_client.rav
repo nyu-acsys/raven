@@ -348,15 +348,57 @@ module FsHist {
     0 <= n && own(cell(0).cnt, Count.frag(n))
   }
 
-  // The entries es are those of a history with the states hs.
+  val root_ino: Int = 1
+
+  func is_dir(v: V) returns (r: Bool) {
+    v.viv.meta.attrs.ty == Inodes.dir_type
+  }
+
+  // The root is a directory in the state m.
+  func has_root(m: Map[Int, V]) returns (r: Bool) {
+    is_dir(m[FsView.inode_id(root_ino)])
+  }
+
+  // The root was a directory after one of the first k commits, and is one since then.
+  inline pred rooted(k: Int) {
+    exists x: Entry :: logged(x) && x.n < k && has_root(x.post)
+  }
+
+  // The entries es are those of a history with the states hs. Once the root is a
+  // directory, it stays one.
   func history(es: Set[Entry], hs: Seq[Map[Int, V]]) returns (r: Bool) {
     0 < Seq.length(hs) &&
     (forall x: Entry :: {x in es} x in es ==>
-       0 <= x.n && x.n + 1 < Seq.length(hs) && x.pre == hs[x.n] && x.post == hs[x.n + 1])
+       0 <= x.n && x.n + 1 < Seq.length(hs) &&
+       x.pre == hs[x.n] && x.post == hs[x.n + 1]) &&
+    (forall i: Int, j: Int :: {has_root(hs[i]), has_root(hs[j])}
+       0 <= i && i <= j && j < Seq.length(hs) && has_root(hs[i]) ==> has_root(hs[j]))
   }
 
   func last(hs: Seq[Map[Int, V]]) returns (m: Map[Int, V]) {
     hs[Seq.length(hs) - 1]
+  }
+
+  // Another commit, from the last state to post.
+  lemma extend(es: Set[Entry], hs: Seq[Map[Int, V]], post: Map[Int, V])
+    requires history(es, hs) && (has_root(last(hs)) ==> has_root(post))
+    ensures history(es ++ {entry(Seq.length(hs) - 1, last(hs), post)}, hs ++ [post])
+  {
+    ghost val hs1: Seq[Map[Int, V]] := hs ++ [post];
+    ghost val l: Int := Seq.length(hs);
+    assert hs1[l] == post;
+    assert forall i: Int, j: Int :: {has_root(hs1[i]), has_root(hs1[j])}
+      0 <= i && i <= j && j < l + 1 && has_root(hs1[i]) ==> has_root(hs1[j])
+      with {
+      if (0 <= i && i <= j && j < l + 1 && has_root(hs1[i]) && i < l) {
+        assert hs1[i] == hs[i];
+        assert has_root(hs[i]) && has_root(hs[l - 1]);
+        if (j < l) {
+          assert hs1[j] == hs[j];
+          assert has_root(hs[j]);
+        }
+      }
+    }
   }
 
   // A history whose last state is m.
@@ -421,6 +463,21 @@ module FsHist {
     unfold hist_inv(q)[ghost val m := m, ghost val d := d, ghost val m0 := m0];
     unfold hist_at(m)[ghost val es := es, ghost val hs := hs];
     assert x in es && y in es;
+    fold hist_at(m)[es := es, hs := hs];
+    fold hist_inv(q)[m := m, d := d, m0 := m0];
+  }
+
+  // The root is a directory before and after a commit that is not one of the first k.
+  lemma root_stays(q: Ref, x0: Entry, x: Entry)
+    requires hist_inv(q) && logged(x0) && has_root(x0.post) && logged(x) && x0.n < x.n
+    ensures has_root(x.pre) && has_root(x.post)
+    opens hist_inv(q)
+  {
+    unfold hist_inv(q)[ghost val m := m, ghost val d := d, ghost val m0 := m0];
+    unfold hist_at(m)[ghost val es := es, ghost val hs := hs];
+    assert x0 in es && x in es;
+    assert has_root(hs[x0.n + 1]);
+    assert has_root(hs[x.n]) && has_root(hs[x.n + 1]);
     fold hist_at(m)[es := es, hs := hs];
     fold hist_inv(q)[m := m, d := d, m0 := m0];
   }
@@ -873,12 +930,21 @@ module BClient[O: InodeContent] : TxnClient {
       mm[FsState.sup()] == mc[FsState.sup()] || FsState.sup_ok(mm[FsState.sup()])
   }
 
+  // The root stays a directory.
+  func root_step(s: Set[Int], mc: Map[Int, Int], mm: Map[Int, Int]) returns (r: Bool) {
+    ino_in(s, FsView.inode_id(root_ino)) &&
+      inode_of(FsView.inode_id(root_ino), mc[FsView.inode_id(root_ino)]).meta.attrs.ty ==
+        Inodes.dir_type ==>
+      inode_of(FsView.inode_id(root_ino), mm[FsView.inode_id(root_ino)]).meta.attrs.ty ==
+        Inodes.dir_type
+  }
+
   pred step(e: Ref, p: P, s: Set[Int], mc: Map[Int, Int], mm: Map[Int, Int],
             mg: Map[Int, G]) {
     exists h: Ref ::
       cstate(e, h, p.c) && p.c.s == s && p.c.mc == mc && p.c.mm == mm && p.c.mg == mg &&
-      closed(s, mm, p.c.us1, p.c.bm1) && sup_step(s, mc, mm) && hist_inv(p.q) &&
-      since(p.k) && may(p.q, p.w)
+      closed(s, mm, p.c.us1, p.c.bm1) && sup_step(s, mc, mm) &&
+      root_step(s, mc, mm) && hist_inv(p.q) && since(p.k) && may(p.q, p.w)
   }
 
   // The commit of the state c takes the inodes from pre to post.
@@ -1210,7 +1276,7 @@ module BClient[O: InodeContent] : TxnClient {
   // The history gets the commit's entry.
   lemma publish(q: Ref, c: St, k: Int, w: Option[Map[Int, V]], mg1: Map[Int, G])
     returns (ghost x: Entry)
-    requires hist_inv(q) && since(k) && may(q, w)
+    requires hist_inv(q) && since(k) && may(q, w) && root_step(c.s, c.mc, c.mm)
     requires forall a: Int :: a in c.s ==> value(a, c.mc[a], c.mg[a])
     requires forall a: Int :: {mg1[a]}
       ino_in(c.s, a) ==> mg1[a].tb == c.bm1[a] && mg1[a].tset == c.us1[a]
@@ -1240,6 +1306,8 @@ module BClient[O: InodeContent] : TxnClient {
     ghost val es1: Set[Entry] := es ++ {x};
     ghost val hs1: Seq[Map[Int, V]] := hs ++ [post];
     assert last(hs1) == post;
+    FsState.inode_obj(root_ino);
+    extend(es, hs, post);
     fpu(cell(0), log, Log.full(Entries.set(es)), Log.full(Entries.set(es1)));
     fpu(cell(0), cnt, Count.full(x.n), Count.full(x.n + 1));
     assert commits(c, pre, post);
