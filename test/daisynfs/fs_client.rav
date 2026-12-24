@@ -659,20 +659,12 @@ module BClient[O: InodeContent] : TxnClient {
     ensures forall a: Int :: a in ks ==> parts(a, vm[a], gm[a])
     ensures agreed(ks, vm, gm)
   {
-    assert forall a: Int :: a in ks ==>
-      (is_inode_obj(a) ==> tree_at(a, vm[a], gm[a].tb, gm[a].tset) &&
-         (forall b: Int :: {loc(b)} b in gm[a].tset ==>
-            own(loc(b).bv, gm[a].tb[b], 2.0 / 3.0))) &&
-      (is_data_obj(a) ==>
-         own(loc(data_bn(a)).bv, ObjBytes.obj_bytes(vm[a], a), 1.0 / 3.0)) &&
-      (is_bit_obj(a) && vm[a] != 1 ==> own(loc(bit_bn(a)).bv, gm[a].fd, 2.0 / 3.0))
-      requires parts(a, vm[a], gm[a])
-      with {
-      unfold parts(a, vm[a], gm[a]);
-      if (is_inode_obj(a)) { unfold d_ino(a, gm[a].tset, gm[a].tb); }
-      if (is_data_obj(a)) { unfold d_dat(data_bn(a), ObjBytes.obj_bytes(vm[a], a)); }
-      if (is_bit_obj(a) && vm[a] != 1) { unfold d_bit(bit_bn(a), gm[a].fd); }
-    }
+    unfold forall a: Int :: a in ks ==> parts(a, vm[a], gm[a]);
+    unfold forall a: Int :: a in ks && is_inode_obj(a) ==> d_ino(a, gm[a].tset, gm[a].tb);
+    unfold forall a: Int :: a in ks && is_data_obj(a) ==> d_dat(data_bn(a),
+      ObjBytes.obj_bytes(vm[a], a));
+    unfold forall a: Int :: a in ks && is_bit_obj(a) && vm[a] != 1 ==> d_bit(bit_bn(a),
+      gm[a].fd);
     assert forall a: Int :: {ino_in(ks, a)}
        ino_in(ks, a) ==> tree_at(a, vm[a], gm[a].tb, gm[a].tset);
     assert forall a1: Int, a2: Int, b: Int :: {b in gm[a1].tset, b in gm[a2].tset}
@@ -691,20 +683,12 @@ module BClient[O: InodeContent] : TxnClient {
         assert own(loc(b).bv, gm[ba(b)].fd, 2.0 / 3.0);
       }
     }
-    assert forall a: Int :: a in ks ==> parts(a, vm[a], gm[a])
-      requires
-        (is_inode_obj(a) ==> tree_at(a, vm[a], gm[a].tb, gm[a].tset) &&
-           (forall b: Int :: {loc(b)} b in gm[a].tset ==>
-              own(loc(b).bv, gm[a].tb[b], 2.0 / 3.0))) &&
-        (is_data_obj(a) ==>
-           own(loc(data_bn(a)).bv, ObjBytes.obj_bytes(vm[a], a), 1.0 / 3.0)) &&
-        (is_bit_obj(a) && vm[a] != 1 ==> own(loc(bit_bn(a)).bv, gm[a].fd, 2.0 / 3.0))
-      with {
-      if (is_inode_obj(a)) { fold d_ino(a, gm[a].tset, gm[a].tb); }
-      if (is_data_obj(a)) { fold d_dat(data_bn(a), ObjBytes.obj_bytes(vm[a], a)); }
-      if (is_bit_obj(a) && vm[a] != 1) { fold d_bit(bit_bn(a), gm[a].fd); }
-      fold parts(a, vm[a], gm[a]);
-    }
+    fold forall a: Int :: a in ks && is_inode_obj(a) ==> d_ino(a, gm[a].tset, gm[a].tb);
+    fold forall a: Int :: a in ks && is_data_obj(a) ==> d_dat(data_bn(a),
+      ObjBytes.obj_bytes(vm[a], a));
+    fold forall a: Int :: a in ks && is_bit_obj(a) && vm[a] != 1 ==> d_bit(bit_bn(a),
+      gm[a].fd);
+    fold forall a: Int :: a in ks ==> parts(a, vm[a], gm[a]);
   }
 
   lemma open_lent(s: Set[Int], m: Map[Int, Int], mg: Map[Int, G])
@@ -712,12 +696,7 @@ module BClient[O: InodeContent] : TxnClient {
     ensures forall a: Int :: a in s ==>
       parts(a, m[a], mg[a]) && value(a, m[a], mg[a]) && format(a, m[a])
   {
-    assert forall a: Int :: a in s ==>
-      parts(a, m[a], mg[a]) && value(a, m[a], mg[a]) && format(a, m[a])
-      requires lent(a, m[a], mg[a])
-      with {
-      unfold lent(a, m[a], mg[a]);
-    }
+    unfold forall a: Int :: a in s ==> lent(a, m[a], mg[a]);
   }
 
   lemma close_lent(s: Set[Int], m: Map[Int, Int], mg: Map[Int, G])
@@ -725,11 +704,7 @@ module BClient[O: InodeContent] : TxnClient {
       parts(a, m[a], mg[a]) && value(a, m[a], mg[a]) && format(a, m[a])
     ensures forall a: Int :: a in s ==> lent(a, m[a], mg[a])
   {
-    assert forall a: Int :: a in s ==> lent(a, m[a], mg[a])
-      requires parts(a, m[a], mg[a]) && value(a, m[a], mg[a]) && format(a, m[a])
-      with {
-      fold lent(a, m[a], mg[a]);
-    }
+    fold forall a: Int :: a in s ==> lent(a, m[a], mg[a]);
   }
 
   lemma mirror(e: Ref, ks: Set[Int], vm: Map[Int, Int], gm: Map[Int, G]) {
@@ -1050,30 +1025,10 @@ module BClient[O: InodeContent] : TxnClient {
     ensures forall b: Int :: bit_in(s, b) ==> spec_bit(h, b, mm[ba(b)])
     ensures excl(s, mm, us1, hs)
   {
-    assert forall a: Int :: ino_in(s, a) ==>
-      (forall b: Int :: {vl(h, b)} {b in us1[a]} b in us1[a] ==>
-         own(vl(h, b).tk, 1, 0.75))
-      requires spec_ino(h, a, us1[a])
-      with {
-      unfold spec_ino(h, a, us1[a]);
-    }
-    assert forall b: Int :: bit_in(s, b) ==>
-      (mm[ba(b)] != 1 ==> own(vl(h, b).tk, 1, 0.75))
-      requires spec_bit(h, b, mm[ba(b)])
-      with {
-      unfold spec_bit(h, b, mm[ba(b)]);
-    }
-    assert forall a: Int :: ino_in(s, a) ==> spec_ino(h, a, us1[a])
-      requires forall b: Int :: {vl(h, b)} {b in us1[a]} b in us1[a] ==>
-        own(vl(h, b).tk, 1, 0.75)
-      with {
-      fold spec_ino(h, a, us1[a]);
-    }
-    assert forall b: Int :: bit_in(s, b) ==> spec_bit(h, b, mm[ba(b)])
-      requires mm[ba(b)] != 1 ==> own(vl(h, b).tk, 1, 0.75)
-      with {
-      fold spec_bit(h, b, mm[ba(b)]);
-    }
+    unfold forall a: Int :: ino_in(s, a) ==> spec_ino(h, a, us1[a]);
+    unfold forall b: Int :: bit_in(s, b) ==> spec_bit(h, b, mm[ba(b)]);
+    fold forall a: Int :: ino_in(s, a) ==> spec_ino(h, a, us1[a]);
+    fold forall b: Int :: bit_in(s, b) ==> spec_bit(h, b, mm[ba(b)]);
   }
 
   // The durable parts of the pooled blocks: 2/3 of each at its committed contents.
@@ -1084,19 +1039,9 @@ module BClient[O: InodeContent] : TxnClient {
     requires r_own(s, mc, mg, hs, t, xc) && r_src(s, mc, mg, hs, t)
     ensures forall b: Int :: {loc(b)} b in hs ==> own(loc(b).bv, xc[b], 2.0 / 3.0)
   {
-    assert forall b: Int :: {loc(b)} bit_in(s, b) && mc[ba(b)] != 1 ==>
-      own(loc(b).bv, mg[ba(b)].fd, 2.0 / 3.0)
-      requires d_bit(b, mg[ba(b)].fd)
-      with {
-      unfold d_bit(b, mg[ba(b)].fd);
-    }
-    assert forall a: Int :: ino_in(s, a) ==>
-      (forall b: Int :: {loc(b)} b in mg[a].tset ==>
-        own(loc(b).bv, mg[a].tb[b], 2.0 / 3.0))
-      requires d_ino(a, mg[a].tset, mg[a].tb)
-      with {
-      unfold d_ino(a, mg[a].tset, mg[a].tb);
-    }
+    unfold forall b: Int :: {loc(b)} bit_in(s, b) && mc[ba(b)] != 1 ==> d_bit(b,
+      mg[ba(b)].fd);
+    unfold forall a: Int :: ino_in(s, a) ==> d_ino(a, mg[a].tset, mg[a].tb);
   }
   // The durable parts of the blocks after the commit: 2/3 of each pooled block, and 1/3
   // of each data block, at its new contents.
@@ -1131,14 +1076,8 @@ module BClient[O: InodeContent] : TxnClient {
     ensures forall a: Int :: a in s ==> parts(a, mm[a], mg1[a])
   {
     objs();
-    assert forall a: Int :: a in s ==> parts(a, mm[a], mg1[a])
-      requires
-        (is_inode_obj(a) ==> d_ino(a, mg1[a].tset, mg1[a].tb)) &&
-        (is_data_obj(a) ==> d_dat(data_bn(a), ObjBytes.obj_bytes(mm[a], a))) &&
-        (is_bit_obj(a) && mm[a] != 1 ==> d_bit(bit_bn(a), mg1[a].fd))
-      with {
-      fold parts(a, mm[a], mg1[a]);
-    }
+    assert forall a: Int :: {a in s} a in s && is_inode_obj(a) ==> ino_in(s, a);
+    fold forall a: Int :: a in s ==> parts(a, mm[a], mg1[a]);
   }
 
   // The durable parts of the blocks of the objects s, at the values mc and ghost values
@@ -1151,20 +1090,8 @@ module BClient[O: InodeContent] : TxnClient {
     ensures forall b: Int :: bit_in(s, b) && mc[ba(b)] != 1 ==> d_bit(b, mg[ba(b)].fd)
   {
     objs();
-    assert forall a: Int :: a in s ==>
-      (is_inode_obj(a) ==> d_ino(a, mg[a].tset, mg[a].tb)) &&
-      (is_data_obj(a) ==> d_dat(data_bn(a), ObjBytes.obj_bytes(mc[a], a))) &&
-      (is_bit_obj(a) && mc[a] != 1 ==> d_bit(bit_bn(a), mg[a].fd))
-      requires parts(a, mc[a], mg[a])
-      with {
-      unfold parts(a, mc[a], mg[a]);
-    }
-    assert forall b: Int :: {loc(b)} dat_in(s, b) ==>
-      own(loc(b).bv, data_at(mc, b), 1.0 / 3.0)
-      requires d_dat(b, data_at(mc, b))
-      with {
-      unfold d_dat(b, data_at(mc, b));
-    }
+    unfold forall a: Int :: a in s ==> parts(a, mc[a], mg[a]);
+    unfold forall b: Int :: {loc(b)} dat_in(s, b) ==> d_dat(b, data_at(mc, b));
   }
 
   // The durable parts after the commit.
@@ -1182,22 +1109,9 @@ module BClient[O: InodeContent] : TxnClient {
     assert forall a: Int :: {mg1[a]}
       (ino_in(c.s, a) ==> mg1[a].tb == c.bm1[a] && mg1[a].tset == c.us1[a]) &&
       (a in c.s && is_bit_obj(a) ==> mg1[a].fd == c.z1[bit_bn(a)]);
-    assert forall b: Int :: bit_in(c.s, b) && c.mm[ba(b)] != 1 ==> d_bit(b, c.z1[b])
-      requires own(loc(b).bv, c.z1[b], 2.0 / 3.0)
-      with {
-      fold d_bit(b, c.z1[b]);
-    }
-    assert forall b: Int :: dat_in(c.s, b) ==> d_dat(b, data_at(c.mm, b))
-      requires own(loc(b).bv, data_at(c.mm, b), 1.0 / 3.0)
-      with {
-      fold d_dat(b, data_at(c.mm, b));
-    }
-    assert forall a: Int :: ino_in(c.s, a) ==> d_ino(a, c.us1[a], c.bm1[a])
-      requires forall b: Int :: {loc(b)} b in c.us1[a] ==>
-        own(loc(b).bv, c.bm1[a][b], 2.0 / 3.0)
-      with {
-      fold d_ino(a, c.us1[a], c.bm1[a]);
-    }
+    fold forall b: Int :: bit_in(c.s, b) && c.mm[ba(b)] != 1 ==> d_bit(b, c.z1[b]);
+    fold forall b: Int :: dat_in(c.s, b) ==> d_dat(b, data_at(c.mm, b));
+    fold forall a: Int :: ino_in(c.s, a) ==> d_ino(a, c.us1[a], c.bm1[a]);
     fold_lent(c.s, c.mm, mg1);
   }
 
@@ -1234,21 +1148,8 @@ module BClient[O: InodeContent] : TxnClient {
       fold v_bit(e, b, c.z1[b]);
     }
     ghost val mg1: Map[Int, G] := next_g(c.s, c.mg, c.us1, c.bm1, c.z1);
-    assert forall a: Int :: ino_in(c.s, a) ==> v_ino(e, a, c.us1[a], c.bm1[a])
-      requires forall b: Int :: {vl(e, b)} b in c.us1[a] ==>
-        own(vl(e, b).vo, a, 1.0) && own(vl(e, b).vx, c.bm1[a][b], 0.5)
-      with {
-      fold v_ino(e, a, c.us1[a], c.bm1[a]);
-    }
-    assert forall a: Int :: a in c.s ==> lk(e, a, c.mm[a], mg1[a])
-      requires
-        (is_inode_obj(a) ==> v_ino(e, a, c.us1[a], c.bm1[a])) &&
-        (is_data_obj(a) ==>
-          own(vl(e, data_bn(a)).vx, ObjBytes.obj_bytes(c.mm[a], a), 0.5)) &&
-        (is_bit_obj(a) && c.mm[a] != 1 ==> v_bit(e, bit_bn(a), c.z1[bit_bn(a)]))
-      with {
-      fold lk(e, a, c.mm[a], mg1[a]);
-    }
+    fold forall a: Int :: ino_in(c.s, a) ==> v_ino(e, a, c.us1[a], c.bm1[a]);
+    fold forall a: Int :: a in c.s ==> lk(e, a, c.mm[a], mg1[a]);
   }
 
   // The superblock's part after the commit.
@@ -1259,11 +1160,7 @@ module BClient[O: InodeContent] : TxnClient {
     ensures FsState.sup() in s && mm[FsState.sup()] != 0 ==> formatted()
   {
     ghost val a0: Int := FsState.sup();
-    assert forall a: Int :: a in s && a != a0 ==> format(a, mm[a])
-      requires format(a, mc[a])
-      with {
-      fold format(a, mm[a]);
-    }
+    fold forall a: Int :: a in s && a != a0 ==> format(a, mm[a]);
     if (a0 in s) {
       unfold format(a0, mc[a0]);
       if (mc[a0] == 0 && mm[a0] != 0) {
@@ -1285,12 +1182,7 @@ module BClient[O: InodeContent] : TxnClient {
     ensures w is some ==> x.pre == w.value && own(q.top, x.post, 0.5)
     opens hist_inv(q)
   {
-    assert forall a: Int :: {cell(a)} ino_in(c.s, a) ==>
-      own(cell(a).fv, mk_v(inode_of(a, c.mc[a]), c.mg[a].tb, c.mg[a].tset), 0.5)
-      requires value(a, c.mc[a], c.mg[a])
-      with {
-      unfold value(a, c.mc[a], c.mg[a]);
-    }
+    unfold forall a: Int :: {cell(a)} ino_in(c.s, a) ==> value(a, c.mc[a], c.mg[a]);
     unfold hist_inv(q)[ghost val m := m, ghost val d := d, ghost val m0 := m0];
     unfold hist_at(m)[ghost val es := es, ghost val hs := hs];
     ghost val pre: Map[Int, V] := last(hs);
@@ -1319,11 +1211,7 @@ module BClient[O: InodeContent] : TxnClient {
     } else {
       fold hist_inv(q)[m := post, d := d, m0 := m0];
     }
-    assert forall a: Int :: a in c.s ==> value(a, c.mm[a], mg1[a])
-      requires is_inode_obj(a) ==> own(cell(a).fv, post[a], 0.5)
-      with {
-      fold value(a, c.mm[a], mg1[a]);
-    }
+    fold forall a: Int :: a in c.s ==> value(a, c.mm[a], mg1[a]);
   }
 
   lemma commit_step(e: Ref, p: P, s: Set[Int], mc: Map[Int, Int], mm: Map[Int, Int],
@@ -1335,11 +1223,7 @@ module BClient[O: InodeContent] : TxnClient {
     unfold cstate(e, h, c);
     unfold pool(e, h, c.hs, c.t, c.xc);
     pooled(h, s, mm, c.us1, c.hs);
-    assert forall a: Int :: a in s ==> ex(a, mm[a])
-      requires ex(a, mc[a])
-      with {
-      fold ex(a, mm[a]);
-    }
+    fold forall a: Int :: a in s ==> ex(a, mm[a]);
     open_lent(s, mc, mg);
     commit_d(c);
     commit_v(e, c);
@@ -1365,27 +1249,10 @@ module BClient[O: InodeContent] : TxnClient {
     unfold cstate(e, h, c);
     unfold pool(e, h, c.hs, c.t, c.xc);
     reveal rel;
-    assert forall b: Int :: bit_in(c.s, b) && c.mc[ba(b)] != 1 ==>
-      v_bit(e, b, c.mg[ba(b)].fd)
-      requires own(vl(e, b).vo, -1, 1.0) && own(vl(e, b).vx, c.mg[ba(b)].fd, 0.5)
-      with {
-      fold v_bit(e, b, c.mg[ba(b)].fd);
-    }
-    assert forall a: Int :: ino_in(c.s, a) ==> v_ino(e, a, c.mg[a].tset, c.mg[a].tb)
-      requires forall b: Int :: {vl(e, b)} b in c.mg[a].tset ==>
-        own(vl(e, b).vo, a, 1.0) && own(vl(e, b).vx, c.mg[a].tb[b], 0.5)
-      with {
-      fold v_ino(e, a, c.mg[a].tset, c.mg[a].tb);
-    }
-    assert forall a: Int :: a in c.s ==> lk(e, a, c.mc[a], c.mg[a])
-      requires
-        (is_inode_obj(a) ==> v_ino(e, a, c.mg[a].tset, c.mg[a].tb)) &&
-        (is_data_obj(a) ==>
-          own(vl(e, data_bn(a)).vx, ObjBytes.obj_bytes(c.mc[a], a), 0.5)) &&
-        (is_bit_obj(a) && c.mc[a] != 1 ==> v_bit(e, bit_bn(a), c.mg[a].fd))
-      with {
-      fold lk(e, a, c.mc[a], c.mg[a]);
-    }
+    fold forall b: Int :: bit_in(c.s, b) && c.mc[ba(b)] != 1 ==> v_bit(e, b,
+      c.mg[ba(b)].fd);
+    fold forall a: Int :: ino_in(c.s, a) ==> v_ino(e, a, c.mg[a].tset, c.mg[a].tb);
+    fold forall a: Int :: a in c.s ==> lk(e, a, c.mc[a], c.mg[a]);
   }
 
   // Steps of a transaction.

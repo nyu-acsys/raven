@@ -1643,14 +1643,10 @@ module DirFs {
     ghost var o: Set[Int];
     o :| F.txn(tx, g.e, h, o) && files(h, o, m);
     unfold files(h, o, m);
-    assert forall ino: Int :: {m[ino]} ino_ok(ino) && inode_id(ino) in o ==>
-      (exists st: View :: closed(h, ino, st) && file_of(st) == m[ino].value.now) &&
-      (exists st: View :: F.found(h, ino, val_of(st)) && file_of(st) == m[ino].value.was)
-      requires file(h, ino, m[ino].value)
-      with {
-      unfold file(h, ino, m[ino].value);
-      unfold origin(h, ino, m[ino].value.was);
-    }
+    unfold forall ino: Int :: {m[ino]} ino_ok(ino) && inode_id(ino) in o ==> file(h, ino,
+      m[ino].value);
+    unfold forall ino: Int :: {m[ino]} ino_ok(ino) && inode_id(ino) in o ==> origin(h,
+      ino, m[ino].value.was);
     ghost var s0: Map[Int, View];
     ghost var s1: Map[Int, View];
     s1 :| forall ino: Int :: {m[ino]} ino_ok(ino) && inode_id(ino) in o ==>

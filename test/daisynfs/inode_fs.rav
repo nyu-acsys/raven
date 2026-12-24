@@ -581,23 +581,12 @@ module InodeFs[O: InodeContent] {
       J.T.Locks.shard_inv(_, _, _)
   {
     unfold txn(tx, e, h, o)[ghost val t := t, ghost val c := c];
-    assert forall ino: Int :: {v0[ino]} ino_ok(ino) && inode_id(ino) in o ==>
-      own(vl(h, inode_id(ino)).h0, v0[ino], 0.5)
-      requires found(h, ino, v0[ino])
-      with {
-      unfold found(h, ino, v0[ino]);
-    }
-    assert forall ino: Int :: {v1[ino]} ino_ok(ino) && inode_id(ino) in o ==>
-      own(vl(h, inode_id(ino)).hv, v1[ino].viv, 0.5) &&
-      own(vl(h, inode_id(ino)).hb, v1[ino].vbm, 0.5) &&
-      own(vl(h, inode_id(ino)).hu, v1[ino].vus, 0.5) &&
-      Inodes.inode_valid(v1[ino].viv) && tree_ok(v1[ino].viv, v1[ino].vbm, v1[ino].vus) &&
-      O.ok(v1[ino].viv, v1[ino].vbm)
-      requires closed(h, ino, v1[ino].viv, v1[ino].vbm, v1[ino].vus)
-      with {
-      unfold closed(h, ino, v1[ino].viv, v1[ino].vbm, v1[ino].vus);
-      unfold held(h, ino, v1[ino].viv, v1[ino].vbm, v1[ino].vus);
-    }
+    unfold forall ino: Int :: {v0[ino]} ino_ok(ino) && inode_id(ino) in o ==> found(h,
+      ino, v0[ino]);
+    unfold forall ino: Int :: {v1[ino]} ino_ok(ino) && inode_id(ino) in o ==> closed(h,
+      ino, v1[ino].viv, v1[ino].vbm, v1[ino].vus);
+    unfold forall ino: Int :: {v1[ino]} ino_ok(ino) && inode_id(ino) in o ==> held(h, ino,
+      v1[ino].viv, v1[ino].vbm, v1[ino].vus);
     assert forall ino: Int :: {v0[ino]} {v1[ino]} ino_ok(ino) && inode_id(ino) in o ==>
       found_at(t, inode_id(ino)) == v0[ino] &&
       mk_v(inode_of(inode_id(ino), t.mm[inode_id(ino)]), c.bm1[inode_id(ino)],
@@ -752,19 +741,7 @@ module InodeFs[O: InodeContent] {
     BClient.objs();
     assert FsHist.last([m]) == m;
     fold FsHist.hist_at(m)[es := {}, hs := [m]];
-    assert forall a: Int :: J.T.B.covered(a) ==> zero_part(a)
-      requires J.T.Jrnl.dpt(a, 0) &&
-        (is_inode_obj(a) ==> own(FsHist.cell(a).FsHist.fv, FsHist.v_zero(), 0.5)) &&
-        (FsState.is_data_obj(a) ==>
-           own(FsGhost.loc(FsState.data_bn(a)).FsGhost.bv, FsTree.zero_block(),
-               1.0 / 3.0)) &&
-        (FsState.is_bit_obj(a) ==>
-           own(FsGhost.loc(FsState.bit_bn(a)).FsGhost.bv, FsTree.zero_block(),
-               2.0 / 3.0)) &&
-        (a == sup() ==> own(FsHist.cell(0).FsHist.fm, FsHist.Count.full(0)))
-      with {
-      fold zero_part(a);
-    }
+    fold forall a: Int :: J.T.B.covered(a) ==> zero_part(a);
   }
 
   // A disk of zeros is one with zero inodes.
@@ -843,11 +820,7 @@ module InodeFs[O: InodeContent] {
     ensures A.alloc_lock(a, max / 8)
     opens A.alloc_lock(_, _)
   {
-    assert forall n: Int :: {AnyNum.p(n)} 0 < n && n < max ==> AnyNum.p(n)
-      requires true
-      with {
-      fold AnyNum.p(n);
-    }
+    fold forall n: Int :: {AnyNum.p(n)} 0 < n && n < max ==> AnyNum.p(n);
     a := A.mk_max_alloc(max);
   }
 

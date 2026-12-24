@@ -403,11 +403,7 @@ module Anything : TxnClient {
   lemma lks(e: Ref, s: Set[Int], mc: Map[Int, Int], mg: Map[Int, G])
     ensures forall a: Int :: a in s ==> lk(e, a, mc[a], mg[a])
   {
-    assert forall a: Int :: a in s ==> lk(e, a, mc[a], mg[a])
-      requires true
-      with {
-      fold lk(e, a, mc[a], mg[a]);
-    }
+    fold forall a: Int :: a in s ==> lk(e, a, mc[a], mg[a]);
   }
 
   pred step(e: Ref, p: P, s: Set[Int], mc: Map[Int, Int], mm: Map[Int, Int], mg: Map[Int, G]) {
@@ -442,14 +438,10 @@ module Anything : TxnClient {
   {
     mg1 := mg;
     unfold step(e, p, s, mc, mm, mg);
-    assert forall a: Int :: a in s ==> ex(a, mm[a]) && lent(a, mm[a], mg[a])
-      requires ex(a, mc[a]) && lent(a, mc[a], mg[a])
-      with {
-      unfold ex(a, mc[a]);
-      unfold lent(a, mc[a], mg[a]);
-      fold ex(a, mm[a]);
-      fold lent(a, mm[a], mg[a]);
-    }
+    unfold forall a: Int :: a in s ==> ex(a, mc[a]);
+    unfold forall a: Int :: a in s ==> lent(a, mc[a], mg[a]);
+    fold forall a: Int :: a in s ==> ex(a, mm[a]);
+    fold forall a: Int :: a in s ==> lent(a, mm[a], mg[a]);
     lks(e, s, mm, mg);
     fold done(e, p, s, mc, mm, mg);
   }

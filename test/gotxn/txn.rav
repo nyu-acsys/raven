@@ -174,11 +174,7 @@ module Blocks[K: KindSchema, C: TxnClient] : AddrResource {
     requires forall a: Int :: covered(a) && !o[a] ==> contents(a, vm[a], gm[a])
     ensures forall a: Int :: covered(a) && !o[a] ==> crash(a)
   {
-    assert forall a: Int :: covered(a) && !o[a] ==> crash(a)
-      requires contents(a, vm[a], gm[a])
-      with {
-      fold crash(a)[v := vm[a], g := gm[a]];
-    }
+    fold forall a: Int :: covered(a) && !o[a] ==> crash(a)[v := vm[a], g := gm[a]];
   }
 
   // The crash parts of the objects ks at values vm and gm.
@@ -186,11 +182,7 @@ module Blocks[K: KindSchema, C: TxnClient] : AddrResource {
     requires forall a: Int :: a in ks ==> contents(a, vm[a], gm[a])
     ensures forall a: Int :: a in ks ==> crash(a)
   {
-    assert forall a: Int :: a in ks ==> crash(a)
-      requires contents(a, vm[a], gm[a])
-      with {
-      fold crash(a)[v := vm[a], g := gm[a]];
-    }
+    fold forall a: Int :: a in ks ==> crash(a)[v := vm[a], g := gm[a]];
   }
 
   // The client's facts about the objects ks, from their borrows.
@@ -202,36 +194,19 @@ module Blocks[K: KindSchema, C: TxnClient] : AddrResource {
     ensures forall a: Int :: {slot(e, a)} a in ks ==> access(e, a, mc[a], mg[a])
     ensures C.facts(ks, mc, mg)
   {
-    assert forall a: Int :: {slot(e, a)} a in ks ==> tokens(e, a, mc[a], mg[a])
-      requires access(e, a, mc[a], mg[a])
-      with {
-      unfold access(e, a, mc[a], mg[a]);
-    }
+    unfold forall a: Int :: {slot(e, a)} a in ks ==> access(e, a, mc[a], mg[a]);
     unfold bor(e)[ghost val o := o, ghost val vm := vm, ghost val gm := gm];
     assert forall a: Int :: {slot(e, a)} {o[a]} a in ks ==>
       !o[a] && vm[a] == mc[a] && gm[a] == mg[a]
       with {
       assert tokens(e, a, mc[a], mg[a]);
     }
-    assert forall a: Int :: a in ks ==>
-      dpt(a, mc[a]) && C.ex(a, mc[a]) && C.lent(a, mc[a], mg[a])
-      requires contents(a, vm[a], gm[a])
-      with {
-      unfold contents(a, vm[a], gm[a]);
-    }
+    unfold forall a: Int :: a in ks ==> contents(a, vm[a], gm[a]);
     C.learn(ks, mc, mg);
-    assert forall a: Int :: a in ks ==> contents(a, mc[a], mg[a])
-      requires dpt(a, mc[a]) && C.ex(a, mc[a]) && C.lent(a, mc[a], mg[a])
-      with {
-      fold contents(a, mc[a], mg[a]);
-    }
+    fold forall a: Int :: a in ks ==> contents(a, mc[a], mg[a]);
     fold bor(e)[o := o, vm := { a: Int :: a in ks ? mc[a] : vm[a] },
                 gm := { a: Int :: a in ks ? mg[a] : gm[a] }];
-    assert forall a: Int :: {slot(e, a)} a in ks ==> access(e, a, mc[a], mg[a])
-      requires tokens(e, a, mc[a], mg[a])
-      with {
-      fold access(e, a, mc[a], mg[a]);
-    }
+    fold forall a: Int :: {slot(e, a)} a in ks ==> access(e, a, mc[a], mg[a]);
   }
 
   // What the object a's resources tell the client, from its borrow.
@@ -261,11 +236,7 @@ module Blocks[K: KindSchema, C: TxnClient] : AddrResource {
       contents(a, mc[a], mg[a]) && held(e, a, mc[a], mg[a])
     lends forall a: Int :: a in ks ==> bor(e)[a]
   {
-    assert forall a: Int :: {slot(e, a)} a in ks ==> tokens(e, a, mc[a], mg[a])
-      requires access(e, a, mc[a], mg[a])
-      with {
-      unfold access(e, a, mc[a], mg[a]);
-    }
+    unfold forall a: Int :: {slot(e, a)} a in ks ==> access(e, a, mc[a], mg[a]);
     unfold bor(e)[ghost val o := o, ghost val vm := vm, ghost val gm := gm];
     assert forall a: Int :: {slot(e, a)} {o[a]} a in ks ==>
       !o[a] && vm[a] == mc[a] && gm[a] == mg[a]
@@ -318,11 +289,7 @@ module Blocks[K: KindSchema, C: TxnClient] : AddrResource {
     !}
     fold bor(e)[vm := { a: Int :: a in ks ? mc[a] : vm[a] },
                 gm := { a: Int :: a in ks ? mg[a] : gm[a] }];
-    assert forall a: Int :: {slot(e, a)} a in ks ==> access(e, a, mc[a], mg[a])
-      requires tokens(e, a, mc[a], mg[a])
-      with {
-      fold access(e, a, mc[a], mg[a]);
-    }
+    fold forall a: Int :: {slot(e, a)} a in ks ==> access(e, a, mc[a], mg[a]);
   }
 
   // The new values of the objects ks while their holder borrows them.
@@ -783,12 +750,8 @@ module Txn[K: KindSchema, C: TxnClient] {
     ensures forall a: Int :: a in s ==> B.crash(a)
   {
     durables_dpts(s, m);
-    assert forall a: Int :: a in s ==> B.crash(a)
-      requires dpt(a, m[a]) && C.ex(a, m[a]) && C.lent(a, m[a], mg[a])
-      with {
-      fold B.contents(a, m[a], mg[a]);
-      fold B.crash(a)[v := m[a], g := mg[a]];
-    }
+    fold forall a: Int :: a in s ==> B.contents(a, m[a], mg[a]);
+    fold forall a: Int :: a in s ==> B.crash(a)[v := m[a], g := mg[a]];
   }
 
   // The borrowed resources of the objects s, opened and closed.
@@ -797,12 +760,7 @@ module Txn[K: KindSchema, C: TxnClient] {
     ensures forall a: Int :: a in s ==> dpt(a, m[a])
     ensures forall a: Int :: a in s ==> C.ex(a, m[a]) && C.lent(a, m[a], mg[a])
   {
-    assert forall a: Int :: a in s ==>
-      dpt(a, m[a]) && C.ex(a, m[a]) && C.lent(a, m[a], mg[a])
-      requires B.contents(a, m[a], mg[a])
-      with {
-      unfold B.contents(a, m[a], mg[a]);
-    }
+    unfold forall a: Int :: a in s ==> B.contents(a, m[a], mg[a]);
   }
 
   lemma close_contents(s: Set[Int], m: Map[Int, Int], mg: Map[Int, C.G])
@@ -810,11 +768,7 @@ module Txn[K: KindSchema, C: TxnClient] {
     requires forall a: Int :: a in s ==> C.ex(a, m[a]) && C.lent(a, m[a], mg[a])
     ensures forall a: Int :: a in s ==> B.contents(a, m[a], mg[a])
   {
-    assert forall a: Int :: a in s ==> B.contents(a, m[a], mg[a])
-      requires dpt(a, m[a]) && C.ex(a, m[a]) && C.lent(a, m[a], mg[a])
-      with {
-      fold B.contents(a, m[a], mg[a]);
-    }
+    fold forall a: Int :: a in s ==> B.contents(a, m[a], mg[a]);
   }
 
   // commitNoRelease, for wait = true: the journal's CommitWait under the borrows of the
@@ -916,11 +870,7 @@ module Nats : TxnClient {
   lemma lks(e: Ref, s: Set[Int], mc: Map[Int, Int], mg: Map[Int, G])
     ensures forall a: Int :: a in s ==> lk(e, a, mc[a], mg[a])
   {
-    assert forall a: Int :: a in s ==> lk(e, a, mc[a], mg[a])
-      requires true
-      with {
-      fold lk(e, a, mc[a], mg[a]);
-    }
+    fold forall a: Int :: a in s ==> lk(e, a, mc[a], mg[a]);
   }
 
   pred step(e: Ref, p: P, s: Set[Int], mc: Map[Int, Int], mm: Map[Int, Int], mg: Map[Int, G]) {
@@ -937,14 +887,10 @@ module Nats : TxnClient {
   {
     mg1 := mg;
     unfold step(e, p, s, mc, mm, mg);
-    assert forall a: Int :: a in s ==> ex(a, mm[a]) && lent(a, mm[a], mg[a])
-      requires ex(a, mc[a]) && lent(a, mc[a], mg[a])
-      with {
-      unfold ex(a, mc[a]);
-      unfold lent(a, mc[a], mg[a]);
-      fold ex(a, mm[a]);
-      fold lent(a, mm[a], mg[a]);
-    }
+    unfold forall a: Int :: a in s ==> ex(a, mc[a]);
+    unfold forall a: Int :: a in s ==> lent(a, mc[a], mg[a]);
+    fold forall a: Int :: a in s ==> ex(a, mm[a]);
+    fold forall a: Int :: a in s ==> lent(a, mm[a], mg[a]);
     lks(e, s, mm, mg);
     fold done(e, p, s, mc, mm, mg);
   }
@@ -971,12 +917,8 @@ module Nats : TxnClient {
   }
 
   lemma learn(s: Set[Int], mc: Map[Int, Int], mg: Map[Int, G]) {
-    assert forall a: Int :: {mc[a]} a in s ==> lent(a, mc[a], mg[a]) && 0 <= mc[a]
-      requires lent(a, mc[a], mg[a])
-      with {
-      unfold lent(a, mc[a], mg[a]);
-      fold lent(a, mc[a], mg[a]);
-    }
+    unfold forall a: Int :: {mc[a]} a in s ==> lent(a, mc[a], mg[a]);
+    fold forall a: Int :: {mc[a]} a in s ==> lent(a, mc[a], mg[a]);
   }
 }
 
