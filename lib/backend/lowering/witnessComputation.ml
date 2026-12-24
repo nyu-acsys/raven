@@ -1857,13 +1857,23 @@ let with_witness_notes (notes : Error.t list) (spec : Stmt.spec) : Stmt.spec =
   | spec_error ->
       { spec with spec_error = spec_error @ List.map notes ~f:Stmt.mk_const_spec_error }
 
+(** What a resource comes from: a statement, a resource in it, and that one's position. *)
+module Origin = struct
+  module T = struct
+    type t = Loc.t * Loc.t * int [@@deriving compare, sexp_of]
+  end
+
+  include T
+  include Comparator.Make (T)
+end
+
 type held = {
   atom : expr;
   guards : expr list;
   quantified : var_decl list;
   inner : expr list;
   held_loc : Loc.t;
-  origin : Loc.t * Loc.t * int;
+  origin : Origin.t;
 }
 (** A resource inhaled at [held_loc], by a precondition, a call or an unfold, if [guards]
     hold: for all values of the variables [quantified], [atom] where [inner] holds.
@@ -2496,18 +2506,40 @@ type state = {
   previous_assert : expr option;  (** The assertion right before, if any. *)
 }
 
-(** Whether [h] and [h'] name the same resource. *)
-let same_origin (h : held) (h' : held) : bool =
-  let loc, atom_loc, i = h.origin and loc', atom_loc', i' = h'.origin in
-  Loc.equal loc loc' && Loc.equal atom_loc atom_loc' && i = i'
+(** [held] without the entries that name the same resources as those [dropped]. *)
+let drop_origins (held : held list) (dropped : held list) : held list =
+  if List.is_empty dropped then held
+  else
+    let origins = Set.of_list (module Origin) (List.map dropped ~f:(fun h -> h.origin)) in
+    List.filter held ~f:(fun h -> not (Set.mem origins h.origin))
 
-(** [held] without the entries that name the same resource as [h]. *)
-let drop_origin (held : held list) (h : held) : held list =
-  List.filter held ~f:(fun h' -> not (same_origin h h'))
+(** Whether both are resources of the same predicate, or both fields. *)
+let same_constructor (atom : expr) (atom' : expr) : bool =
+  match (atom, atom') with
+  | App (c, _, _), App (c', _, _) -> Expr.equal_constr c c'
+  | _ -> false
+
+(** Whether a guard of [h] negates one of [h']. *)
+let exclusive (h : held) (h' : held) : bool =
+  let negates g g' = Expr.alpha_equal g (Expr.mk_not g') in
+  List.exists h.guards ~f:(fun g ->
+      List.exists h'.guards ~f:(fun g' -> negates g g' || negates g' g))
+
+(** The resources [held] where [test] holds: without the guards it implies, and without
+    the resources whose guards it contradicts. *)
+let narrow_held (test : expr) (held : held list) : held list =
+  let contradicts h = Option.is_none (normalize_conditions (test :: h.guards)) in
+  let held = drop_origins held (List.filter held ~f:contradicts) in
+  List.map held ~f:(fun h ->
+      {
+        h with
+        guards = List.filter h.guards ~f:(fun g -> not (conditions_imply [ test ] [ g ]));
+      })
 
 (** [held] without one instance of each resource that [stmt] exhales unconditionally,
-    named with the values in [pinned]. *)
-let consume_held pinned (stmt : Stmt.t) (held : held list) : held list =
+    named with the values in [pinned]. An instance exhaled under an existential ends the
+    held resources that can be it, if at most one of them is held at a time. *)
+let consume_held ~expand ~printers pinned (stmt : Stmt.t) (held : held list) : held list =
   match stmt.stmt_desc with
   | Basic (Spec (Exhale, spec)) ->
       let named = named_by pinned in
@@ -2515,11 +2547,37 @@ let consume_held pinned (stmt : Stmt.t) (held : held list) : held list =
       let consume (entries : held list) (form : expr) held =
         let forms = List.map entries ~f:(fun h -> (h, named (held_form h))) in
         List.find forms ~f:(fun (_, f) -> Expr.alpha_equal f form)
-        |> Option.value_map ~default:held ~f:(fun (h, _) -> drop_origin held h)
+        |> Option.value_map ~default:held ~f:(fun (h, _) -> drop_origins held [ h ])
+      in
+      let consume_bound atom bound held =
+        let atom = named atom in
+        let candidates =
+          List.filter held ~f:(fun h ->
+              List.is_empty h.quantified && same_constructor atom h.atom
+              &&
+              match held_witnesses ~expand ~printers atom bound (named h.atom) with
+              | Some (_, conds) -> List.is_empty conds
+              | None -> false)
+        in
+        (* The copies of an entry spell its guards differently, so any may show that it
+           excludes another entry. *)
+        let resources =
+          List.sort_and_group candidates ~compare:(fun h h' ->
+              Origin.compare h.origin h'.origin)
+        in
+        let excludes copies copies' =
+          List.exists copies ~f:(fun h -> List.exists copies' ~f:(exclusive h))
+        in
+        let rec at_most_one = function
+          | [] -> true
+          | copies :: rest -> List.for_all rest ~f:(excludes copies) && at_most_one rest
+        in
+        if at_most_one resources then drop_origins held candidates else held
       in
       List.fold (resource_atoms spec.spec_form) ~init:held
         ~f:(fun held (atom, guards, bound) ->
-          if not (List.is_empty guards && List.is_empty bound) then held
+          if not (List.is_empty guards) then held
+          else if not (List.is_empty bound) then consume_bound atom bound held
           else
             consume
               (List.filter held ~f:(fun h -> List.is_empty h.quantified))
@@ -2564,6 +2622,8 @@ let track_pinned pins (stmt : Stmt.t) pinned =
     computed witness also fall back to the arguments of resources held before them. *)
 let rewrite_stmt (stmt : Stmt.t) : Stmt.t Rewriter.t =
   let open Rewriter.Syntax in
+  let* printers = Rewriter.current_printers in
+  let* expand = Rewriter.current_type_expander in
   let basic state stmt =
     (* Held instances named by the values binds pinned, such as a call's arguments. *)
     let held =
@@ -2590,7 +2650,8 @@ let rewrite_stmt (stmt : Stmt.t) : Stmt.t Rewriter.t =
     in
     ( stmt',
       {
-        held = track_held stmt (consume_held state.pinned stmt state.held);
+        held =
+          track_held stmt (consume_held ~expand ~printers state.pinned stmt state.held);
         pinned = track_pinned pins stmt state.pinned;
         previous_assert;
       } )
@@ -2609,6 +2670,7 @@ let rewrite_stmt (stmt : Stmt.t) : Stmt.t Rewriter.t =
                       QualIdent.equal x y && Expr.alpha_equal v w));
             previous_assert = None;
           });
+      narrow = (fun test state -> { state with held = narrow_held test state.held });
       boundary = (fun state -> { state with previous_assert = None });
     }
   in

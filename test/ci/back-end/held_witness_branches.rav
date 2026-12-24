@@ -1,0 +1,64 @@
+// Witnesses of existentials from the resources held: a call that takes a resource under
+// an existential ends it, and a branch rules out the resources its test contradicts.
+
+field f: Int
+field g: Int
+
+pred cell(x: Ref, n: Int) { own(x.f, n, 1.0) }
+
+pred other(x: Ref, n: Int) { own(x.g, n, 1.0) }
+
+inline pred pair(x: Ref) {
+  exists n: Int :: cell(x, n) && other(x, n)
+}
+
+inline pred some_cell(x: Ref) {
+  exists n: Int :: cell(x, n)
+}
+
+free proc step(x: Ref) returns (ok: Bool, implicit ghost k: Int)
+  requires pair(x)
+  ensures ok ? cell(x, k) && other(x, k) : some_cell(x)
+{}
+
+free proc touch(x: Ref, implicit ghost n: Int)
+  requires cell(x, n)
+  ensures cell(x, n)
+{}
+
+// The cell of the precondition is gone after the call.
+proc after_call(x: Ref) returns (r: Bool)
+  requires pair(x)
+  ensures r ? pair(x) : some_cell(x)
+{
+  r := step(x);
+}
+
+// In the branch, the cell is the one of the successful step.
+proc in_branch(x: Ref) returns (r: Bool)
+  requires pair(x)
+  ensures some_cell(x)
+{
+  var ok: Bool;
+  ok := step(x);
+  r := ok;
+  if (ok) {
+    touch(x);
+    r := step(x);
+  }
+}
+
+// Either cell is taken by the second call.
+proc after_branch(x: Ref, b: Bool) returns (r: Bool)
+  requires pair(x)
+  ensures r ? pair(x) : some_cell(x)
+{
+  var ok: Bool := true;
+  if (b) {
+    ok := step(x);
+  }
+  r := false;
+  if (ok) {
+    r := step(x);
+  }
+}

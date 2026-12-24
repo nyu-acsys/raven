@@ -512,6 +512,7 @@ and unfold_analysis : unfolded list StructuredFlow.analysis =
                      (fun (x, e, _) (y, f, _) ->
                        Ident.(x = y) && String.equal (Expr.to_string e) (Expr.to_string f))
                      u.bound v.bound)));
+    narrow = (fun _ state -> state);
     boundary = Fn.id;
   }
 

@@ -17,6 +17,8 @@ type 's analysis = {
       (** A reachable basic statement, rewritten, and the state after it. *)
   join : Stmt.cond_desc -> 's -> 's -> 's;
       (** The state after a conditional whose branches both continue. *)
+  narrow : Expr.t -> 's -> 's;
+      (** The state at the start of a branch taken if the test holds. *)
   boundary : 's -> 's;  (** The state at the start of a branch and after a conditional. *)
 }
 
@@ -54,11 +56,13 @@ let rec walk (analysis : 's analysis) (state : 's) (stmt : Stmt.t) :
       in
       ({ stmt with stmt_desc = Block { block with block_body = List.rev body } }, after)
   | Cond cond ->
-      let* cond_then, after_then =
-        walk analysis (analysis.boundary state) cond.cond_then
+      let start test =
+        Option.fold test ~init:(analysis.boundary state) ~f:(fun state test ->
+            analysis.narrow test state)
       in
+      let* cond_then, after_then = walk analysis (start cond.cond_test) cond.cond_then in
       let+ cond_else, after_else =
-        walk analysis (analysis.boundary state) cond.cond_else
+        walk analysis (start (Option.map cond.cond_test ~f:Expr.mk_not)) cond.cond_else
       in
       let after =
         match (after_then, after_else) with
