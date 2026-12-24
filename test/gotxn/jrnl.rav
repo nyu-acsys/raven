@@ -136,6 +136,31 @@ module JrnlRes[K: KindSchema] : WalClient {
     exists r: Dep, b: Bool :: own(loc(d).jd, r, 0.5) && dep_halves(r, b)
   }
 
+  // The durable ghost state before its first use.
+  durable pred fresh() {
+    (forall a: Int :: {loc(a)} own(loc(a).jv, 0) && own(loc(a).jf, 0)) &&
+    (forall a: Int :: {loc(a)} own(loc(a).jd, dep_zero())) &&
+    own(loc(jhdr).jkn, 0) && own(loc(jhdr).jil, ILA.auth_frag(0, 0))
+  }
+
+  func dep_zero() returns (r: Dep) {
+    dep(0, 0, { i: Int :: 0 }, { a: Int :: 0 }, { a: Int :: 0 }, { a: Int :: 0 },
+        { a: Int :: 0 })
+  }
+
+  // The objects of a new log are zero.
+  lemma format()
+    requires fresh()
+    ensures res_crash(ls_zero())
+    ensures forall o: Int :: {loc(o)} obj(o) ==> halves(o, 0, 0)
+  {
+    unfold fresh();
+    ghost val z: Map[Int, Int] := { a: Int :: 0 };
+    ghost val dp: Map[Int, Dep] := { d: Int :: dep_zero() };
+    fold heap_ok(ls_zero(), z, z, { o: Int :: -1 }, dp, {}, 0);
+    fold res_crash(ls_zero())[jvm := z, jfm := z, dp := dp, n := 0, il := 0];
+  }
+
   // A commit's blocks: each holds its objects' new values, and the pinned values of its
   // other objects.
   inline pred blocks_ok(x: A, k: Int, xa: Map[Int, Int], xv: Map[Int, Int]) {
@@ -1247,6 +1272,22 @@ module Jrnl[K: KindSchema] {
 
   inline pred dpt(a: Int, v: Int) {
     obj(a) && (exists f: Int :: halves(a, v, f))
+  }
+
+  // A disk of zeros, and the durable ghost state before its first use.
+  durable pred zero_disk() {
+    zeros() && Circ.fresh() && Obj.JWal.fresh() && JrnlRes.fresh()
+  }
+
+  // A disk of zeros is what a crash of a new journal leaves, whose objects are zero.
+  lemma format()
+    requires zero_disk()
+    ensures Obj.JWal.wal_crash() && Circ.circ_crash()
+    ensures forall a: Int :: obj(a) ==> dpt(a, 0)
+  {
+    unfold zero_disk();
+    JrnlRes.format();
+    Obj.JWal.format();
   }
 
   inline pred durables_at(ds: Set[Int], m: Map[Int, Int], fm: Map[Int, Int]) {

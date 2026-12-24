@@ -28,6 +28,11 @@ module WalSpec {
     case ls(sn: Int, stp: Map[Int, Int], sdk: Map[Int, Map[Int, Int]], sil: Int, sdl: Int)
   }
 
+  // The state of a new log: the transaction 0, after which the disk is zero.
+  func ls_zero() returns (s: LS) {
+    ls(1, { i: Int :: 0 }, { i: Int :: { a: Int :: 0 } }, 0, 0)
+  }
+
   func last(s: LS) returns (m: Map[Int, Int]) {
     s.sdk[s.sn - 1]
   }
@@ -253,6 +258,28 @@ module WalLog[C: WalClient] {
 
   inline pred wal_crash() {
     wal_crash_at(wkey)
+  }
+
+  // The durable ghost state before its first use.
+  durable pred fresh() {
+    own(loc(whdr).lst, ls_zero()) && own(loc(whdr).llp, { a: Int :: -1 }) &&
+    own(loc(whdr).lcr, 0) && own(loc(whdr).lgs, 0) &&
+    own(loc(whdr).lgrp, { p: Int :: 0 }) && own(loc(whdr).lhi, { a: Int :: 0 })
+  }
+
+  // A disk of zeros has a log with no updates.
+  lemma format()
+    requires zeros() && Circ.fresh() && fresh() && C.res_crash(ls_zero())
+    ensures wal_crash() && Circ.circ_crash()
+  {
+    ghost val z: Map[Int, Int] := { a: Int :: 0 };
+    Circ.format();
+    unfold fresh();
+    fold homes(z);
+    assert crashed(ls_zero(), 0) == ls_zero();
+    fold wal_crash_at(wkey)[s := ls_zero(), lp := { a: Int :: -1 }, h := z, cs := 0,
+                            ce := 0, cas := z, cvs := z, c := 0, gs := 0, grp := z,
+                            hi := z];
   }
 
   // The in-memory state, under the lock: the circular log's handle; the sliding log

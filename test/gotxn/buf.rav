@@ -67,6 +67,10 @@ interface BlockObjects {
     ensures forall b: Int, o: Int, v: Int, p: Int :: {get(put(b, o, v), p)}
       obj(o) && obj(p) && o != p && blkof(o) == blkof(p) ==> get(put(b, o, v), p) == get(b, p)
 
+  // The objects of a zero block are zero.
+  auto lemma get_zero()
+    ensures forall o: Int :: {get(0, o)} obj(o) ==> get(0, o) == 0
+
   // An object of a whole block is the block: Install then needs no read.
   auto lemma put_whole()
     ensures forall b: Int, o: Int, v: Int :: {put(b, o, v)}
@@ -79,8 +83,9 @@ interface BlockObjects {
 }
 
 // The objects of Ints read as bit-strings, assumed: an Int b is the bits of a natural
-// number n(b) under a bijection, get(b, o) the kind's bits of n(b) from o's offset, and
-// put replaces them. The laws hold of that reading, for the kinds of the schema K.
+// number n(b) under a bijection with n(0) = 0, get(b, o) the kind's bits of n(b) from o's
+// offset, and put replaces them. The laws hold of that reading, for the kinds of the
+// schema K.
 module Objs[K: KindSchema] : BlockObjects {
 
   func kind(b: Int) returns (sz: Int) {
@@ -104,6 +109,7 @@ module Objs[K: KindSchema] : BlockObjects {
   free auto lemma get_fits()
   free auto lemma get_put_same()
   free auto lemma get_put_other()
+  free auto lemma get_zero()
   free auto lemma put_whole()
   free auto lemma bit_fits()
 }

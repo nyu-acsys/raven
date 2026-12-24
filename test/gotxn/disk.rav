@@ -8,6 +8,11 @@ module Disk {
 
   durable field blk: Int
 
+  // A disk of zeros. A block's value 0 stands for 4096 zero bytes.
+  inline pred zeros() {
+    forall a: Int :: {loc(a)} 0 <= a ==> own(loc(a).blk, 0)
+  }
+
   // Physically atomic block reads.
   atomic proc read(a: Int, implicit ghost v: Int, implicit ghost p: Real) returns (r: Int)
     requires own(loc(a).blk, v, p)

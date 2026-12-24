@@ -13,7 +13,7 @@
 // allocates afresh.
 //
 // Assumed, besides the disk model: the marshaling of the end and the addresses into the
-// header block.
+// header block, and that zero bytes hold the end 0.
 
 include "disk.rav"
 
@@ -44,6 +44,10 @@ module Circ {
       hdr1_end(hdr1_enc(e, da)) == e &&
       (forall i: Int :: {hdr1_addrs(hdr1_enc(e, da))[i]}
          0 <= i && i < logsz ==> hdr1_addrs(hdr1_enc(e, da))[i] == da[i])
+
+  // The end in a header of zero bytes.
+  free lemma hdr1_zero()
+    ensures hdr1_end(0) == 0
 
   func slot(p: Int) returns (i: Int) {
     p % logsz
@@ -88,6 +92,24 @@ module Circ {
       half(s, e, as, vs) && own(loc(hdr1).blk, b) && hdr1_end(b) == e &&
       own(loc(hdr2).blk, s) && val_slots(rv) && 0 <= s && s <= e && e <= s + logsz &&
       logged(s, e, as, hdr1_addrs(b)) && logged(s, e, vs, rv)
+  }
+
+  // The durable ghost state before its first use.
+  durable pred fresh() {
+    own(loc(hdr1).gs, 0) && own(loc(hdr1).ge, 0) &&
+    own(loc(hdr1).ga, { p: Int :: 0 }) && own(loc(hdr1).gv, { p: Int :: 0 })
+  }
+
+  // The log on zero blocks is empty.
+  lemma format()
+    requires fresh() && own(loc(hdr1).blk, 0) && own(loc(hdr2).blk, 0)
+    requires forall i: Int :: 0 <= i && i < logsz ==> own(loc(lstart + i).blk, 0)
+    ensures circ_crash() && circ_state(0, 0, { p: Int :: 0 }, { p: Int :: 0 })
+  {
+    unfold fresh();
+    hdr1_zero();
+    fold val_slots({ i: Int :: 0 });
+    fold circ_state(0, 0, { p: Int :: 0 }, { p: Int :: 0 });
   }
 
   // The addresses in memory, diskAddrs.
