@@ -988,7 +988,7 @@ module ByteFs[O: InodeContent] {
     requires not_open(h, o, ino, st0)
     ensures F.txn(tx, e, h, o ++ {FsView.inode_id(ino)})
     ensures inode(h, ino, st) && st.w && mem_inode(i, st.iv) && O.ok(st.iv, st.bm)
-    ensures FsView.inode_id(ino) in o ==> st == st0
+    ensures IndFs.opened(h, o, ino, st0, st)
   {
     i, st := IndFs.start_inode(fs, tx, ino);
   }

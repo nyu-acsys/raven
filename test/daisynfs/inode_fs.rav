@@ -31,6 +31,8 @@ module InodeFs[O: InodeContent] {
   import MemInodes.mem_inode
   import FsTree.tree_ok
   import FsView.inode_id
+  import FsHist.V
+  import FsHist.mk_v
   import FsState.inode_of
   import FsState.is_inode_obj
   import J.TS
@@ -42,6 +44,7 @@ module InodeFs[O: InodeContent] {
   import BCells.hv
   import BCells.hb
   import BCells.hu
+  import BCells.h0
   import BClient.cstate
   import BClient.St
   import BClient.ino_in
@@ -77,6 +80,23 @@ module InodeFs[O: InodeContent] {
       own(vl(h, a).hu, us1[a], a in o ? 0.5 : 1.0)
   }
 
+  // What the transaction t found at the inode object a.
+  func found_at(t: TS, a: Int) returns (v: V) {
+    mk_v(inode_of(a, t.mc[a]), t.mg[a].tb, t.mg[a].tset)
+  }
+
+  inline pred founds(h: Ref, o: Set[Int], t: TS) {
+    forall a: Int :: {vl(h, a)} is_inode_obj(a) ==>
+      own(vl(h, a).h0,
+          a in o ? found_at(t, a) : mk_v(inode_of(0, 0), { q: Int :: [] }, {}),
+          a in o ? 0.5 : 1.0)
+  }
+
+  // The transaction with tokens h found v at the inode ino.
+  pred found(h: Ref, ino: Int, v: V) {
+    ino_ok(ino) && own(vl(h, inode_id(ino)).h0, v, 0.5)
+  }
+
   // The value v of the inode object a is a valid inode's encoding.
   opaque func v_ok(a: Int, v: Int) returns (r: Bool) {
     FsState.inode_v_ok(a, v)
@@ -87,9 +107,8 @@ module InodeFs[O: InodeContent] {
     exists t: TS, c: St ::
       txn_rep(tx, e.l, e.sh, e.b, t) && cstate(e.b, h, c) &&
       c.s == t.s && c.mc == t.mc && c.mm == t.mm && c.mg == t.mg &&
-      views(h, o, t.mm, c.us1, c.bm1) &&
-      (forall a: Int :: {ino_in(t.s, a)}
-         ino_in(t.s, a) && !(a in o) ==> tree_at(a, t.mm[a], c.bm1[a], c.us1[a])) &&
+      views(h, o, t.mm, c.us1, c.bm1) && founds(h, o, t) &&
+      (forall a: Int :: {ino_in(t.s, a)} ino_in(t.s, a) ==> a in o) &&
       (forall a: Int :: {a in o} a in o ==> ino_in(t.s, a) && v_ok(a, t.mm[a]))
   }
 
@@ -195,7 +214,8 @@ module InodeFs[O: InodeContent] {
     ensures txn(tx, e, h, o ++ {inode_id(ino)}) && held(h, ino, iv, bm, us)
     ensures mem_inode(i, iv) && Inodes.inode_valid(iv) && tree_ok(iv, bm, us)
     ensures O.ok(iv, bm)
-    ensures inode_id(ino) in o ==> iv == iv0 && bm == bm0 && us == us0
+    ensures inode_id(ino) in o ? iv == iv0 && bm == bm0 && us == us0
+                               : found(h, ino, mk_v(iv, bm, us))
   {
     ghost val a: Int := inode_id(ino);
     FsState.inode_obj(ino);
@@ -218,6 +238,8 @@ module InodeFs[O: InodeContent] {
         vl(h, a).hv := inode_of(a, t1.mm[a]);
         vl(h, a).hb := c2.bm1[a];
         vl(h, a).hu := c2.us1[a];
+        vl(h, a).h0 := found_at(t1, a);
+        fold found(h, ino, found_at(t1, a));
       }
     !}
     iv := inode_of(a, t1.mm[a]);
@@ -267,7 +289,7 @@ module InodeFs[O: InodeContent] {
   // The inode ino's object is in the journal's data.
   lemma inode_in_data(ino: Int)
     requires ino_ok(ino)
-    ensures J.in_data(inode_addr(ino))
+    ensures J.in_data(inode_addr(ino)) && J.size(inode_addr(ino)) == 1024
   {}
 
   // The bit of the block bn is in the journal's data.
@@ -298,7 +320,6 @@ module InodeFs[O: InodeContent] {
     unfold txn(tx, e, h, o)[ghost val t := t, ghost val c := c];
     ghost var t1: TS;
     inode_in_data(ino);
-    assert J.size(inode_addr(ino)) == Seq.length(Inodes.enc(iv)) * 8;
     t1 := J.write(tx, inode_addr(ino), buf, Inodes.enc(iv), e.l, e.sh, e.b, t);
     {!
       BClient.write_ino(e.b, h, a, t1.mm[a]);
@@ -332,23 +353,6 @@ module InodeFs[O: InodeContent] {
     fold txn(tx, e, h, o)[t := t, c := c];
     fold held(h, ino, iv, bm, us);
     fold closed(h, ino, iv, bm, us);
-  }
-
-  // The transaction takes the closed inode ino back.
-  lemma forget(ghost ino: Int, implicit ghost tx: Ref, implicit ghost e: Env,
-               implicit ghost h: Ref, implicit ghost o: Set[Int],
-               implicit ghost iv: Inode, implicit ghost bm: Map[Int, Seq[Int]],
-               implicit ghost us: Set[Int])
-    requires txn(tx, e, h, o) && closed(h, ino, iv, bm, us)
-    ensures txn(tx, e, h, o -- {inode_id(ino)})
-  {
-    ghost val a: Int := inode_id(ino);
-    unfold closed(h, ino, iv, bm, us);
-    unfold held(h, ino, iv, bm, us);
-    unfold txn(tx, e, h, o)[ghost val t := t, ghost val c := c];
-    reveal tree_at;
-    reveal v_ok;
-    fold txn(tx, e, h, o -- {a})[t := t, c := c];
   }
 
   // allocateTo: a clear block for the open inode ino, which it then owns, with the
@@ -536,16 +540,73 @@ module InodeFs[O: InodeContent] {
     fold held(h, ino, iv, bm[bn := d], us);
   }
 
-  // Commit, of a transaction with no inode open.
-  proc commit(fs: Ref, tx: Ref, implicit ghost e: Env, implicit ghost h: Ref)
-    returns (ok: Bool)
-    requires is_fs(fs, e) && txn(tx, e, h, {})
-    opens is_fs(fs, e), BClient.step, J.T.B.bor(_), J.T.Locks.shard_inv(_, _, _)
+  // The n-th commit took the inodes o from v0 to v1, and changed no others.
+  pred committed(n: Int, o: Set[Int], v0: Map[Int, V], v1: Map[Int, V]) {
+    exists x: FsHist.Entry :: FsHist.logged(x) && x.n == n &&
+      (forall ino: Int :: {v0[ino]} {v1[ino]} ino_ok(ino) && inode_id(ino) in o ==>
+         x.pre[inode_id(ino)] == v0[ino] && x.post[inode_id(ino)] == v1[ino]) &&
+      (forall ino: Int :: {inode_id(ino)} ino_ok(ino) && !(inode_id(ino) in o) ==>
+         x.post[inode_id(ino)] == x.pre[inode_id(ino)])
+  }
+
+  // Commit, with all inodes closed: they were v0 and are v1. It is after the k commits
+  // that the caller knows of.
+  proc commit(fs: Ref, tx: Ref, ghost v0: Map[Int, V], ghost v1: Map[Int, V],
+              implicit ghost e: Env, implicit ghost h: Ref, implicit ghost o: Set[Int],
+              implicit ghost k: Int)
+    returns (ok: Bool, implicit ghost n: Int)
+    requires is_fs(fs, e) && FsHist.hist_inv(e.b) && txn(tx, e, h, o)
+    requires FsHist.since(k)
+    requires forall ino: Int :: {v0[ino]} ino_ok(ino) && inode_id(ino) in o ==>
+      found(h, ino, v0[ino])
+    requires forall ino: Int :: {v1[ino]} ino_ok(ino) && inode_id(ino) in o ==>
+      closed(h, ino, v1[ino].viv, v1[ino].vbm, v1[ino].vus)
+    ensures ok ==> committed(n, o, v0, v1) && k <= n && FsHist.since(n + 1)
+    opens is_fs(fs, e), FsHist.hist_inv(e.b), BClient.step, J.T.B.bor(_),
+      J.T.Locks.shard_inv(_, _, _)
   {
-    ghost val o: Set[Int] := {};
     unfold txn(tx, e, h, o)[ghost val t := t, ghost val c := c];
-    fold BClient.step(e.b, t.s, t.mc, t.mm, t.mg)[h := h, c := c];
-    ok := J.commit(tx, true, e.l, e.sh, e.b, t, e.w);
+    assert forall ino: Int :: {v0[ino]} ino_ok(ino) && inode_id(ino) in o ==>
+      own(vl(h, inode_id(ino)).h0, v0[ino], 0.5)
+      requires found(h, ino, v0[ino])
+      with {
+      unfold found(h, ino, v0[ino]);
+    }
+    assert forall ino: Int :: {v1[ino]} ino_ok(ino) && inode_id(ino) in o ==>
+      own(vl(h, inode_id(ino)).hv, v1[ino].viv, 0.5) &&
+      own(vl(h, inode_id(ino)).hb, v1[ino].vbm, 0.5) &&
+      own(vl(h, inode_id(ino)).hu, v1[ino].vus, 0.5) &&
+      Inodes.inode_valid(v1[ino].viv) && tree_ok(v1[ino].viv, v1[ino].vbm, v1[ino].vus) &&
+      O.ok(v1[ino].viv, v1[ino].vbm)
+      requires closed(h, ino, v1[ino].viv, v1[ino].vbm, v1[ino].vus)
+      with {
+      unfold closed(h, ino, v1[ino].viv, v1[ino].vbm, v1[ino].vus);
+      unfold held(h, ino, v1[ino].viv, v1[ino].vbm, v1[ino].vus);
+    }
+    assert forall ino: Int :: {v0[ino]} {v1[ino]} ino_ok(ino) && inode_id(ino) in o ==>
+      found_at(t, inode_id(ino)) == v0[ino] &&
+      mk_v(inode_of(inode_id(ino), t.mm[inode_id(ino)]), c.bm1[inode_id(ino)],
+        c.us1[inode_id(ino)]) == v1[ino];
+    assert BClient.closed(t.s, t.mm, c.us1, c.bm1) with {
+      reveal tree_at;
+      reveal v_ok;
+    }
+    ghost val p: BClient.P := BClient.par(c, k);
+    fold BClient.step(e.b, p, t.s, t.mc, t.mm, t.mg)[h := h];
+    ok := J.commit(tx, true, e.l, e.sh, e.b, t, e.w, p);
+    {!
+      if (ok) {
+        unfold BClient.done(e.b, p, t.s, t.mc, t.mm, t.mg)[ghost val x := x];
+        n := x.n;
+        assert forall ino: Int :: {inode_id(ino)} ino_ok(ino) && !(inode_id(ino) in o) ==>
+          x.post[inode_id(ino)] == x.pre[inode_id(ino)]
+          with {
+          FsState.inode_obj(ino);
+          assert !ino_in(t.s, inode_id(ino));
+        }
+        fold committed(n, o, v0, v1)[x := x];
+      }
+    !}
   }
 
   // Abort: the transaction's objects go back to their committed values.

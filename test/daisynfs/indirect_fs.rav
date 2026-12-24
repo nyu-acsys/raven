@@ -309,6 +309,17 @@ module IndFs[O: InodeContent] {
     inode_id(ino) in o ? closed(h, ino, st) : true
   }
 
+  // What the inode of view st is in the history.
+  func val_of(st: View) returns (v: FsHist.V) {
+    FsHist.mk_v(st.iv, st.bm, st.us)
+  }
+
+  // The inode ino, opened with the view st: the one st0 it was closed with, if it is of
+  // o, or else what the transaction finds.
+  inline pred opened(h: Ref, o: Set[Int], ino: Int, st0: View, st: View) {
+    inode_id(ino) in o ? st == st0 : F.found(h, ino, val_of(st))
+  }
+
   // What an opened inode tells: its state is valid, and its tree.
   lemma inode_tree(ghost ino: Int, implicit ghost h: Ref, implicit ghost st: View,
                    implicit ghost xb: Int)
@@ -429,7 +440,7 @@ module IndFs[O: InodeContent] {
     requires not_open(h, o, ino, st0)
     ensures F.txn(tx, e, h, o ++ {inode_id(ino)}) && inode(h, ino, st) && st.w
     ensures mem_inode(i, st.iv) && O.ok(st.iv, st.bm)
-    ensures inode_id(ino) in o ==> st == st0
+    ensures opened(h, o, ino, st0, st)
   {
     {!
       if (inode_id(ino) in o) {

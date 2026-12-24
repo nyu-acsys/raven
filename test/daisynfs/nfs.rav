@@ -24,24 +24,34 @@ module Nfs {
     f is dir_file ? f.dattrs : f.battrs
   }
 
+  // A file that a transaction has seen: as it found it, and as it is now.
+  type Seen = data {
+    case seen(was: File, now: File)
+  }
+
   // The files that a transaction has seen, by their inode numbers.
-  type Files = Map[Int, Option[File]]
+  type Files = Map[Int, Option[Seen]]
+
+  // The transaction that has seen m makes the file at ino, found as f, f1.
+  func put(m: Files, ino: Int, f: File, f1: File) returns (m1: Files) {
+    m[ino := Option.some(seen(m[ino] is some ? m[ino].value.was : f, f1))]
+  }
 
   func has_dir(m: Files, ino: Int) returns (r: Bool) {
-    m[ino] is some && m[ino].value is dir_file
+    m[ino] is some && m[ino].value.now is dir_file
   }
 
   func has_file(m: Files, ino: Int) returns (r: Bool) {
-    m[ino] is some && m[ino].value is byte_file
+    m[ino] is some && m[ino].value.now is byte_file
   }
 
   func dir_at(m: Files, ino: Int) returns (d: Map[Seq[Int], Int]) {
-    m[ino].value.dir
+    m[ino].value.now.dir
   }
 
   // The directory at ino names the inode x p, or nothing p if x is 0.
   func set_name(m: Files, ino: Int, p: Seq[Int], x: Int) returns (m1: Files) {
-    m[ino := Option.some(dir_file(dir_at(m, ino)[p := x], m[ino].value.dattrs))]
+    put(m, ino, no_file, dir_file(dir_at(m, ino)[p := x], m[ino].value.now.dattrs))
   }
 
   // Neither empty, nor "." or "..".
@@ -211,7 +221,7 @@ module Nfs {
   // An overwritten file is freed.
   func rename_spec(a: RenameArgs, m: Files) returns (m1: Files) {
     dst_ino(a, m) == 0 || trivial(a) ? rename_overwrite_spec(a, m)
-      : rename_overwrite_spec(a, m)[dst_ino(a, m) := Option.some(no_file)]
+      : put(rename_overwrite_spec(a, m), dst_ino(a, m), no_file, no_file)
   }
 
   // Only the modification time may change.

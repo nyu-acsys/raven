@@ -318,13 +318,14 @@ module JrnlSpec[K: KindSchema, C: TxnClient] {
 
   // Commit: the client's step from mc to mm if ok, and the locks released.
   proc commit(tx: Ref, wait: Bool, implicit ghost l: Ref, implicit ghost sh: Map[Int, Ref],
-              implicit ghost e: Ref, implicit ghost t: TS, implicit ghost w: Ref)
+              implicit ghost e: Ref, implicit ghost t: TS, implicit ghost w: Ref,
+              implicit ghost p: C.P)
     returns (ok: Bool)
     requires Obj.is_obj(l, w) && txn_rep(tx, l, sh, e, t)
     requires wait
-    requires C.step(e, t.s, t.mc, t.mm, t.mg)
-    ensures ok ==> C.done(t.s, t.mc, t.mm, t.mg)
-    opens Obj.is_obj(l, w), C.step(e, t.s, t.mc, t.mm, t.mg), T.B.bor(_),
+    requires C.step(e, p, t.s, t.mc, t.mm, t.mg)
+    ensures ok ==> C.done(e, p, t.s, t.mc, t.mm, t.mg)
+    opens Obj.is_obj(l, w), C.step(e, p, t.s, t.mc, t.mm, t.mg), T.B.bor(_),
       T.Locks.shard_inv(_, _, _)
   {
     unfold txn_core(tx, l, sh, e, t);
@@ -360,6 +361,8 @@ module JrnlSpec[K: KindSchema, C: TxnClient] {
 module Anything : TxnClient {
   type G = Int
 
+  type P = ()
+
   durable pred ex(a: Int, v: Int) {
     true
   }
@@ -391,11 +394,11 @@ module Anything : TxnClient {
     }
   }
 
-  pred step(e: Ref, s: Set[Int], mc: Map[Int, Int], mm: Map[Int, Int], mg: Map[Int, G]) {
+  pred step(e: Ref, p: P, s: Set[Int], mc: Map[Int, Int], mm: Map[Int, Int], mg: Map[Int, G]) {
     true
   }
 
-  pred done(s: Set[Int], mc: Map[Int, Int], mm: Map[Int, Int], mg: Map[Int, G]) {
+  pred done(e: Ref, p: P, s: Set[Int], mc: Map[Int, Int], mm: Map[Int, Int], mg: Map[Int, G]) {
     true
   }
 
@@ -406,12 +409,12 @@ module Anything : TxnClient {
   lemma learn(s: Set[Int], mc: Map[Int, Int], mg: Map[Int, G]) {
   }
 
-  lemma commit_step(e: Ref, s: Set[Int], mc: Map[Int, Int], mm: Map[Int, Int],
+  lemma commit_step(e: Ref, p: P, s: Set[Int], mc: Map[Int, Int], mm: Map[Int, Int],
                     mg: Map[Int, G])
     returns (ghost mg1: Map[Int, G])
   {
     mg1 := mg;
-    unfold step(e, s, mc, mm, mg);
+    unfold step(e, p, s, mc, mm, mg);
     assert forall a: Int :: a in s ==> ex(a, mm[a]) && lent(a, mm[a], mg[a])
       requires ex(a, mc[a]) && lent(a, mc[a], mg[a])
       with {
@@ -421,12 +424,12 @@ module Anything : TxnClient {
       fold lent(a, mm[a], mg[a]);
     }
     lks(e, s, mm, mg);
-    fold done(s, mc, mm, mg);
+    fold done(e, p, s, mc, mm, mg);
   }
 
-  lemma undo_step(e: Ref, s: Set[Int], mc: Map[Int, Int], mm: Map[Int, Int],
+  lemma undo_step(e: Ref, p: P, s: Set[Int], mc: Map[Int, Int], mm: Map[Int, Int],
                   mg: Map[Int, G]) {
-    unfold step(e, s, mc, mm, mg);
+    unfold step(e, p, s, mc, mm, mg);
     lks(e, s, mc, mg);
   }
 }
@@ -454,7 +457,7 @@ module Copy[K: KindSchema] {
     buf, t := read(tx, a, size(a), l, sh, e, t, w);
     t := write(tx, b, buf);
     t := write_bit(tx, c, true);
-    fold Anything.step(e, t.s, t.mc, t.mm, t.mg);
+    fold Anything.step(e, (), t.s, t.mc, t.mm, t.mg);
     ok := commit(tx, true);
   }
 }

@@ -1,0 +1,430 @@
+// DaisyNFS's server (nfsd/ops.go), which is not verified there: each NFS call runs one
+// transaction of DirFs, which is committed, or aborted on an error. A call that succeeds
+// is a commit in the history of the file system: it found the files fs, and made them
+// fs1. A call that starts after k commits is a later one.
+//
+// Not modeled: the encoding of arguments and replies, with the default owner of new
+// files, and the calls that use no transaction. WRITE always waits for its commit, as
+// Go's asynchronous writes are not verified.
+
+include "dir_fs.rav"
+
+module Nfsd {
+  module TypedFs = DirFs.TypedFs
+  module F = TypedFs.F
+  import Nfs._
+  import Machine.is_u64
+  import FsKinds.ino_ok
+  import FileData.write_data_holes
+  import TypedFs.Env
+  import MemDirEntries.mem_ents
+  import MemDirEntries.MemDirEnt
+  import DirEntries.DirEnt
+
+  type Fs = Map[Int, File]
+
+  // The mounted file system, after at least k commits.
+  inline pred sys(t: Ref, g: Env, k: Int) {
+    TypedFs.is_tfs(t, g) && FsHist.hist_inv(g.e.b) && FsHist.since(k)
+  }
+
+  // The n-th commit, not one of the first k, took the files from fs to fs1.
+  inline pred ran(k: Int, n: Int, fs: Fs, fs1: Fs) {
+    DirFs.committed(n, fs, fs1) && k <= n && FsHist.since(n + 1)
+  }
+
+  mask call(t: Ref, g: Env, b: Ref) {
+    TypedFs.is_tfs(t, g), FsHist.hist_inv(b), F.BClient.step, F.J.T.B.bor(_),
+    F.J.T.Locks.shard_inv(_, _, _)
+  }
+
+  // No file changed.
+  func same(fs: Fs, fs1: Fs) returns (r: Bool) {
+    forall i: Int :: {fs1[i]} ino_ok(i) ==> fs1[i] == fs[i]
+  }
+
+  // Only the file at ino changed, to f.
+  func set(fs: Fs, fs1: Fs, ino: Int, f: File) returns (r: Bool) {
+    same(fs[ino := f], fs1)
+  }
+
+  // The files fs, as seen by a transaction that has not changed them.
+  func seen_all(fs: Fs) returns (m: Files) {
+    { i: Int :: ino_ok(i) ? Option.some(seen(fs[i], fs[i])) : Option.none }
+  }
+
+  // GETATTR
+  proc getattr(t: Ref, ino: Int,
+      implicit ghost k: Int, implicit ghost g: Env)
+    returns (r: Result[Fattr3],
+             implicit ghost n: Int, implicit ghost fs: Fs, implicit ghost fs1: Fs)
+    requires sys(t, g, k) && is_u64(ino)
+    ensures r is ok ==> ran(k, n, fs, fs1) && same(fs, fs1) && ino_ok(ino) &&
+      is_file_attrs(fs[ino], r.v)
+    opens call(t, g, g.e.b)
+  {
+    var tx: Ref;
+    ghost var h: Ref;
+    tx, h := DirFs.begin(t);
+    r := DirFs.getattr(t, tx, ino);
+    if (r is err) {
+      DirFs.abort(tx);
+    } else {
+      var ok: Bool;
+      ok, n, fs, fs1 := DirFs.commit(t, tx);
+      if (!ok) {
+        r := Result.err(server_fault);
+      }
+    }
+  }
+
+  // SETATTR: the new attributes are a.
+  proc setattr(t: Ref, ino: Int, s: Sattr3,
+      implicit ghost k: Int, implicit ghost g: Env)
+    returns (r: Result[()], implicit ghost a: Inodes.Attrs,
+             implicit ghost n: Int, implicit ghost fs: Fs, implicit ghost fs1: Fs)
+    requires sys(t, g, k) && is_u64(ino) && sattr_valid(s)
+    ensures r is ok ==> ran(k, n, fs, fs1) && ino_ok(ino) && fs[ino] != no_file &&
+      has_set_attrs(file_attrs(fs[ino]), a, s) &&
+      set(fs, fs1, ino, DirFs.set_attrs(fs[ino], a, s.ssize))
+    opens call(t, g, g.e.b)
+  {
+    var tx: Ref;
+    ghost var h: Ref;
+    ghost var f: File;
+    tx, h := DirFs.begin(t);
+    r, f, a := DirFs.setattr(t, tx, ino, s);
+    if (r is err) {
+      DirFs.abort(tx);
+      if (r.e is juke_box) {
+        spawn zero_free_space(t, ino, r.e.sz_hint);
+      }
+    } else {
+      var ok: Bool;
+      ok, n, fs, fs1 := DirFs.commit(t, tx);
+      if (!ok) {
+        r := Result.err(server_fault);
+      }
+    }
+  }
+
+  // READ
+  proc read(t: Ref, ino: Int, off: Int, len: Int,
+      implicit ghost k: Int, implicit ghost g: Env)
+    returns (r: Result[ReadResult], implicit ghost d: Seq[Int],
+             implicit ghost n: Int, implicit ghost fs: Fs, implicit ghost fs1: Fs)
+    requires sys(t, g, k) && is_u64(ino) && is_u64(off) && is_u64(len)
+    ensures r is ok ==> ran(k, n, fs, fs1) && same(fs, fs1) && ino_ok(ino) &&
+      fs[ino] is byte_file && own(r.v.buf.Bytes.bytes, d) &&
+      is_read_data(fs[ino].bytes, off, len, d, r.v.eof)
+    opens call(t, g, g.e.b)
+  {
+    var tx: Ref;
+    ghost var h: Ref;
+    ghost var f: File;
+    tx, h := DirFs.begin(t);
+    r, f, d := DirFs.read(t, tx, ino, off, len);
+    if (r is err) {
+      DirFs.abort(tx);
+    } else {
+      var ok: Bool;
+      ok, n, fs, fs1 := DirFs.commit(t, tx);
+      if (!ok) {
+        r := Result.err(server_fault);
+      }
+    }
+  }
+
+  // WRITE
+  proc write(t: Ref, ino: Int, off: Int, bs: Ref,
+      implicit ghost d: Seq[Int], implicit ghost k: Int, implicit ghost g: Env)
+    returns (r: Result[Fattr3],
+             implicit ghost n: Int, implicit ghost fs: Fs, implicit ghost fs1: Fs)
+    requires sys(t, g, k) && is_u64(ino) && is_u64(off)
+    requires Bytes.valid(bs, d) && Bytes.is_bytes(d) && Seq.length(d) <= TypedFs.wt_max
+    ensures r is ok ==> ran(k, n, fs, fs1) && ino_ok(ino) && fs[ino] is byte_file &&
+      has_modify_attrs(fs[ino].battrs, r.v.attrs) && is_file_attrs(fs1[ino], r.v) &&
+      set(fs, fs1, ino, byte_file(write_data_holes(fs[ino].bytes, off, d), r.v.attrs))
+    opens call(t, g, g.e.b)
+  {
+    var tx: Ref;
+    ghost var h: Ref;
+    tx, h := DirFs.begin(t);
+    r := DirFs.write(t, tx, ino, off, bs);
+    if (r is err) {
+      DirFs.abort(tx);
+      if (r.e is juke_box) {
+        spawn zero_free_space(t, ino, r.e.sz_hint);
+      }
+    } else {
+      var ok: Bool;
+      ok, n, fs, fs1 := DirFs.commit(t, tx);
+      if (!ok) {
+        r := Result.err(server_fault);
+      }
+    }
+  }
+
+  // CREATE
+  proc create(t: Ref, d: Int, name: Ref, how: CreateHow3,
+      implicit ghost p: Seq[Int], implicit ghost k: Int, implicit ghost g: Env)
+    returns (r: Result[CreateResult],
+             implicit ghost n: Int, implicit ghost fs: Fs, implicit ghost fs1: Fs)
+    requires sys(t, g, k) && is_u64(d) && Bytes.valid(name, p) && Bytes.is_bytes(p)
+    requires !(how is exclusive) ==> sattr_valid(how_attrs(how))
+    ensures r is ok ==> ran(k, n, fs, fs1) && valid_name(p) && ino_ok(d) &&
+      fs[d] is dir_file && ino_ok(r.v.ino) && r.v.ino != 0 && fs[r.v.ino] == no_file &&
+      has_create_attrs(r.v.cattrs.attrs, how) &&
+      is_file_attrs(fs1[r.v.ino], r.v.cattrs) &&
+      has_before_attrs(fs[d].dattrs, r.v.dir_before) &&
+      has_modify_attrs(fs[d].dattrs, r.v.dir_attrs.attrs) &&
+      set(fs[r.v.ino := byte_file(Bytes.repeat(0, how_size(how)), r.v.cattrs.attrs)],
+        fs1, d, dir_file(fs[d].dir[p := r.v.ino], r.v.dir_attrs.attrs))
+    opens call(t, g, g.e.b)
+  {
+    var tx: Ref;
+    ghost var h: Ref;
+    tx, h := DirFs.begin(t);
+    r := DirFs.create(t, tx, d, name, how);
+    if (r is err) {
+      DirFs.abort(tx);
+      if (r.e is juke_box) {
+        spawn zero_free_space(t, d, r.e.sz_hint);
+      }
+    } else {
+      var ok: Bool;
+      ok, n, fs, fs1 := DirFs.commit(t, tx);
+      if (!ok) {
+        r := Result.err(server_fault);
+      }
+    }
+  }
+
+  // MKDIR
+  proc mkdir(t: Ref, d: Int, name: Ref, s: Sattr3,
+      implicit ghost p: Seq[Int], implicit ghost k: Int, implicit ghost g: Env)
+    returns (r: Result[CreateResult],
+             implicit ghost n: Int, implicit ghost fs: Fs, implicit ghost fs1: Fs)
+    requires sys(t, g, k) && is_u64(d) && Bytes.valid(name, p) && Bytes.is_bytes(p)
+    requires sattr_valid(s)
+    ensures r is ok ==> ran(k, n, fs, fs1) && valid_name(p) && ino_ok(d) &&
+      fs[d] is dir_file && ino_ok(r.v.ino) && r.v.ino != 0 && fs[r.v.ino] == no_file &&
+      has_mkdir_attrs(r.v.cattrs.attrs, s) &&
+      has_before_attrs(fs[d].dattrs, r.v.dir_before) &&
+      set(fs[r.v.ino := dir_file(DirEntries.empty_dir, r.v.cattrs.attrs)],
+        fs1, d, dir_file(fs[d].dir[p := r.v.ino], fs[d].dattrs))
+    opens call(t, g, g.e.b)
+  {
+    var tx: Ref;
+    ghost var h: Ref;
+    tx, h := DirFs.begin(t);
+    r := DirFs.mkdir(t, tx, d, name, s);
+    if (r is err) {
+      DirFs.abort(tx);
+    } else {
+      var ok: Bool;
+      ok, n, fs, fs1 := DirFs.commit(t, tx);
+      if (!ok) {
+        r := Result.err(server_fault);
+      }
+    }
+  }
+
+  // LOOKUP: also returns the attributes of the directory, often even on errors.
+  proc lookup(t: Ref, d: Int, name: Ref,
+      implicit ghost p: Seq[Int], implicit ghost k: Int, implicit ghost g: Env)
+    returns (r: Result[InoResult], da: Option[Fattr3],
+             implicit ghost n: Int, implicit ghost fs: Fs, implicit ghost fs1: Fs)
+    requires sys(t, g, k) && is_u64(d) && Bytes.valid(name, p)
+    ensures r is ok ==> ran(k, n, fs, fs1) && same(fs, fs1) && ino_ok(d) &&
+      fs[d] is dir_file && r.v.iino == fs[d].dir[p] && r.v.iino != 0 &&
+      ino_ok(r.v.iino) && is_file_attrs(fs[r.v.iino], r.v.iattrs) &&
+      da is some && is_file_attrs(fs[d], da.value)
+    opens call(t, g, g.e.b)
+  {
+    var tx: Ref;
+    ghost var h: Ref;
+    tx, h := DirFs.begin(t);
+    r, da := DirFs.lookup(t, tx, d, name);
+    if (r is err) {
+      DirFs.abort(tx);
+    } else {
+      var ok: Bool;
+      ok, n, fs, fs1 := DirFs.commit(t, tx);
+      if (!ok) {
+        r := Result.err(server_fault);
+      }
+    }
+  }
+
+  // REMOVE
+  proc remove(t: Ref, d: Int, name: Ref,
+      implicit ghost p: Seq[Int], implicit ghost k: Int, implicit ghost g: Env)
+    returns (r: Result[RemoveResult],
+             implicit ghost n: Int, implicit ghost fs: Fs, implicit ghost fs1: Fs)
+    requires sys(t, g, k) && is_u64(d) && Bytes.valid(name, p)
+    ensures r is ok ==> ran(k, n, fs, fs1) && ino_ok(d) && fs[d] is dir_file &&
+      r.v.rino == fs[d].dir[p] && r.v.rino != 0 && ino_ok(r.v.rino) &&
+      !(fs[r.v.rino] is dir_file) && has_before_attrs(fs[d].dattrs, r.v.rdir_before) &&
+      is_file_attrs(fs1[d], r.v.rdir_attrs) &&
+      set(fs[d := dir_file(fs[d].dir[p := 0], fs[d].dattrs)], fs1, r.v.rino, no_file)
+    opens call(t, g, g.e.b)
+  {
+    var tx: Ref;
+    ghost var h: Ref;
+    tx, h := DirFs.begin(t);
+    r := DirFs.remove(t, tx, d, name);
+    if (r is err) {
+      DirFs.abort(tx);
+    } else {
+      var ok: Bool;
+      ok, n, fs, fs1 := DirFs.commit(t, tx);
+      if (!ok) {
+        r := Result.err(server_fault);
+      } else {
+        spawn zero_free_space(t, r.v.rino, r.v.rsz, k, g);
+      }
+    }
+  }
+
+  // RMDIR
+  proc rmdir(t: Ref, d: Int, name: Ref,
+      implicit ghost p: Seq[Int], implicit ghost k: Int, implicit ghost g: Env)
+    returns (r: Result[()],
+             implicit ghost n: Int, implicit ghost fs: Fs, implicit ghost fs1: Fs)
+    requires sys(t, g, k) && is_u64(d) && Bytes.valid(name, p)
+    ensures r is ok ==> ran(k, n, fs, fs1) && ino_ok(d) && fs[d] is dir_file &&
+      fs[d].dir[p] != 0 && fs[d].dir[p] != DirFs.root_ino && ino_ok(fs[d].dir[p]) &&
+      fs[fs[d].dir[p]] is dir_file && fs[fs[d].dir[p]].dir == DirEntries.empty_dir &&
+      set(fs[d := dir_file(fs[d].dir[p := 0], fs[d].dattrs)],
+        fs1, fs[d].dir[p], no_file)
+    opens call(t, g, g.e.b)
+  {
+    var tx: Ref;
+    ghost var h: Ref;
+    tx, h := DirFs.begin(t);
+    r := DirFs.rmdir(t, tx, d, name);
+    if (r is err) {
+      DirFs.abort(tx);
+    } else {
+      var ok: Bool;
+      ok, n, fs, fs1 := DirFs.commit(t, tx);
+      if (!ok) {
+        r := Result.err(server_fault);
+      }
+    }
+  }
+
+  // READDIR: the names in the directory, each once, with their inode numbers.
+  proc readdir(t: Ref, d: Int,
+      implicit ghost k: Int, implicit ghost g: Env)
+    returns (r: Result[Seq[MemDirEnt]], implicit ghost v: Seq[DirEnt],
+             implicit ghost n: Int, implicit ghost fs: Fs, implicit ghost fs1: Fs)
+    requires sys(t, g, k) && is_u64(d)
+    ensures r is ok ==> ran(k, n, fs, fs1) && same(fs, fs1) && ino_ok(d) &&
+      fs[d] is dir_file && mem_ents(r.v, v) && DirEntries.dirents_unique(v) &&
+      DirEntries.dir(v) == fs[d].dir
+    opens call(t, g, g.e.b)
+  {
+    var tx: Ref;
+    ghost var h: Ref;
+    ghost var f: File;
+    tx, h := DirFs.begin(t);
+    r, f, v := DirFs.readdir(t, tx, d);
+    if (r is err) {
+      DirFs.abort(tx);
+    } else {
+      var ok: Bool;
+      ok, n, fs, fs1 := DirFs.commit(t, tx);
+      if (!ok) {
+        r := Result.err(server_fault);
+      }
+    }
+  }
+
+  // runWithLocks, for RENAME: runs it again with more locks while they are out of order.
+  proc rename_with(t: Ref, locks: Seq[Int], src: Int, src_name: Ref, dst: Int,
+      dst_name: Ref, implicit ghost p: Seq[Int], implicit ghost q: Seq[Int],
+      implicit ghost k: Int, implicit ghost g: Env)
+    returns (r: Result[()],
+             implicit ghost n: Int, implicit ghost fs: Fs, implicit ghost fs1: Fs)
+    requires sys(t, g, k) && is_u64(src) && is_u64(dst)
+    requires Bytes.valid(src_name, p) && Bytes.valid(dst_name, q) && Bytes.is_bytes(q)
+    requires LockOrder.all_u64(locks)
+    ensures r is ok ==> ran(k, n, fs, fs1) && ino_ok(src) && ino_ok(dst) &&
+      valid_name(q) && rename_ok(rename_args(src, p, dst, q), seen_all(fs)) &&
+      (forall i: Int :: {fs1[i]} ino_ok(i) ==>
+         fs1[i] == rename_spec(rename_args(src, p, dst, q), seen_all(fs))[i].value.now)
+    opens call(t, g, g.e.b)
+  {
+    var tx: Ref;
+    ghost var h: Ref;
+    ghost var m: Files;
+    tx, h := DirFs.begin(t);
+    r, m := DirFs.rename(t, tx, locks, src, src_name, dst, dst_name);
+    if (r is err) {
+      DirFs.abort(tx);
+      if (r.e is lock_order_violated) {
+        r, n, fs, fs1 := rename_with(t, r.e.locks, src, src_name, dst, dst_name);
+      }
+    } else {
+      var ok: Bool;
+      ok, n, fs, fs1 := DirFs.commit(t, tx);
+      if (!ok) {
+        r := Result.err(server_fault);
+      }
+    }
+  }
+
+  // RENAME
+  proc rename(t: Ref, src: Int, src_name: Ref, dst: Int, dst_name: Ref,
+      implicit ghost p: Seq[Int], implicit ghost q: Seq[Int], implicit ghost k: Int,
+      implicit ghost g: Env)
+    returns (r: Result[()],
+             implicit ghost n: Int, implicit ghost fs: Fs, implicit ghost fs1: Fs)
+    requires sys(t, g, k) && is_u64(src) && is_u64(dst)
+    requires Bytes.valid(src_name, p) && Bytes.valid(dst_name, q) && Bytes.is_bytes(q)
+    ensures r is ok ==> ran(k, n, fs, fs1) && ino_ok(src) && ino_ok(dst) &&
+      valid_name(q) && rename_ok(rename_args(src, p, dst, q), seen_all(fs)) &&
+      (forall i: Int :: {fs1[i]} ino_ok(i) ==>
+         fs1[i] == rename_spec(rename_args(src, p, dst, q), seen_all(fs))[i].value.now)
+    opens call(t, g, g.e.b)
+  {
+    r := rename_with(t, [], src, src_name, dst, dst_name);
+  }
+
+  // FSSTAT: needs no transaction.
+  proc fsstat(t: Ref, implicit ghost k: Int, implicit ghost g: Env)
+    returns (r: Fsstat3)
+    requires sys(t, g, k)
+    ensures fsstat_valid(r) && r.fbytes <= r.tbytes && r.ffiles <= r.tfiles
+  {
+    r := DirFs.fsstat(t);
+  }
+
+  // ZeroFreeSpace: frees blocks past the end of the file at ino, in the background and in
+  // as many transactions as it takes. None of them changes a file.
+  proc zero_free_space(t: Ref, ino: Int, sz_hint: Int, implicit ghost k: Int,
+      implicit ghost g: Env)
+    requires sys(t, g, k) && is_u64(ino) && is_u64(sz_hint)
+    opens call(t, g, g.e.b)
+  {
+    var done: Bool := sz_hint == 0;
+    while (!done)
+      invariant sys(t, g, k)
+    {
+      var tx: Ref;
+      ghost var h: Ref;
+      tx, h := DirFs.begin(t);
+      val r: Result[Bool] := DirFs.zero_free_space(t, tx, ino, sz_hint);
+      var ok: Bool;
+      ghost var n: Int;
+      ghost var fs: Fs;
+      ghost var fs1: Fs;
+      ok, n, fs, fs1 := DirFs.commit(t, tx);
+      {! if (ok) { assert same(fs, fs1); } !}
+      // Go panics if the commit fails.
+      done := !ok || r.v;
+    }
+  }
+}

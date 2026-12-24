@@ -109,7 +109,7 @@ module TypedFs[O: FileContent] {
     ensures F.txn(tx, g.e, h, o ++ {inode_id(ino)})
     ensures ok ? valid_ino(h, ino, i, st) && st.w && O.ok(ty(st), file_data(st))
                : closed(h, ino, st) && ty(st) == invalid_type
-    ensures inode_id(ino) in o ==> st == st0
+    ensures IndFs.opened(h, o, ino, st0, st)
   {
     val fs: Ref := get_bfs(t, g.fs, g.a);
     i, st := ByteFs.start_inode(fs, tx, ino);
@@ -127,7 +127,7 @@ module TypedFs[O: FileContent] {
     requires is_tfs(t, g) && F.txn(tx, g.e, h, o) && ino_ok(ino)
     requires not_open(h, o, ino, st0)
     ensures F.txn(tx, g.e, h, o ++ {inode_id(ino)}) && closed(h, ino, st)
-    ensures ty0 == ty(st) && (inode_id(ino) in o ==> st == st0)
+    ensures ty0 == ty(st) && IndFs.opened(h, o, ino, st0, st)
   {
     val fs: Ref := get_bfs(t, g.fs, g.a);
     var i: Ref;
@@ -181,7 +181,7 @@ module TypedFs[O: FileContent] {
     requires is_tfs(t, g) && F.txn(tx, g.e, h, o) && ino_ok(ino)
     requires not_open(h, o, ino, st0) && ty1 != invalid_type
     ensures F.txn(tx, g.e, h, o ++ {inode_id(ino)})
-    ensures inode_id(ino) in o ==> st1 == st0
+    ensures IndFs.opened(h, o, ino, st0, st1)
     ensures ok ==> valid_ino(h, ino, i, st) && ty(st1) == invalid_type &&
       st.iv.meta.attrs == with_ty(st1.iv.meta.attrs, ty1) && file_data(st) == []
   {
@@ -290,6 +290,7 @@ module TypedFs[O: FileContent] {
         {!
           if (ok) {
             FileData.write_data_app(f, off, d[..written], d[written..written + 4096]);
+            assert d[..written] ++ d[written..written + 4096] == d[..written + 4096];
           }
         !}
         bs1 := rest;
@@ -411,7 +412,7 @@ module TypedFs[O: FileContent] {
     requires not_open(h, o, ino, st0) && 0 <= sz_hint
     ensures F.txn(tx, g.e, h, o ++ {inode_id(ino)}) && closed(h, ino, st)
     ensures st.iv.meta == st1.iv.meta && file_data(st) == file_data(st1)
-    ensures inode_id(ino) in o ==> st1 == st0
+    ensures IndFs.opened(h, o, ino, st0, st1)
   {
     val fs: Ref := get_bfs(t, g.fs, g.a);
     var i: Ref;

@@ -1,11 +1,11 @@
 // DaisyNFS's directory file system (DirFs), whose operations are those of NFS. Dafny's
 // DirFilesys keeps a ghost map of all files; here a transaction has one of the files it
 // has seen, each owned as its closed inode. An operation adds the files it opens to the
-// map, and changes the map as Dafny's changes the ghost one.
+// map, and changes the map as Dafny's changes the ghost one. The commit relates what the
+// transaction found and what it leaves to the files of the whole file system.
 //
 // Not modeled: the prints of invalid names and of files that exist already.
-// Not yet ported: that the root is a directory, how transactions end, and Init and
-// Recover.
+// Not yet ported: that the root is a directory, and Init and Recover.
 
 include "mem_dirent.rav"
 
@@ -64,6 +64,7 @@ module DirFs {
   import TypedFs.Env
   import TypedFs.is_tfs
   import TypedFs.valid_ino
+  import IndFs.val_of
   import TypedFs.ty
   import TypedFs.ByteFs.file_data
   import MemDirEntries.mem_dirents
@@ -74,7 +75,7 @@ module DirFs {
   import FileData.write_data_holes
   import Machine.is_u64
 
-  val unseen: Option[File] = Option.none
+  val unseen: Option[Seen] = Option.none
 
   val root_ino: Int = 1
 
@@ -85,9 +86,14 @@ module DirFs {
       : dir_file(DirEntries.dir(DirEntries.dec(file_data(st))), st.iv.meta.attrs)
   }
 
-  // The closed inode ino, which is the file f.
-  pred file(h: Ref, ino: Int, f: File) {
-    exists st: View :: closed(h, ino, st) && file_of(st) == f
+  // The transaction found the file f at ino.
+  pred origin(h: Ref, ino: Int, f: File) {
+    exists st: View :: F.found(h, ino, val_of(st)) && file_of(st) == f
+  }
+
+  // The closed inode ino, which is the file x.
+  pred file(h: Ref, ino: Int, x: Seen) {
+    exists st: View :: closed(h, ino, st) && file_of(st) == x.now && origin(h, ino, x.was)
   }
 
   // The files m, of the inodes o.
@@ -105,7 +111,8 @@ module DirFs {
 
   // The transaction of which the inode ino is open, and which has seen m otherwise.
   inline pred txn_open(tx: Ref, e: F.Env, h: Ref, o: Set[Int], m: Files, ino: Int) {
-    F.txn(tx, e, h, o) && inode_id(ino) in o &&
+    F.txn(tx, e, h, o) && inode_id(ino) in o && m[ino] is some &&
+    origin(h, ino, m[ino].value.was) &&
     files(h, o -- {inode_id(ino)}, m[ino := unseen])
   }
 
@@ -117,17 +124,23 @@ module DirFs {
   // A transaction that has seen m finds the file f at ino: the one in m, if any. What it
   // finds next is of with_file(m, ino, f), as both are of the same files.
   func finds(m: Files, ino: Int, f: File) returns (r: Bool) {
-    ino_ok(ino) ? (m[ino] is some ==> m[ino].value == f) : f == no_file
+    ino_ok(ino) ? (m[ino] is some ==> m[ino].value.now == f) : f == no_file
+  }
+
+  // The files m, and the one found as f at ino, which is now f1.
+  func update(m: Files, ino: Int, f: File, f1: File) returns (m1: Files) {
+    ino_ok(ino) ? put(m, ino, f, f1) : m
   }
 
   // The files m, and f at ino.
   func with_file(m: Files, ino: Int, f: File) returns (m1: Files) {
-    ino_ok(ino) ? m[ino := Option.some(f)] : m
+    update(m, ino, f, f)
   }
 
-  // The files m1 are m, and others that m has not seen.
+  // The files m1 are m, and others that have not changed.
   func extends(m: Files, m1: Files) returns (r: Bool) {
-    forall ino: Int :: {m1[ino]} m[ino] is some ==> m1[ino] == m[ino]
+    forall ino: Int :: {m1[ino]} m1[ino] != m[ino] ==>
+      m[ino] is none && ino_ok(ino) && m1[ino].value.now == m1[ino].value.was
   }
 
   // Begin: a transaction that has seen no files.
@@ -146,12 +159,12 @@ module DirFs {
       implicit ghost h: Ref, implicit ghost o: Set[Int], implicit ghost m: Files,
       implicit ghost st: View)
     requires txn_open(tx, e, h, o, m, ino) && ino_ok(ino) && closed(h, ino, st)
-    ensures txn(tx, e, h, m[ino := Option.some(file_of(st))])
+    ensures txn(tx, e, h, put(m, ino, no_file, file_of(st)))
   {
-    ghost val m1: Files := m[ino := Option.some(file_of(st))];
+    ghost val m1: Files := put(m, ino, no_file, file_of(st));
     unfold files(h, o -- {inode_id(ino)}, m[ino := unseen]);
     FsState.inode_obj(ino);
-    fold file(h, ino, file_of(st));
+    fold file(h, ino, m1[ino].value);
     fold files(h, o, m1);
   }
 
@@ -163,7 +176,8 @@ module DirFs {
     ensures F.txn(tx, e, h, o) && IndFs.not_open(h, o, ino, st0)
     ensures files(h, o ++ {inode_id(ino)} -- {inode_id(ino)}, m[ino := unseen])
     ensures (inode_id(ino) in o) == (m[ino] is some)
-    ensures m[ino] is some ==> file_of(st0) == m[ino].value
+    ensures m[ino] is some ==>
+      file_of(st0) == m[ino].value.now && origin(h, ino, m[ino].value.was)
   {
     o := o1;
     unfold files(h, o, m);
@@ -174,13 +188,32 @@ module DirFs {
     fold files(h, o ++ {inode_id(ino)} -- {inode_id(ino)}, m[ino := unseen]);
   }
 
+  // The transaction has seen the inode ino, taken from the files and then opened with the
+  // view st.
+  lemma see(ghost ino: Int, implicit ghost tx: Ref, implicit ghost e: F.Env,
+      implicit ghost h: Ref, implicit ghost m: Files, implicit ghost o: Set[Int],
+      implicit ghost st0: View, implicit ghost st: View)
+    requires F.txn(tx, e, h, o ++ {inode_id(ino)}) && IndFs.opened(h, o, ino, st0, st)
+    requires files(h, o ++ {inode_id(ino)} -- {inode_id(ino)}, m[ino := unseen])
+    requires ino_ok(ino) && (inode_id(ino) in o) == (m[ino] is some)
+    requires m[ino] is some ==>
+      file_of(st0) == m[ino].value.now && origin(h, ino, m[ino].value.was)
+    ensures txn_open(tx, e, h, o ++ {inode_id(ino)}, with_file(m, ino, file_of(st)), ino)
+    ensures finds(m, ino, file_of(st))
+  {
+    if (m[ino] is none) {
+      fold origin(h, ino, file_of(st));
+    }
+  }
+
   // Dafny's startInode of TypedFs: opens the inode ino, if it is allocated.
   proc start_inode(t: Ref, tx: Ref, ino: Int, implicit ghost h: Ref,
       implicit ghost m: Files, implicit ghost g: Env)
     returns (ok: Bool, i: Ref, implicit ghost st: View, implicit ghost o: Set[Int])
     requires is_tfs(t, g) && txn(tx, g.e, h, m) && ino_ok(ino)
     ensures finds(m, ino, file_of(st)) && ok == (file_of(st) != no_file)
-    ensures ok ? txn_open(tx, g.e, h, o, m, ino) && valid_ino(h, ino, i, st) && st.w &&
+    ensures ok ? txn_open(tx, g.e, h, o, with_file(m, ino, file_of(st)), ino) &&
+                 valid_ino(h, ino, i, st) && st.w &&
                  DirContent.ok(ty(st), file_data(st))
                : txn(tx, g.e, h, with_file(m, ino, no_file))
   {
@@ -189,6 +222,7 @@ module DirFs {
     o0, st0 := take(ino);
     o := o0 ++ {inode_id(ino)};
     ok, i, st := TypedFs.start_inode(t, tx, ino, h, o0, g, st0);
+    see(ino, tx, g.e, h, m, o0, st0, st);
     {!
       if (!ok) {
         close(ino);
@@ -241,8 +275,8 @@ module DirFs {
     returns (r: Result[Ref], implicit ghost st: View, implicit ghost o: Set[Int])
     requires is_tfs(t, g) && txn(tx, g.e, h, m) && ino_ok(ino)
     ensures finds(m, ino, file_of(st))
-    ensures r is ok ? txn_open(tx, g.e, h, o, m, ino) && valid_ino(h, ino, r.v, st) &&
-                      st.w && ty(st) == file_type
+    ensures r is ok ? txn_open(tx, g.e, h, o, with_file(m, ino, file_of(st)), ino) &&
+                      valid_ino(h, ino, r.v, st) && st.w && ty(st) == file_type
                     : txn(tx, g.e, h, with_file(m, ino, file_of(st)))
     ensures r is err ==> r.e == bad_handle || r.e == is_dir
     ensures r == Result.err(bad_handle) ==> file_of(st) == no_file
@@ -354,12 +388,13 @@ module DirFs {
       implicit ghost m: Files, implicit ghost g: Env)
     returns (r: Result[()], implicit ghost f: File, implicit ghost a: Attrs)
     requires is_tfs(t, g) && txn(tx, g.e, h, m) && is_u64(ino) && sattr_valid(s)
-    ensures r is ok ? txn(tx, g.e, h, with_file(m, ino, set_attrs(f, a, s.ssize)))
+    ensures r is ok ? txn(tx, g.e, h, update(m, ino, f, set_attrs(f, a, s.ssize)))
                     : failed(tx, g.e, h)
     ensures r != Result.err(fbig) ==> finds(m, ino, f)
     ensures r == Result.err(bad_handle) ==> f == no_file
     ensures r == Result.err(is_dir) ==> f is dir_file
     ensures r is ok ==> f != no_file && has_set_attrs(file_attrs(f), a, s)
+    ensures r is err && r.e is juke_box ==> is_u64(r.e.sz_hint)
   {
     f := no_file;
     val bounds_ok: Bool := FsKinds.is_ino_ok(ino);
@@ -412,13 +447,14 @@ module DirFs {
     returns (r: Result[Fattr3], implicit ghost f: File, implicit ghost f1: File)
     requires is_tfs(t, g) && txn(tx, g.e, h, m) && is_u64(ino) && is_u64(off)
     requires Bytes.valid(bs, d) && Bytes.is_bytes(d) && Seq.length(d) <= TypedFs.wt_max
-    ensures r is ok ? txn(tx, g.e, h, with_file(m, ino, f1)) : failed(tx, g.e, h)
+    ensures r is ok ? txn(tx, g.e, h, update(m, ino, f, f1)) : failed(tx, g.e, h)
     ensures finds(m, ino, f)
     ensures r == Result.err(bad_handle) ==> f == no_file
     ensures r == Result.err(inval) ==> f is dir_file
     ensures r is ok ==> f is byte_file && has_modify_attrs(f.battrs, r.v.attrs) &&
       f1 == byte_file(write_data_holes(f.bytes, off, d), r.v.attrs) &&
       is_file_attrs(f1, r.v)
+    ensures r is err && r.e is juke_box ==> is_u64(r.e.sz_hint)
   {
     f := no_file;
     val bounds_ok: Bool := FsKinds.is_ino_ok(ino);
@@ -477,7 +513,8 @@ module DirFs {
     returns (ok: Bool, ino: Int, i: Ref, implicit ghost st: View,
              implicit ghost o: Set[Int])
     requires is_tfs(t, g) && txn(tx, g.e, h, m) && ty1 != invalid_type
-    ensures ok ? txn_open(tx, g.e, h, o, m, ino) && valid_ino(h, ino, i, st)
+    ensures ok ? txn_open(tx, g.e, h, o, with_file(m, ino, no_file), ino) &&
+                 valid_ino(h, ino, i, st)
                : failed(tx, g.e, h)
     ensures ok ==> ino_ok(ino) && ino != 0 && finds(m, ino, no_file) && ty(st) == ty1 &&
       file_data(st) == []
@@ -492,6 +529,7 @@ module DirFs {
       o0, st0 := take(ino);
       o := o0 ++ {inode_id(ino)};
       ok, i, st, st1 := TypedFs.alloc_inode(t, tx, ino, ty1, h, o0, g, st0);
+      {! if (ok) { see(ino, tx, g.e, h, m, o0, st0, st1); } !}
     }
   }
 
@@ -502,9 +540,10 @@ module DirFs {
     requires is_tfs(t, g) && txn(tx, g.e, h, m) && 0 <= sz && sz <= Inodes.max_sz
     requires Inodes.attrs_valid(a) && a.ty == file_type
     ensures r is ok
-      ? txn(tx, g.e, h, with_file(m, r.v, byte_file(Bytes.repeat(0, sz), a)))
+      ? txn(tx, g.e, h, update(m, r.v, no_file, byte_file(Bytes.repeat(0, sz), a)))
       : failed(tx, g.e, h)
     ensures r is ok ==> ino_ok(r.v) && r.v != 0 && finds(m, r.v, no_file)
+    ensures r is err && r.e is juke_box ==> is_u64(r.e.sz_hint)
   {
     var ok: Bool;
     var ino: Int;
@@ -538,8 +577,9 @@ module DirFs {
              implicit ghost o: Set[Int])
     requires is_tfs(t, g) && txn(tx, g.e, h, m) && ino_ok(d)
     ensures finds(m, d, file_of(st))
-    ensures r is ok ? txn_open(tx, g.e, h, o, m, d) && mem_dirents(r.v, t, h, d, st, s) &&
-                      st.w && file_of(st) == dir_file(DirEntries.dir(s), st.iv.meta.attrs)
+    ensures r is ok ? txn_open(tx, g.e, h, o, with_file(m, d, file_of(st)), d) &&
+                      mem_dirents(r.v, t, h, d, st, s) && st.w &&
+                      file_of(st) == dir_file(DirEntries.dir(s), st.iv.meta.attrs)
                     : txn(tx, g.e, h, with_file(m, d, file_of(st)))
     ensures r is err ==> r.e == bad_handle || r.e == not_dir
     ensures r == Result.err(bad_handle) ==> file_of(st) == no_file
@@ -595,8 +635,9 @@ module DirFs {
     requires DirEntries.dir(s)[p] == 0
     requires Bytes.valid(name, p) && DirEntries.ent_ok(DirEntries.dirent(p, ino))
     requires ino != 0
+    ensures Bytes.valid(name, p)
     ensures ok
-      ? txn(tx, g.e, h, with_file(m, d,
+      ? txn(tx, g.e, h, put(m, d, no_file,
           dir_file(DirEntries.dir(s)[p := ino], st.iv.meta.attrs)))
       : failed(tx, g.e, h)
   {
@@ -676,8 +717,9 @@ module DirFs {
     requires is_tfs(t, g) && txn(tx, g.e, h, m) && is_u64(d)
     requires Bytes.valid(name, p) && Bytes.is_bytes(p)
     requires !(how is exclusive) ==> sattr_valid(how_attrs(how))
-    ensures r is ok ? txn(tx, g.e, h, with_file(with_file(m, r.v.ino, f), d, f1))
-                    : failed(tx, g.e, h)
+    ensures r is ok
+      ? txn(tx, g.e, h, update(update(m, r.v.ino, no_file, f), d, f0, f1))
+      : failed(tx, g.e, h)
     ensures r is ok ==> valid_name(p) && ino_ok(d) && finds(m, d, f0) && f0 is dir_file
     ensures r is ok ==> ino_ok(r.v.ino) && r.v.ino != 0 &&
       finds(with_file(m, d, f0), r.v.ino, no_file) &&
@@ -686,6 +728,7 @@ module DirFs {
     ensures r is ok ==> has_before_attrs(f0.dattrs, r.v.dir_before) &&
       has_modify_attrs(f0.dattrs, r.v.dir_attrs.attrs) &&
       f1 == dir_file(f0.dir[p := r.v.ino], r.v.dir_attrs.attrs)
+    ensures r is err && r.e is juke_box ==> is_u64(r.e.sz_hint)
   {
     val bounds_ok: Bool := FsKinds.is_ino_ok(d);
     val sz: Int := how_size(how);
@@ -760,7 +803,7 @@ module DirFs {
     requires is_tfs(t, g) && txn(tx, g.e, h, m)
     requires Inodes.attrs_valid(a) && a.ty == dir_type
     ensures ok
-      ? txn(tx, g.e, h, with_file(m, ino, dir_file(DirEntries.empty_dir, a)))
+      ? txn(tx, g.e, h, update(m, ino, no_file, dir_file(DirEntries.empty_dir, a)))
       : failed(tx, g.e, h)
     ensures ok ==> ino_ok(ino) && ino != 0 && finds(m, ino, no_file)
   {
@@ -791,8 +834,9 @@ module DirFs {
              implicit ghost f1: File)
     requires is_tfs(t, g) && txn(tx, g.e, h, m) && is_u64(d) && sattr_valid(sa)
     requires Bytes.valid(name, p) && Bytes.is_bytes(p)
-    ensures r is ok ? txn(tx, g.e, h, with_file(with_file(m, r.v.ino, f), d, f1))
-                    : failed(tx, g.e, h)
+    ensures r is ok
+      ? txn(tx, g.e, h, update(update(m, r.v.ino, no_file, f), d, f0, f1))
+      : failed(tx, g.e, h)
     ensures r is ok || r == Result.err(exist) ==>
       ino_ok(d) && finds(m, d, f0) && f0 is dir_file
     ensures r == Result.err(exist) ==> DirEntries.is_pathc(p) && f0.dir[p] != 0
@@ -884,7 +928,8 @@ module DirFs {
       ino_ok(d) && f0 is dir_file && (f0.dir[p] == 0 || f == no_file)
     ensures da is some ==> is_file_attrs(f0, da.value)
     ensures r is ok ==> DirEntries.is_pathc(p) && ino_ok(d) && f0 is dir_file &&
-      r.v.iino == f0.dir[p] && r.v.iino != 0 && is_file_attrs(f, r.v.iattrs) && da is some
+      r.v.iino == f0.dir[p] && r.v.iino != 0 && ino_ok(r.v.iino) &&
+      is_file_attrs(f, r.v.iattrs) && da is some
   {
     da := Option.none;
     f0 := no_file;
@@ -944,7 +989,7 @@ module DirFs {
     requires mem_dirents(ds, t, h, d, st, s) && ty(st) == dir_type
     requires 0 <= k && k < Seq.length(s) && s[k] == DirEntries.dirent(p, ino) && ino != 0
     ensures r is ok
-      ? txn(tx, g.e, h, with_file(m, d,
+      ? txn(tx, g.e, h, put(m, d, no_file,
           dir_file(DirEntries.dir(s)[p := 0], st.iv.meta.attrs)))
       : failed(tx, g.e, h)
     ensures r is err ==> r.e == no_spc
@@ -973,9 +1018,9 @@ module DirFs {
     requires is_tfs(t, g) && txn(tx, g.e, h, m) && ino_ok(d)
     requires Bytes.valid(name, p) && DirEntries.is_pathc(p)
     ensures r is ok
-      ? txn(tx, g.e, h, with_file(m, d, dir_file(f0.dir[p := 0], f0.dattrs)))
+      ? txn(tx, g.e, h, update(m, d, f0, dir_file(f0.dir[p := 0], f0.dattrs)))
       : failed(tx, g.e, h)
-    ensures finds(m, d, f0)
+    ensures Bytes.valid(name, p) && finds(m, d, f0)
     ensures r is err ==>
       r.e == bad_handle || r.e == not_dir || r.e == noent || r.e == no_spc
     ensures r == Result.err(bad_handle) ==> f0 == no_file
@@ -1021,11 +1066,11 @@ module DirFs {
       implicit ghost m: Files, implicit ghost g: Env)
     returns (r: Result[Int], implicit ghost f: File)
     requires is_tfs(t, g) && txn(tx, g.e, h, m) && ino_ok(ino)
-    ensures txn(tx, g.e, h, with_file(m, ino, r is ok ? no_file : f)) && finds(m, ino, f)
+    ensures txn(tx, g.e, h, update(m, ino, f, r is ok ? no_file : f)) && finds(m, ino, f)
     ensures r is err ==> r.e == bad_handle || r.e == is_dir
     ensures r == Result.err(bad_handle) ==> f == no_file
     ensures r == Result.err(is_dir) ==> f is dir_file
-    ensures r is ok ==> f is byte_file
+    ensures r is ok ==> f is byte_file && is_u64(r.v)
   {
     var i_r: Result[Ref];
     ghost var st: View;
@@ -1048,8 +1093,8 @@ module DirFs {
     returns (r: Result[RemoveResult], implicit ghost f0: File, implicit ghost f: File)
     requires is_tfs(t, g) && txn(tx, g.e, h, m) && is_u64(d) && Bytes.valid(name, p)
     ensures r is ok
-      ? txn(tx, g.e, h, with_file(with_file(m, d, dir_file(f0.dir[p := 0], f0.dattrs)),
-                                  f0.dir[p], no_file))
+      ? txn(tx, g.e, h, update(update(m, d, f0, dir_file(f0.dir[p := 0], f0.dattrs)),
+                               f0.dir[p], f, no_file))
       : failed(tx, g.e, h)
     ensures r != Result.err(name_too_long) ==> finds(m, d, f0)
     ensures r == Result.err(bad_handle) ==> f0 == no_file
@@ -1059,7 +1104,7 @@ module DirFs {
       ino_ok(d) && DirEntries.is_pathc(p) && f0 is dir_file && f0.dir[p] != 0 &&
       ino_ok(f0.dir[p]) && finds(with_file(m, d, f0), f0.dir[p], f)
     ensures r == Result.err(is_dir) ==> f is dir_file
-    ensures r is ok ==> !(f is dir_file) && r.v.rino == f0.dir[p] &&
+    ensures r is ok ==> !(f is dir_file) && r.v.rino == f0.dir[p] && is_u64(r.v.rsz) &&
       has_before_attrs(f0.dattrs, r.v.rdir_before) &&
       is_file_attrs(dir_file(f0.dir[p := 0], f0.dattrs), r.v.rdir_attrs)
   {
@@ -1102,7 +1147,7 @@ module DirFs {
       implicit ghost m: Files, implicit ghost g: Env)
     returns (r: Result[()], implicit ghost f: File)
     requires is_tfs(t, g) && txn(tx, g.e, h, m) && ino_ok(ino)
-    ensures r is ok ? txn(tx, g.e, h, with_file(m, ino, no_file)) : failed(tx, g.e, h)
+    ensures r is ok ? txn(tx, g.e, h, update(m, ino, f, no_file)) : failed(tx, g.e, h)
     ensures finds(m, ino, f)
     ensures r is err ==> r.e == not_empty || r.e == bad_handle || r.e == not_dir
     ensures r == Result.err(bad_handle) ==> f == no_file
@@ -1138,8 +1183,8 @@ module DirFs {
     returns (r: Result[()], implicit ghost f0: File, implicit ghost f: File)
     requires is_tfs(t, g) && txn(tx, g.e, h, m) && is_u64(d) && Bytes.valid(name, p)
     ensures r is ok
-      ? txn(tx, g.e, h, with_file(with_file(m, d, dir_file(f0.dir[p := 0], f0.dattrs)),
-                                  f0.dir[p], no_file))
+      ? txn(tx, g.e, h, update(update(m, d, f0, dir_file(f0.dir[p := 0], f0.dattrs)),
+                               f0.dir[p], f, no_file))
       : failed(tx, g.e, h)
     ensures r != Result.err(name_too_long) ==> finds(m, d, f0)
     ensures r == Result.err(bad_handle) ==> f0 == no_file
@@ -1230,7 +1275,7 @@ module DirFs {
     o0, st0 := take(ino);
     ty0, st := TypedFs.get_inode_type(t, tx, ino, h, o0, g, st0);
     f := file_of(st);
-    ghost val o: Set[Int] := o0 ++ {inode_id(ino)};
+    see(ino, tx, g.e, h, m, o0, st0, st);
     close(ino);
   }
 
@@ -1265,7 +1310,8 @@ module DirFs {
     requires Bytes.valid(name, p) && DirEntries.is_pathc(p)
     ensures Bytes.valid(name, p) && finds(m, d, f0)
     ensures r is ok
-      ? txn_open(tx, g.e, h, o, m, d) && mem_dirents(r.v, t, h, d, st, s)
+      ? txn_open(tx, g.e, h, o, with_file(m, d, f0), d) &&
+        mem_dirents(r.v, t, h, d, st, s)
       : failed(tx, g.e, h)
     ensures r is err ==> !(r.e is lock_order_violated)
     ensures r is ok ==> f0 is dir_file && ty(st) == dir_type &&
@@ -1290,7 +1336,7 @@ module DirFs {
         if (da_r is err) {
           r := Result.err(da_r.e);
         } else {
-          ghost val m1: Files := with_file(m, d, dir_file(f0.dir[p := 0], f0.dattrs));
+          ghost val m1: Files := update(m, d, f0, dir_file(f0.dir[p := 0], f0.dattrs));
           // unlink_inode_at closes the directory.
           r, st, s, o := read_dirents(t, tx, d);
           assert m1[d := unseen] == m[d := unseen];
@@ -1309,6 +1355,7 @@ module DirFs {
     requires is_tfs(t, g) && txn(tx, g.e, h, m) && ino_ok(src) && ino_ok(dst)
     requires Bytes.valid(src_name, p) && DirEntries.is_pathc(p)
     requires Bytes.valid(dst_name, q) && DirEntries.is_pathc(q) && Bytes.is_bytes(q)
+    ensures Bytes.valid(src_name, p) && Bytes.valid(dst_name, q)
     ensures r is ok
       ? txn(tx, g.e, h, rename_overwrite_spec(rename_args(src, p, dst, q), m1))
       : failed(tx, g.e, h)
@@ -1360,8 +1407,8 @@ module DirFs {
             r := Result.err(no_spc);
           } else {
             assert g0.dir[q := 0][q := ino] == g0.dir[q := ino];
-            assert with_file(with_file(m, src, dir_file(f0.dir[p := 0], f0.dattrs)), dst,
-                dir_file(g0.dir[q := 0][q := ino], g0.dattrs)) ==
+            assert update(update(m, src, f0, dir_file(f0.dir[p := 0], f0.dattrs)), dst,
+                g0, dir_file(g0.dir[q := 0][q := ino], g0.dattrs)) ==
               rename_overwrite_spec(rename_args(src, p, dst, q), m1);
           }
         }
@@ -1379,6 +1426,7 @@ module DirFs {
     requires Bytes.valid(src_name, p) && DirEntries.is_pathc(p)
     requires Bytes.valid(dst_name, q) && DirEntries.is_pathc(q) && Bytes.is_bytes(q)
     requires LockOrder.all_u64(locks)
+    ensures Bytes.valid(src_name, p) && Bytes.valid(dst_name, q)
     ensures r is ok ? txn(tx, g.e, h, rename_spec(rename_args(src, p, dst, q), m1))
                     : failed(tx, g.e, h)
     ensures r is ok ==> extends(m, m1) && rename_ok(rename_args(src, p, dst, q), m1)
@@ -1443,6 +1491,7 @@ module DirFs {
     requires is_tfs(t, g) && txn(tx, g.e, h, m) && is_u64(src) && is_u64(dst)
     requires Bytes.valid(src_name, p) && Bytes.valid(dst_name, q) && Bytes.is_bytes(q)
     requires LockOrder.all_u64(locks)
+    ensures Bytes.valid(src_name, p) && Bytes.valid(dst_name, q)
     ensures r is ok ? txn(tx, g.e, h, rename_spec(rename_args(src, p, dst, q), m1))
                     : failed(tx, g.e, h)
     ensures r is ok ==> ino_ok(src) && ino_ok(dst) && valid_name(q) && extends(m, m1) &&
@@ -1498,13 +1547,95 @@ module DirFs {
       r := Result.ok(true);
     } else {
       var done: Bool;
+      ghost var o: Set[Int];
+      ghost var st0: View;
       ghost var st1: View;
       ghost var st: View;
-      take(ino);
+      o, st0 := take(ino);
       done, st1, st := TypedFs.zero_free_space(t, tx, ino, sz_hint);
       f := file_of(st);
+      see(ino, tx, g.e, h, m, o, st0, st1);
       close(ino);
       r := Result.ok(done);
     }
+  }
+
+  // The file that the inode of value v is.
+  func file_val(v: FsHist.V) returns (f: File) {
+    file_of(IndFs.view(v.viv, v.vbm, v.vus, true))
+  }
+
+  // The n-th commit of the file system took its files from fs to fs1.
+  pred committed(n: Int, fs: Map[Int, File], fs1: Map[Int, File]) {
+    exists x: FsHist.Entry :: FsHist.logged(x) && x.n == n &&
+      (forall ino: Int :: {fs[ino]} ino_ok(ino) ==>
+         fs[ino] == file_val(x.pre[inode_id(ino)])) &&
+      (forall ino: Int :: {fs1[ino]} ino_ok(ino) ==>
+         fs1[ino] == file_val(x.post[inode_id(ino)]))
+  }
+
+  // The transaction that has seen m found its files in fs, and leaves fs1.
+  func ran(m: Files, fs: Map[Int, File], fs1: Map[Int, File]) returns (r: Bool) {
+    forall ino: Int :: {fs[ino]} {fs1[ino]} ino_ok(ino) ==>
+      (m[ino] is some ? fs[ino] == m[ino].value.was && fs1[ino] == m[ino].value.now
+                      : fs1[ino] == fs[ino])
+  }
+
+  // What HandleResult does if there is no error: commits the transaction, which has seen
+  // m. It runs after the k commits that the caller knows of.
+  proc commit(t: Ref, tx: Ref, implicit ghost h: Ref, implicit ghost m: Files,
+      implicit ghost g: Env, implicit ghost k: Int)
+    returns (ok: Bool, implicit ghost n: Int, implicit ghost fs: Map[Int, File],
+             implicit ghost fs1: Map[Int, File])
+    requires is_tfs(t, g) && FsHist.hist_inv(g.e.b) && txn(tx, g.e, h, m)
+    requires FsHist.since(k)
+    ensures ok ==> committed(n, fs, fs1) && ran(m, fs, fs1) && k <= n &&
+      FsHist.since(n + 1)
+    opens is_tfs(t, g), FsHist.hist_inv(g.e.b), F.BClient.step, F.J.T.B.bor(_),
+      F.J.T.Locks.shard_inv(_, _, _)
+  {
+    ghost var o: Set[Int];
+    o :| F.txn(tx, g.e, h, o) && files(h, o, m);
+    unfold files(h, o, m);
+    assert forall ino: Int :: {m[ino]} ino_ok(ino) && inode_id(ino) in o ==>
+      (exists st: View :: closed(h, ino, st) && file_of(st) == m[ino].value.now) &&
+      (exists st: View :: F.found(h, ino, val_of(st)) && file_of(st) == m[ino].value.was)
+      requires file(h, ino, m[ino].value)
+      with {
+      unfold file(h, ino, m[ino].value);
+      unfold origin(h, ino, m[ino].value.was);
+    }
+    ghost var s0: Map[Int, View];
+    ghost var s1: Map[Int, View];
+    s1 :| forall ino: Int :: {m[ino]} ino_ok(ino) && inode_id(ino) in o ==>
+      closed(h, ino, s1[ino]) && file_of(s1[ino]) == m[ino].value.now;
+    s0 :| forall ino: Int :: {m[ino]} ino_ok(ino) && inode_id(ino) in o ==>
+      F.found(h, ino, val_of(s0[ino])) && file_of(s0[ino]) == m[ino].value.was;
+    ghost val v0: Map[Int, FsHist.V] := { ino: Int :: val_of(s0[ino]) };
+    ghost val v1: Map[Int, FsHist.V] := { ino: Int :: val_of(s1[ino]) };
+    assert forall ino: Int :: {v1[ino]} ino_ok(ino) && inode_id(ino) in o ==>
+      F.closed(h, ino, v1[ino].viv, v1[ino].vbm, v1[ino].vus) && s1[ino].w
+      requires closed(h, ino, s1[ino])
+      with {
+      unfold closed(h, ino, s1[ino]);
+    }
+    val bfs: Ref := TypedFs.get_bfs(t, g.fs, g.a);
+    ok, n := F.commit(bfs, tx, v0, v1, g.e, h, o, k);
+    {!
+      if (ok) {
+        unfold F.committed(n, o, v0, v1)[ghost val x := x];
+        fs := { ino: Int :: file_val(x.pre[inode_id(ino)]) };
+        fs1 := { ino: Int :: file_val(x.post[inode_id(ino)]) };
+        fold committed(n, fs, fs1)[x := x];
+        assert ran(m, fs, fs1);
+      }
+    !}
+  }
+
+  // What HandleResult does on an error: gives the transaction up.
+  proc abort(tx: Ref, implicit ghost e: F.Env, implicit ghost h: Ref)
+    requires failed(tx, e, h)
+  {
+    F.abort(tx);
   }
 }

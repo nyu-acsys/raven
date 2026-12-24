@@ -29,6 +29,9 @@ interface TxnClient {
   // The client's ghost values of objects.
   type G
 
+  // What the client says of a commit, besides the objects' values.
+  type P
+
   // The resources of an object with value v, and those with the ghost value g.
   durable pred ex(a: Int, v: Int)
   durable pred lent(a: Int, v: Int, g: G)
@@ -48,24 +51,24 @@ interface TxnClient {
 
   // The commit of the objects s from the values mc to mm: its permission, and what the
   // commit gives back. The permission gives the mirrors back if the commit fails.
-  pred step(e: Ref, s: Set[Int], mc: Map[Int, Int], mm: Map[Int, Int], mg: Map[Int, G])
-  pred done(s: Set[Int], mc: Map[Int, Int], mm: Map[Int, Int], mg: Map[Int, G])
+  pred step(e: Ref, p: P, s: Set[Int], mc: Map[Int, Int], mm: Map[Int, Int], mg: Map[Int, G])
+  pred done(e: Ref, p: P, s: Set[Int], mc: Map[Int, Int], mm: Map[Int, Int], mg: Map[Int, G])
 
-  lemma commit_step(e: Ref, s: Set[Int], mc: Map[Int, Int], mm: Map[Int, Int],
+  lemma commit_step(e: Ref, p: P, s: Set[Int], mc: Map[Int, Int], mm: Map[Int, Int],
                     mg: Map[Int, G])
     returns (ghost mg1: Map[Int, G])
-    requires step(e, s, mc, mm, mg)
+    requires step(e, p, s, mc, mm, mg)
     requires forall a: Int :: a in s ==> ex(a, mc[a]) && lent(a, mc[a], mg[a])
-    ensures done(s, mc, mm, mg)
+    ensures done(e, p, s, mc, mm, mg)
     ensures forall a: Int :: a in s ==>
       ex(a, mm[a]) && lent(a, mm[a], mg1[a]) && lk(e, a, mm[a], mg1[a])
-    opens step(e, s, mc, mm, mg)
+    opens step(e, p, s, mc, mm, mg)
 
-  lemma undo_step(e: Ref, s: Set[Int], mc: Map[Int, Int], mm: Map[Int, Int],
+  lemma undo_step(e: Ref, p: P, s: Set[Int], mc: Map[Int, Int], mm: Map[Int, Int],
                   mg: Map[Int, G])
-    requires step(e, s, mc, mm, mg)
+    requires step(e, p, s, mc, mm, mg)
     ensures forall a: Int :: a in s ==> lk(e, a, mc[a], mg[a])
-    opens step(e, s, mc, mm, mg)
+    opens step(e, p, s, mc, mm, mg)
 
   // What the resources of the objects s at the values mc and ghost values mg tell: a
   // transaction knows it of the objects it holds.
@@ -782,13 +785,13 @@ module Txn[K: KindSchema, C: TxnClient] {
                          implicit ghost sh: Map[Int, Ref], implicit ghost e: Ref,
                          implicit ghost s: Set[Int], implicit ghost mc: Map[Int, Int],
                          implicit ghost mm: Map[Int, Int], implicit ghost mg: Map[Int, C.G],
-                         implicit ghost w: Ref)
+                         implicit ghost w: Ref, implicit ghost p: C.P)
     returns (ok: Bool, ghost mc1: Map[Int, Int], ghost mg1: Map[Int, C.G])
     requires Obj.is_obj(l, w) && txn(t, l, sh, e, s, mc, mm, mg) && wait
-    requires C.step(e, s, mc, mm, mg)
+    requires C.step(e, p, s, mc, mm, mg)
     ensures locks_rep(t, sh, e, s, mc1, mg1) && lks(e, s, mc1, mg1)
-    ensures ok ==> C.done(s, mc, mm, mg)
-    opens Obj.is_obj(l, w), C.step(e, s, mc, mm, mg), B.bor(_)
+    ensures ok ==> C.done(e, p, s, mc, mm, mg)
+    opens Obj.is_obj(l, w), C.step(e, p, s, mc, mm, mg), B.bor(_)
   {
     unfold locks_rep(t, sh, e, s, mc, mg);
     B.lend_set(e, s, mc, mg);
@@ -801,7 +804,7 @@ module Txn[K: KindSchema, C: TxnClient] {
       if (cc) {
         fold durables(s, mm);
         ghost var mg2: Map[Int, C.G];
-        mg2 := C.commit_step(e, s, mc, mm, mg);
+        mg2 := C.commit_step(e, p, s, mc, mm, mg);
         durables_crash(s, mm, mg2);
       } else {
         fold durables(s, mc);
@@ -811,12 +814,12 @@ module Txn[K: KindSchema, C: TxnClient] {
     ok := Jrnl.commit_wait(o, wait, l, vs, s, mc, mm, w);
     if (ok) {
       mc1 := mm;
-      mg1 := C.commit_step(e, s, mc, mm, mg);
+      mg1 := C.commit_step(e, p, s, mc, mm, mg);
       durables_dpts(s, mm);
     } else {
       mc1 := mc;
       mg1 := mg;
-      C.undo_step(e, s, mc, mm, mg);
+      C.undo_step(e, p, s, mc, mm, mg);
       durables_dpts(s, mc);
     }
     close_contents(s, mc1, mg1);
@@ -829,12 +832,13 @@ module Txn[K: KindSchema, C: TxnClient] {
   proc commit(t: Ref, wait: Bool, implicit ghost l: Ref, implicit ghost sh: Map[Int, Ref],
               implicit ghost e: Ref, implicit ghost s: Set[Int],
               implicit ghost mc: Map[Int, Int], implicit ghost mm: Map[Int, Int],
-              implicit ghost mg: Map[Int, C.G], implicit ghost w: Ref)
+              implicit ghost mg: Map[Int, C.G], implicit ghost w: Ref,
+              implicit ghost p: C.P)
     returns (ok: Bool)
     requires Obj.is_obj(l, w) && txn(t, l, sh, e, s, mc, mm, mg) && wait
-    requires C.step(e, s, mc, mm, mg)
-    ensures ok ==> C.done(s, mc, mm, mg)
-    opens Obj.is_obj(l, w), C.step(e, s, mc, mm, mg), B.bor(_), Locks.shard_inv(_, _, _)
+    requires C.step(e, p, s, mc, mm, mg)
+    ensures ok ==> C.done(e, p, s, mc, mm, mg)
+    opens Obj.is_obj(l, w), C.step(e, p, s, mc, mm, mg), B.bor(_), Locks.shard_inv(_, _, _)
   {
     ghost var mc1: Map[Int, Int];
     ghost var mg1: Map[Int, C.G];
@@ -846,6 +850,8 @@ module Txn[K: KindSchema, C: TxnClient] {
 // A client whose objects hold naturals, which each commit keeps.
 module Nats : TxnClient {
   type G = Int
+
+  type P = ()
 
   durable pred ex(a: Int, v: Int) {
     true
@@ -879,20 +885,20 @@ module Nats : TxnClient {
     }
   }
 
-  pred step(e: Ref, s: Set[Int], mc: Map[Int, Int], mm: Map[Int, Int], mg: Map[Int, G]) {
+  pred step(e: Ref, p: P, s: Set[Int], mc: Map[Int, Int], mm: Map[Int, Int], mg: Map[Int, G]) {
     forall a: Int :: {mm[a]} a in s ==> 0 <= mm[a]
   }
 
-  pred done(s: Set[Int], mc: Map[Int, Int], mm: Map[Int, Int], mg: Map[Int, G]) {
+  pred done(e: Ref, p: P, s: Set[Int], mc: Map[Int, Int], mm: Map[Int, Int], mg: Map[Int, G]) {
     true
   }
 
-  lemma commit_step(e: Ref, s: Set[Int], mc: Map[Int, Int], mm: Map[Int, Int],
+  lemma commit_step(e: Ref, p: P, s: Set[Int], mc: Map[Int, Int], mm: Map[Int, Int],
                     mg: Map[Int, G])
     returns (ghost mg1: Map[Int, G])
   {
     mg1 := mg;
-    unfold step(e, s, mc, mm, mg);
+    unfold step(e, p, s, mc, mm, mg);
     assert forall a: Int :: a in s ==> ex(a, mm[a]) && lent(a, mm[a], mg[a])
       requires ex(a, mc[a]) && lent(a, mc[a], mg[a])
       with {
@@ -902,12 +908,12 @@ module Nats : TxnClient {
       fold lent(a, mm[a], mg[a]);
     }
     lks(e, s, mm, mg);
-    fold done(s, mc, mm, mg);
+    fold done(e, p, s, mc, mm, mg);
   }
 
-  lemma undo_step(e: Ref, s: Set[Int], mc: Map[Int, Int], mm: Map[Int, Int],
+  lemma undo_step(e: Ref, p: P, s: Set[Int], mc: Map[Int, Int], mm: Map[Int, Int],
                   mg: Map[Int, G]) {
-    unfold step(e, s, mc, mm, mg);
+    unfold step(e, p, s, mc, mm, mg);
     lks(e, s, mc, mg);
   }
 
@@ -979,7 +985,7 @@ module Bank[K: KindSchema] {
                              m2[a := ra - x], g3);
       ghost val m4: Map[Int, Int] := m2[a := ra - x][b := rb + x];
       ghost val s4: Set[Int] := (s2 ++ {a}) ++ {b};
-      fold Nats.step(e, s4, mc4, m4, g4);
+      fold Nats.step(e, (), s4, mc4, m4, g4);
       ok := T.commit(t, true, l, sh, e, s4, mc4, m4, g4, w);
     }
   }
