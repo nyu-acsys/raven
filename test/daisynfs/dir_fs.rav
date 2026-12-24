@@ -4,8 +4,8 @@
 // map, and changes the map as Dafny's changes the ghost one.
 //
 // Not modeled: the prints of invalid names and of files that exist already.
-// Not yet ported: FSSTAT and ZeroFreeSpace, that the root is a directory, how
-// transactions end, and Init and Recover.
+// Not yet ported: that the root is a directory, how transactions end, and Init and
+// Recover.
 
 include "mem_dirent.rav"
 
@@ -1466,6 +1466,45 @@ module DirFs {
       ghost var m0: Files;
       m0 := lock_inodes(t, tx, locks1);
       r, m1 := rename_with_cleanup(t, tx, locks1, src, src_name, dst, dst_name);
+    }
+  }
+
+  // FSSTAT: the size of the file system, and what is free of it.
+  proc fsstat(t: Ref, implicit ghost g: Env)
+    returns (r: Fsstat3)
+    requires is_tfs(t, g)
+    ensures fsstat_valid(r) && r.fbytes <= r.tbytes && r.ffiles <= r.tfiles
+  {
+    val fs: Ref := TypedFs.get_bfs(t, g.fs, g.a);
+    val tbytes: Int := F.total_bytes(fs);
+    val fbytes: Int := F.free_bytes(fs);
+    val tfiles: Int := TypedFs.total_files();
+    val ffiles: Int := TypedFs.free_files(t);
+    r := fsstat3(tbytes, fbytes, tfiles, ffiles);
+  }
+
+  // ZeroFreeSpace: frees blocks past the end of the file f at ino, which stays the same.
+  // If not done, the caller is to call it again.
+  proc zero_free_space(t: Ref, tx: Ref, ino: Int, sz_hint: Int, implicit ghost h: Ref,
+      implicit ghost m: Files, implicit ghost g: Env)
+    returns (r: Result[Bool], implicit ghost f: File)
+    requires is_tfs(t, g) && txn(tx, g.e, h, m) && is_u64(ino) && is_u64(sz_hint)
+    ensures txn(tx, g.e, h, with_file(m, ino, f)) && finds(m, ino, f) && r is ok
+  {
+    f := no_file;
+    val bounds_ok: Bool := FsKinds.is_ino_ok(ino);
+    if (!bounds_ok) {
+      // Not an inode, so there is nothing to do.
+      r := Result.ok(true);
+    } else {
+      var done: Bool;
+      ghost var st1: View;
+      ghost var st: View;
+      take(ino);
+      done, st1, st := TypedFs.zero_free_space(t, tx, ino, sz_hint);
+      f := file_of(st);
+      close(ino);
+      r := Result.ok(done);
     }
   }
 }

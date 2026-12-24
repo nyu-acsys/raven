@@ -147,6 +147,25 @@ module InodeFs[O: InodeContent] {
     fold fs_inv(fs, j, a, max);
   }
 
+  proc total_bytes(fs: Ref, implicit ghost e: Env)
+    returns (sz: Int)
+    requires is_fs(fs, e)
+    ensures sz == e.max * 4096 && Machine.is_u64(sz)
+  {
+    val max: Int := get_max(fs);
+    sz := max * 4096;
+  }
+
+  proc free_bytes(fs: Ref, implicit ghost e: Env)
+    returns (sz: Int)
+    requires is_fs(fs, e)
+    ensures 0 <= sz && sz <= e.max * 4096 && Machine.is_u64(sz)
+  {
+    val a: Ref := get_balloc(fs);
+    val n: Int := A.num_free(a, e.max / 8);
+    sz := n * 4096;
+  }
+
   // Begin: a transaction with no inode open.
   proc begin(fs: Ref, implicit ghost e: Env)
     returns (tx: Ref, ghost h: Ref)

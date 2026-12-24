@@ -2,8 +2,7 @@
 // return. Dafny's map of files has all inode numbers here, with no_file for those it
 // leaves out.
 //
-// Not yet ported: what the operations that DirFs does not have yet use, and the numbers
-// of the results on the wire.
+// Not yet ported: the numbers of the results on the wire.
 
 include "inode.rav"
 include "dirent.rav"
@@ -218,6 +217,16 @@ module Nfs {
   // Only the modification time may change.
   func has_modify_attrs(a0: Attrs, a: Attrs) returns (r: Bool) {
     a.ty == a0.ty && a.mode == a0.mode && a.uid == a0.uid && a.gid == a0.gid
+  }
+
+  // The bytes and the files (inodes) in the file system, and those that are free.
+  type Fsstat3 = data {
+    case fsstat3(tbytes: Int, fbytes: Int, tfiles: Int, ffiles: Int)
+  }
+
+  // The values are in the ranges of their types in Dafny.
+  func fsstat_valid(s: Fsstat3) returns (r: Bool) {
+    is_u64(s.tbytes) && is_u64(s.fbytes) && is_u64(s.tfiles) && is_u64(s.ffiles)
   }
 
   // The bytes read are in the buffer buf.
