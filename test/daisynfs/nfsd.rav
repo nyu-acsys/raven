@@ -7,8 +7,9 @@
 // with the history of its commits.
 //
 // Not modeled: the encoding of arguments and replies, with the default owner of new
-// files, and the calls that use no transaction. WRITE always waits for its commit, as
-// Go's asynchronous writes are not verified.
+// files, the calls that use no transaction, and SETATTR's guard, which Go rejects as not
+// supported. WRITE always waits for its commit, as Go's asynchronous writes are not
+// verified.
 
 include "dir_fs.rav"
 
@@ -159,7 +160,8 @@ module Nfsd {
     }
   }
 
-  // SETATTR: the new attributes are a.
+  // SETATTR: the new attributes are a. Go replies NFS3_OK on errors too, except for a
+  // guarded call; here r is the error.
   proc setattr(t: Ref, ino: Int, s: Sattr3,
       implicit ghost k: Int, implicit ghost g: Env)
     returns (r: Result[()], implicit ghost a: Inodes.Attrs,
