@@ -5,46 +5,8 @@ open Ast
 open Ast.Stmt
 open Ast.Expr
 open Util
-open HeapNames
 
 type conditions = Expr.t list
-type universal_quants = { univ_vars : (ident * var_decl) list; triggers : expr list list }
-
-(* Helpers are pure functions. Abstract entry views as formals while building a helper,
-   and restore the views in its arguments at the statement that calls it. *)
-let abstract_resource_views views expr =
-  Expr.fold_map
-    ~enter:(fun () views _ vars -> ((), views, vars))
-    ~app:(fun () views constr args attr ->
-      match (constr, args) with
-      | ResourceView family, [] ->
-          let name = resource_heap_name family in
-          let actual = App (constr, [], attr) in
-          let decl =
-            Type.mk_var_decl ~loc:(Expr.to_loc actual) name (Expr.to_type actual)
-          in
-          (Map.set views ~key:name ~data:(decl, actual), Expr.from_var_decl decl)
-      | _ -> (views, App (constr, args, attr)))
-    ~binder:(fun () views kind vars triggers body attr ->
-      (views, Binder (kind, vars, triggers, body, attr)))
-    () views expr
-
-let restore_resource_views views expr =
-  let substitutions =
-    Map.fold views
-      ~init:(Map.empty (module QualIdent))
-      ~f:(fun ~key ~data:(_, actual) map ->
-        Map.set map ~key:(QualIdent.from_ident key) ~data:actual)
-  in
-  Expr.alpha_renaming expr substitutions
-
-let captured_var views ident =
-  let open Rewriter.Syntax in
-  match Map.find views ident with
-  | Some (decl, _) -> Rewriter.return decl
-  | None ->
-      let* symbol = Rewriter.find (QualIdent.from_ident ident) in
-      Rewriter.Symbol.reify_var_decl symbol
 
 (** The prefix of the variables that an unfold binds the existentials of a predicate
     instance to. A later fold of the instance uses them as its witnesses where the user
@@ -115,241 +77,6 @@ let rec requantify ~loc (vds : var_decl list) (expr : expr) : expr =
       here shared (App (Impl, [ c; requantify ~loc rest b ], attr))
   | _ -> here vds expr
 
-let ident_to_skolem_fn_ident ~loc ident =
-  Ident.fresh_member loc ("$skolem_" ^ Ident.to_string ident)
-
-type skolem_function_def = {
-  universal_quants : universal_quants;
-  var_decl : var_decl;
-  preconds : expr list;
-  postconds : expr list;
-  optn_args : (var_decl * expr) list;
-  skolem_fn_id : ident;
-  loc : location;
-}
-(** Whether [e] applies a function that names a witness read off the heap. *)
-
-(** `generate_skolem_function` generates the symbol for the skolem function to be added.
-    These are type-checked and added to the state by `generate_skolem_functions`. *)
-let generate_skolem_function (universal_quants : universal_quants) (var_decl : var_decl)
-    ?(preconds : expr list = []) ?(postconds : expr list = [])
-    ?(optn_args : (var_decl * expr) list = []) ~skolem_id ~loc :
-    (Module.symbol * expr) Rewriter.t =
-  let open Rewriter.Syntax in
-  let univ_quants_list = universal_quants.univ_vars in
-
-  let skolem_fn_ident = skolem_id in
-
-  let* () =
-    Rewriter.Logs.debug (fun printers m ->
-        m
-          "WitnessComputation.generate_skolem_function INIT: skolem_fn_ident: %a \n\
-          \ universal_quants: %a \n\
-          \ var_decl: %a \n\
-          \ preconds: %a \n\
-          \ postconds: %a \n\
-          \ optn_args: %a \n\
-          \ "
-          Ident.pr skolem_fn_ident printers.pr_type_var_decl_list
-          (List.map ~f:snd universal_quants.univ_vars)
-          printers.pr_type_var_decl var_decl printers.pr_expr_list preconds
-          printers.pr_expr_list postconds
-          (Util.Print.pr_list_comma (fun ppf (vd, e) ->
-               Stdlib.Format.fprintf ppf "%a -> %a" printers.pr_type_var_decl vd
-                 printers.pr_expr e))
-          optn_args)
-  in
-
-  let formal_var_decls =
-    List.map univ_quants_list ~f:(fun (v, v_decl) ->
-        {
-          Type.var_name = v_decl.var_name;
-          var_loc = loc;
-          var_type = v_decl.var_type |> Type.set_ghost true;
-          var_const = true;
-          var_ghost = true;
-          var_implicit = false;
-        })
-    @ List.map optn_args ~f:(fun (v_decl, _) ->
-        {
-          Type.var_name = v_decl.var_name;
-          var_loc = loc;
-          var_type = v_decl.var_type |> Type.set_ghost true;
-          var_const = true;
-          var_ghost = true;
-          var_implicit = false;
-        })
-  in
-
-  let ret_var_decl =
-    {
-      Type.var_name = Ident.fresh loc ("ret_" ^ Ident.to_string var_decl.var_name);
-      var_loc = loc;
-      var_type = var_decl.var_type |> Type.set_ghost true;
-      var_const = true;
-      var_ghost = true;
-      var_implicit = false;
-    }
-  in
-
-  let preconds, postconds =
-    let ret_var_renam_map =
-      Map.singleton
-        (module QualIdent)
-        (QualIdent.from_ident var_decl.var_name)
-        (Expr.from_var_decl ret_var_decl)
-    in
-
-    ( List.map preconds ~f:(fun precond -> Expr.alpha_renaming precond ret_var_renam_map),
-      List.map postconds ~f:(fun postcond ->
-          Expr.alpha_renaming postcond ret_var_renam_map) )
-  in
-
-  (* Funcs can't carry a `requires` (their contracts must be total), so fold the
-     precondition into the antecedent of each postcondition instead. For a body-less
-     func this is not just equivalent but identical to what used to be assumed: see
-     the `FuncDef { func_body = None }` case in [Checker.check_callable], which turns
-     a separate precond/postcond pair into exactly `pre(args) ==> post(args, f(args))`. *)
-  let precond_conj = Expr.mk_and preconds in
-  let postconds =
-    List.map postconds ~f:(fun postcond ->
-        Stmt.mk_spec (Expr.mk_impl precond_conj postcond))
-  in
-
-  let call_decl =
-    Callable.mk_call_decl ~kind:Func ~name:skolem_fn_ident ~loc ~formals:formal_var_decls
-      ~returns:[ ret_var_decl ] ~postcond:postconds ()
-  in
-
-  let* skolem_fn_qual_ident =
-    let+ module_qual_ident = Rewriter.current_module_name in
-
-    QualIdent.append module_qual_ident skolem_fn_ident
-  in
-
-  let callable = Callable.{ call_decl; call_def = FuncDef { func_body = None } } in
-
-  let symbol = Module.CallDef callable in
-
-  let ret_expr_args_list =
-    List.map univ_quants_list ~f:(fun (_, vd) -> Expr.from_var_decl vd)
-    @ List.map optn_args ~f:(fun (_, expr) -> expr)
-  in
-
-  let ret_expr =
-    Expr.mk_app ~typ:var_decl.var_type (Expr.Var skolem_fn_qual_ident) ret_expr_args_list
-  in
-
-  let* () =
-    Rewriter.Logs.debug (fun printers m ->
-        m
-          "WitnessComputation.generate_skolem_function: universal_quants: %a \n\
-          \ var_decl: %a \n\
-          \ postconds: %a \n\
-          \ optn_args: %a \n\
-          \ output_expr: %a\n\
-          \  "
-          printers.pr_type_var_decl_list
-          (List.map ~f:snd universal_quants.univ_vars)
-          printers.pr_type_var_decl var_decl
-          (printers.pr_stmt_spec_list "skolemPostConds")
-          postconds
-          (Util.Print.pr_list_comma (fun ppf (vd, e) ->
-               Stdlib.Format.fprintf ppf "%a -> %a" printers.pr_type_var_decl vd
-                 printers.pr_expr e))
-          optn_args printers.pr_expr ret_expr)
-  in
-
-  Rewriter.return (symbol, ret_expr)
-
-(* The contract returns an already computed argument on every path. Any other shape is
-   kept as a skolem function. *)
-let inline_identity_witness (skolem_fn : skolem_function_def) =
-  match (skolem_fn.preconds, skolem_fn.postconds) with
-  | ( [],
-      [
-        App
-          ( Impl,
-            [
-              App (Bool true, [], _);
-              App (Eq, [ App (Var result, [], _); App (Var formal, [], _) ], _);
-            ],
-            _ );
-      ] )
-    when QualIdent.equal result (QualIdent.from_ident skolem_fn.var_decl.var_name) ->
-      List.find_map skolem_fn.optn_args ~f:(fun (decl, actual) ->
-          Option.some_if
-            (QualIdent.equal formal (QualIdent.from_ident decl.var_name)
-            && Type.equal
-                 (Type.set_ghost false skolem_fn.var_decl.var_type)
-                 (Type.set_ghost false (Expr.to_type actual)))
-            actual)
-  | _ -> None
-
-(** The witnesses of [skolem_fns], and the functions introduced for those that no single
-    candidate determines. *)
-let generate_skolem_functions ?(resource_views = Set.empty (module Ident))
-    (skolem_fns : skolem_function_def list) =
-  let open Rewriter.Syntax in
-  (* Sibling contracts and arguments can already contain applications at the original
-     arity, including in triggers. *)
-  let dependencies =
-    List.fold skolem_fns
-      ~init:(Set.empty (module QualIdent))
-      ~f:(fun acc fn ->
-        List.fold
-          (fn.preconds @ fn.postconds @ List.map fn.optn_args ~f:snd)
-          ~init:acc
-          ~f:(fun acc expr -> Expr.symbols ~acc expr))
-  in
-  let* module_name = Rewriter.current_module_name in
-  let* symbols__ret_exprs =
-    Rewriter.List.map skolem_fns ~f:(fun skolem_fn ->
-        let name = skolem_fn.skolem_fn_id in
-        let referenced =
-          Set.mem dependencies (QualIdent.from_ident name)
-          || Set.mem dependencies (QualIdent.append module_name name)
-        in
-        let inline = if referenced then None else inline_identity_witness skolem_fn in
-        match inline with
-        | Some candidate -> return (None, candidate)
-        | None ->
-            let optn_args =
-              if referenced || Set.is_empty resource_views then skolem_fn.optn_args
-              else
-                let used =
-                  List.fold
-                    (skolem_fn.preconds @ skolem_fn.postconds)
-                    ~init:(Set.empty (module QualIdent))
-                    ~f:(fun acc expr -> Expr.symbols ~acc expr)
-                in
-                List.filter skolem_fn.optn_args ~f:(fun (vd, _) ->
-                    (not (Set.mem resource_views vd.var_name))
-                    || Set.mem used (QualIdent.from_ident vd.var_name))
-            in
-            let+ symbol, result =
-              generate_skolem_function skolem_fn.universal_quants skolem_fn.var_decl
-                ~preconds:skolem_fn.preconds ~postconds:skolem_fn.postconds ~optn_args
-                ~skolem_id:name ~loc:skolem_fn.loc
-            in
-            (Some symbol, result))
-  in
-
-  let symbols, ret_exprs = List.unzip symbols__ret_exprs in
-  let introduced =
-    List.filter_map (List.zip_exn symbols skolem_fns) ~f:(fun (symbol, skolem_fn) ->
-        Option.map symbol ~f:(fun _ ->
-            QualIdent.append module_name skolem_fn.skolem_fn_id))
-  in
-  match List.filter_opt symbols with
-  | [] -> return (ret_exprs, introduced)
-  | symbols ->
-      let+ _ =
-        Rewriter.introduce_typecheck_symbols ~loc:(List.hd_exn skolem_fns).loc
-          ~f:Typing.check_symbol symbols
-      in
-      (ret_exprs, introduced)
-
 (** Choose a matching element without assuming the set contains one. *)
 let singleton_choice (exists : var_decl list) concrete_set pattern =
   let open Rewriter.Syntax in
@@ -405,21 +132,24 @@ let singleton_choice (exists : var_decl list) concrete_set pattern =
           :: facts)
       in
       let existence = Expr.mk_binder ~loc Exists [ result ] condition in
-      let+ choices, _ =
-        generate_skolem_functions
-          [
-            {
-              universal_quants = { univ_vars = []; triggers = [] };
-              var_decl = result;
-              preconds = [ existence ];
-              postconds = [ condition ];
-              optn_args = (set_arg, concrete_set) :: List.rev arguments;
-              skolem_fn_id = Ident.fresh_member loc HeapNames.set_choice_name;
-              loc;
-            };
-          ]
+      let arguments = (set_arg, concrete_set) :: List.rev arguments in
+      let name = Ident.fresh_member loc HeapNames.set_choice_name in
+      (* Funcs have total contracts, so that an element exists is a premise. *)
+      let call_decl =
+        Callable.mk_call_decl ~kind:Func ~name ~loc ~formals:(List.map arguments ~f:fst)
+          ~returns:[ result ]
+          ~postcond:[ Stmt.mk_spec (Expr.mk_impl existence condition) ]
+          ()
       in
-      List.hd choices
+      let* module_name = Rewriter.current_module_name in
+      let+ _ =
+        Rewriter.introduce_typecheck_symbol ~loc ~f:Typing.check_symbol
+          (Module.CallDef Callable.{ call_decl; call_def = FuncDef { func_body = None } })
+      in
+      Some
+        (Expr.mk_app ~typ:element_type
+           (Expr.Var (QualIdent.append module_name name))
+           (List.map arguments ~f:snd))
 
 (** Normalized guard literals, with contradictory paths removed syntactically. *)
 let normalize_conditions conditions =
@@ -622,10 +352,6 @@ let resolve_dependencies (vars : var_decl list) (outer_conds : conditions)
       | [] -> None
       | choices -> Some choices)
 
-(* The result of eliminating existentials: the expression, the [assume]s that bind their
-   witnesses, and, for each existential without a witness, a note for the error that is
-   reported if the enclosing statement fails. *)
-
 (** A variable for the entries of an existential map [map_var], if it is one. *)
 let entry_var (map_var : var_decl) : var_decl option =
   match map_var.var_type with
@@ -690,667 +416,309 @@ let push_map_existential (map_var : var_decl) (e : expr) : expr option =
       Option.some_if (moved && not (occurs e)) e
   | None -> None
 
-(** [expr] with its existentials eliminated by witnesses, the witnesses' definitions,
-    notes on existentials whose witnesses are unknown or fall back to [fallbacks], and the
-    functions introduced for witnesses that no single candidate determines. *)
-let rec find_witnesses_elim_exists ?(fallbacks = []) (expr : expr) :
-    (expr * expr list * Error.t list * QualIdent.t list) Rewriter.t =
-  elim_a ~fallbacks { univ_vars = []; triggers = [] } [] expr
+type witness = {
+  value : expr;  (** The variable that stands for the existential. *)
+  definition : expr option;  (** Its value, if the candidates determine it. *)
+}
 
-(** [fallbacks] are witnesses of existentials outside any universal quantifier, used where
-    none is computed. *)
-and elim_a ?(fallbacks = []) (universal_quants : universal_quants) (conds : conditions)
-    (expr : expr) : (expr * expr list * Error.t list * QualIdent.t list) Rewriter.t =
+type elimination = {
+  expr : expr;  (** The expression without its existentials. *)
+  definitions : expr list;  (** Assumptions that define the witnesses in it. *)
+  notes : Error.t list;
+      (** On existentials whose witnesses are unknown or fall back, for the error reported
+          if the expression does not hold. *)
+  witnesses : witness ident_map;  (** Of the existentials outside universal quantifiers. *)
+}
+
+let no_elimination expr =
+  { expr; definitions = []; notes = []; witnesses = Map.empty (module Ident) }
+
+(** The eliminations [parts] of the parts of [expr]. *)
+let combine_eliminations expr parts =
+  {
+    expr;
+    definitions = List.concat_map parts ~f:(fun part -> part.definitions);
+    notes = List.concat_map parts ~f:(fun part -> part.notes);
+    witnesses =
+      List.fold parts
+        ~init:(Map.empty (module Ident))
+        ~f:(fun witnesses part ->
+          Map.merge_skewed witnesses part.witnesses ~combine:(fun ~key:_ first _ -> first));
+  }
+
+(** [expr] with nested existentials, also those in conjunctions, conditionals and
+    implications below it, bound at once if it is an existential. *)
+let flatten_existentials (expr : expr) : expr =
+  let rec flatten expr =
+    match expr with
+    | Expr.Binder (Exists, vds, trgs, e, _) ->
+        let vds', trgs', e = flatten e in
+        (vds @ vds', trgs @ trgs', e)
+    | App (And, exprs, attr) ->
+        let vds, trgs, exprs = List.unzip3 (List.map exprs ~f:flatten) in
+        (List.concat vds, List.concat trgs, Expr.mk_and ~loc:attr.expr_loc exprs)
+    | App (Impl, [ c; e ], attr) ->
+        let vds, trgs, e = flatten e in
+        (vds, trgs, Expr.mk_impl ~loc:attr.expr_loc c e)
+    | App (Ite, [ c; e1; e2 ], attr) ->
+        let vds1, trgs1, e1 = flatten e1 in
+        let vds2, trgs2, e2 = flatten e2 in
+        (vds1 @ vds2, trgs1 @ trgs2, Expr.mk_ite ~loc:attr.expr_loc c e1 e2)
+    | _ -> ([], [], expr)
+  in
+  match expr with
+  | Binder (Exists, _, _, _, attr) ->
+      let vds, trgs, e = flatten expr in
+      Binder (Exists, vds, trgs, e, attr)
+  | _ -> expr
+
+(** Whether [choices], candidate values with the conditions they apply under, leave a
+    witness undetermined. *)
+let undetermined choices =
+  List.for_all choices ~f:(fun (conds, _) -> not (List.is_empty conds))
+
+(** [choices] and the lower-ranking choices [others], which apply only where none of
+    [choices] does. *)
+let add_lower_ranking ~loc choices others =
+  let uncovered =
+    List.map choices ~f:(fun (conds, _) -> Expr.mk_not ~loc (Expr.mk_and ~loc conds))
+  in
+  choices @ List.map others ~f:(fun (conds, value) -> (uncovered @ conds, value))
+
+(** The value that [choices] give a witness, [default] where none applies or two that do
+    differ. The latter leaves both sides of a conflict to be reported as failing. *)
+let choose_value ~loc ~default choices =
+  let rec conflicts = function
+    | [] -> []
+    | (conds, value) :: rest ->
+        List.filter_map rest ~f:(fun (conds', value') ->
+            if Expr.alpha_equal value value' then None
+            else
+              Option.map
+                (normalize_conditions (conds @ conds'))
+                ~f:(fun both ->
+                  Expr.mk_impl ~loc (Expr.mk_and ~loc both) (Expr.mk_eq ~loc value value')))
+        @ conflicts rest
+  in
+  (* [failed]: the negated conditions of the choices before. *)
+  let rec first_applicable failed = function
+    | [] -> default
+    | (conds, value) :: _ when conditions_imply failed conds -> value
+    | (conds, value) :: rest ->
+        let cond = Expr.mk_and ~loc conds in
+        witness_ite ~loc cond value
+          (first_applicable (Expr.mk_not ~loc cond :: failed) rest)
+  in
+  let value = first_applicable [] choices in
+  match conflicts choices with
+  | [] -> value
+  | agreements -> witness_ite ~loc (Expr.mk_and ~loc agreements) value default
+
+let add_candidates conds found candidates =
+  Map.fold found ~init:candidates ~f:(fun ~key ~data candidates ->
+      Map.add_multi candidates ~key ~data:(conds, data))
+
+(** [expr] with its existentials replaced by witnesses. [fallbacks] are witnesses of
+    existentials outside any universal quantifier, used where none is computed. *)
+let rec eliminate_existentials ?(fallbacks = []) (expr : expr) : elimination Rewriter.t =
+  eliminate ~fallbacks [] [] expr
+
+(** [eliminate_existentials] below the universally quantified variables [univ_vars] and
+    where [conds] hold. *)
+and eliminate ?(fallbacks = []) (univ_vars : var_decl list) (conds : conditions)
+    (expr : expr) : elimination Rewriter.t =
   let open Rewriter.Syntax in
-  if%bind ProgUtils.is_expr_pure expr then Rewriter.return (expr, [], [], [])
+  if%bind ProgUtils.is_expr_pure expr then Rewriter.return (no_elimination expr)
   else
     match expr with
-    | App (Ite, [ c; e1; e2 ], expr_attr) ->
-        let* e1, wtns_specs1, notes1, chosen1 =
-          elim_a ~fallbacks universal_quants (c :: conds) e1
-        in
-
+    | App (Ite, [ c; e1; e2 ], attr) ->
+        let* e1 = eliminate ~fallbacks univ_vars (c :: conds) e1 in
         let not_c = Expr.mk_not ~loc:(Expr.to_loc c) c in
-        let* e2, wtns_specs2, notes2, chosen2 =
-          elim_a ~fallbacks universal_quants (not_c :: conds) e2
-        in
+        let+ e2 = eliminate ~fallbacks univ_vars (not_c :: conds) e2 in
+        combine_eliminations (Expr.App (Ite, [ c; e1.expr; e2.expr ], attr)) [ e1; e2 ]
+    | App (Impl, [ c; e ], attr) ->
+        let+ e = eliminate ~fallbacks univ_vars (c :: conds) e in
+        { e with expr = App (Impl, [ c; e.expr ], attr) }
+    | App (And, es, attr) ->
+        let+ es = Rewriter.List.map es ~f:(eliminate ~fallbacks univ_vars conds) in
+        combine_eliminations
+          (Expr.mk_and ~loc:attr.expr_loc (List.map es ~f:(fun e -> e.expr)))
+          es
+    | Binder (Forall, vds, trgs, e, attr) ->
+        let+ e = eliminate (univ_vars @ vds) conds e in
+        { e with expr = Binder (Forall, vds, trgs, e.expr, attr) }
+    | _ -> eliminate_exists ~fallbacks univ_vars conds expr
 
-        Rewriter.return
-          ( Expr.App (Ite, [ c; e1; e2 ], expr_attr),
-            wtns_specs1 @ wtns_specs2,
-            notes1 @ notes2,
-            chosen1 @ chosen2 )
-    | App (Impl, [ c; e2 ], expr_attr) ->
-        let+ e2, wtns_specs, notes, chosen =
-          elim_a ~fallbacks universal_quants (c :: conds) e2
-        in
-        (Expr.App (Impl, [ c; e2 ], expr_attr), wtns_specs, notes, chosen)
-    | App (And, e_list, expr_attr) ->
-        let* e_wtns_specs_list =
-          Rewriter.List.map e_list ~f:(fun e ->
-              elim_a ~fallbacks universal_quants conds e)
-        in
-
-        let e_list = List.map e_wtns_specs_list ~f:(fun (e, _, _, _) -> e) in
-        let concat f = List.concat_map e_wtns_specs_list ~f in
-        Rewriter.return
-          ( Expr.mk_and ~loc:expr_attr.expr_loc e_list,
-            concat (fun (_, wtns_specs, _, _) -> wtns_specs),
-            concat (fun (_, _, notes, _) -> notes),
-            concat (fun (_, _, _, chosen) -> chosen) )
-    | Binder (Forall, var_decls, trgs, e, expr_attr) ->
-        let universal_quants =
-          let new_quants =
-            List.map var_decls ~f:(fun var_decl -> (var_decl.var_name, var_decl))
-          in
-          {
-            univ_vars = universal_quants.univ_vars @ new_quants;
-            triggers =
-              (match universal_quants.triggers with
-              | [] -> trgs
-              | _ ->
-                  List.concat_map universal_quants.triggers ~f:(fun trigs ->
-                      List.map trgs ~f:(fun trg -> trigs @ trg)));
-          }
-        in
-
-        let+ e, wtns_specs, notes, chosen = elim_a universal_quants conds e in
-        (Expr.Binder (Forall, var_decls, trgs, e, expr_attr), wtns_specs, notes, chosen)
-    | _ -> elim_a1 ~fallbacks universal_quants conds expr
-
-and elim_a1 ?(fallbacks = []) (univ_vars : universal_quants) (univ_conds : conditions)
-    (expr : expr) : (expr * expr list * Error.t list * QualIdent.t list) Rewriter.t =
-  let open Rewriter.Syntax in
-  (* Flattens multiple existentials *)
-  let normalize_expr expr =
-    let rec helper_fn expr =
-      match expr with
-      | Expr.Binder (Exists, vds, bdrs, e, expr_attr) ->
-          let vd1, bdrs1, e1 = helper_fn e in
-          (vds @ vd1, bdrs @ bdrs1, e1)
-      | Expr.App (And, exprs, expr_attr) ->
-          let vds_bdrs_exprs = List.map exprs ~f:(fun e -> helper_fn e) in
-          let vds, bdrs, exprs = List.unzip3 vds_bdrs_exprs in
-          (List.concat vds, List.concat bdrs, Expr.mk_and ~loc:expr_attr.expr_loc exprs)
-      | Expr.App (Impl, [ c; e2 ], expr_attr) ->
-          let vds, bdrs, e2 = helper_fn e2 in
-          (vds, bdrs, Expr.mk_impl ~loc:expr_attr.expr_loc c e2)
-      | Expr.App (Ite, [ c; e1; e2 ], expr_attr) ->
-          let vds1, bdrs1, e1 = helper_fn e1 in
-          let vds2, bdrs2, e2 = helper_fn e2 in
-          (vds1 @ vds2, bdrs1 @ bdrs2, Expr.mk_ite ~loc:expr_attr.expr_loc c e1 e2)
-      | _ -> ([], [], expr)
-    in
-
-    match expr with
-    | Expr.Binder (Exists, _, _, _, expr_attr) ->
-        let vds, bdrs, e = helper_fn expr in
-        Expr.Binder (Exists, vds, bdrs, e, expr_attr)
-    | _ -> expr
+and eliminate_exists ~fallbacks (univ_vars : var_decl list) (univ_conds : conditions)
+    (expr : expr) : elimination Rewriter.t =
+  let fallback (vd : var_decl) =
+    List.find fallbacks ~f:(fun f -> Ident.equal f.existential vd.var_name)
   in
-
-  let* () =
-    Rewriter.Logs.debug (fun printers m ->
-        m "WitnessComputation.elim_a1: Pre expr = %a" printers.pr_expr expr)
-  in
-
-  let expr = normalize_expr expr in
   (* Existential maps without fallbacks move into the quantifiers that read them. *)
   let expr =
-    match expr with
-    | Binder (Exists, var_decls, trgs, e, attr) ->
-        let var_decls, e =
-          List.fold var_decls ~init:([], e) ~f:(fun (kept, e) vd ->
-              let has_fallback =
-                List.exists fallbacks ~f:(fun f -> Ident.(f.existential = vd.var_name))
-              in
-              match if has_fallback then None else push_map_existential vd e with
+    match flatten_existentials expr with
+    | Binder (Exists, vds, trgs, e, attr) ->
+        let vds, e =
+          List.fold vds ~init:([], e) ~f:(fun (kept, e) vd ->
+              match
+                if Option.is_some (fallback vd) then None else push_map_existential vd e
+              with
               | Some e -> (kept, e)
               | None -> (vd :: kept, e))
         in
-        if List.is_empty var_decls then e
-        else Binder (Exists, List.rev var_decls, trgs, e, attr)
-    | _ -> expr
+        if List.is_empty vds then e else Binder (Exists, List.rev vds, trgs, e, attr)
+    | expr -> expr
   in
-
   match expr with
   | Binder (Forall, _, _, _, _) | App ((And | Impl | Ite), _, _) ->
       (* All existentials moved into quantifiers *)
-      elim_a ~fallbacks univ_vars univ_conds expr
-  | Binder (Exists, var_decls, trgs, e, expr_attr) ->
-      let* () =
-        Rewriter.Logs.debug (fun printers m ->
-            m "WitnessComputation.elim_a1: expr = %a" printers.pr_expr expr)
+      eliminate ~fallbacks univ_vars univ_conds expr
+  | Binder (Exists, vds, _, e, attr) ->
+      let fallbacks =
+        if List.is_empty univ_vars then
+          List.filter_map vds ~f:(fun vd ->
+              Option.map (fallback vd) ~f:(fun f -> (vd, f)))
+        else []
       in
+      replace_existentials ~loc:attr.expr_loc ~fallbacks univ_vars univ_conds vds e
+  | _ -> Rewriter.return (no_elimination expr)
 
-      let loc = expr_attr.expr_loc in
-      let var_decls_skolem_idents =
-        List.map var_decls ~f:(fun vd -> (vd, ident_to_skolem_fn_ident ~loc vd.var_name))
-      in
-
-      let compute_raw ?(resource_fallback = false) (vars : var_decl list) =
-        let init_map =
-          List.fold vars
-            ~init:(Map.empty (module Ident))
-            ~f:(fun map var_decl -> Map.add_exn map ~key:var_decl.var_name ~data:[])
-        in
-
-        elim_a0 ~resource_fallback univ_vars vars (univ_conds, []) e init_map
-      in
-
-      (* Sanitizing witnesses:
-       * a. getting rid of expr option; and
-       * b. filtering empty lists [] from map *)
-      let sanitize (raw : (conditions * expr option) list ident_map) :
-          (conditions * expr) list ident_map =
-        let witnesses : (conditions * expr) list ident_map =
-          Map.map raw ~f:(fun cnd_expr_optn_list ->
-              List.filter_map cnd_expr_optn_list ~f:(fun (cnd, expr_optn) ->
-                  match expr_optn with None -> None | Some e -> Some (cnd, e)))
-        in
-
-        let witnesses : (conditions * expr) list ident_map =
-          Map.filter witnesses ~f:(fun cnd_expr_list ->
-              not @@ List.is_empty cnd_expr_list)
-        in
-
-        witnesses
-      in
-
-      let* (raw_witnesses : (conditions * expr option) list ident_map) =
-        compute_raw var_decls
-      in
-
-      let witnesses =
-        resolve_dependencies var_decls univ_conds (sanitize raw_witnesses)
-      in
-
-      (* Set-member choices and available permissions are guesses, unlike exact
-         values. Use them only where primary candidates leave a witness undetermined. *)
-      let* witnesses =
-        let unsolved =
-          List.filter var_decls ~f:(fun var_decl ->
-              match Map.find witnesses var_decl.var_name with
-              | None -> true
-              | Some choices ->
-                  List.for_all choices ~f:(fun (conds, _) -> not (List.is_empty conds)))
-        in
-        if List.is_empty unsolved then Rewriter.return witnesses
-        else
-          let+ raw_fallback = compute_raw ~resource_fallback:true unsolved in
-          Map.fold (sanitize raw_fallback) ~init:witnesses ~f:(fun ~key ~data acc ->
-              Map.update acc key ~f:(function
-                | None -> data
-                | Some choices ->
-                    (* Keep the fallback only where no primary witness applies. *)
-                    let uncovered =
-                      List.map choices ~f:(fun (conds, _) ->
-                          Expr.mk_not ~loc (Expr.mk_and ~loc conds))
-                    in
-                    choices
-                    @ List.map data ~f:(fun (conds, witness) ->
-                        (uncovered @ conds, witness))))
-      in
-
-      (* An existential that the unfold of the same predicate instance bound keeps that
-         value where no computed witness applies. *)
-      let fallen_back =
-        if not (List.is_empty univ_vars.univ_vars) then []
-        else
-          List.filter_map var_decls ~f:(fun var_decl ->
-              let unsolved =
-                match Map.find witnesses var_decl.var_name with
-                | None -> true
-                | Some choices ->
-                    List.for_all choices ~f:(fun (conds, _) -> not (List.is_empty conds))
-              in
-              Option.bind
-                (List.find fallbacks ~f:(fun f ->
-                     Ident.(f.existential = var_decl.var_name)))
-                ~f:(fun fallback -> Option.some_if unsolved (var_decl, fallback)))
-      in
-      let witnesses =
-        List.fold fallen_back ~init:witnesses
-          ~f:(fun witnesses (var_decl, { value; _ }) ->
-            Map.update witnesses var_decl.var_name ~f:(function
-              | None -> [ ([], value) ]
-              | Some choices ->
-                  let uncovered =
-                    List.map choices ~f:(fun (conds, _) ->
-                        Expr.mk_not ~loc (Expr.mk_and ~loc conds))
-                  in
-                  choices @ [ (uncovered, value) ]))
-      in
-      let fallback_notes =
-        List.map fallen_back ~f:(fun (var_decl, { origin; _ }) ->
-            ( Error.RelatedLoc,
-              var_decl.var_loc,
-              Printf.sprintf "No witness could be computed for %s, so %s was used"
-                (source_name var_decl.var_name)
-                origin ))
-      in
-
-      let witnesses = resolve_dependencies var_decls univ_conds witnesses in
-      let selected = Set.of_list (module Ident) (Map.keys witnesses) in
-      let* () =
-        if
-          Map.exists witnesses ~f:(fun choices ->
-              List.exists choices ~f:(fun (conds, witness) ->
-                  List.exists (witness :: conds) ~f:(fun expr ->
-                      not (Set.is_empty (Set.inter selected (Expr.local_vars expr))))))
-        then
-          Error.internal_error loc "Witness resolution left dependent selected witnesses"
-        else Rewriter.return ()
-      in
-
-      let views, closure_conds =
-        List.fold_map univ_conds
-          ~init:(Map.empty (module Ident))
-          ~f:abstract_resource_views
-      in
-      let views, witnesses =
-        Map.fold witnesses
-          ~init:(views, Map.empty (module Ident))
-          ~f:(fun ~key ~data:choices (views, witnesses) ->
-            let views, choices =
-              List.fold_map choices ~init:views ~f:(fun views (conds, value) ->
-                  let views, conds =
-                    List.fold_map conds ~init:views ~f:abstract_resource_views
-                  in
-                  let views, value = abstract_resource_views views value in
-                  (views, (conds, value)))
-            in
-            (views, Map.set witnesses ~key ~data:choices))
-      in
-      let existential_vars =
-        Set.of_list (module Ident) (List.map var_decls ~f:(fun vd -> vd.var_name))
-      in
-      let bound_vars =
-        Set.union existential_vars
-          (Set.of_list (module Ident) (List.map univ_vars.univ_vars ~f:fst))
-      in
-      let outer_locals =
-        List.fold closure_conds
-          ~init:(Set.empty (module Ident))
-          ~f:(fun vars cond -> Set.union vars (Expr.local_vars cond))
-      in
-      let witness_locals =
-        Map.map witnesses ~f:(fun choices ->
-            List.fold choices ~init:outer_locals ~f:(fun vars (conds, witness) ->
-                List.fold (witness :: conds) ~init:vars ~f:(fun vars expr ->
-                    Set.union vars (Expr.local_vars expr))))
-      in
-      (* A substituted witness brings its arguments into another witness's guard. *)
-      let rec close_environments environments =
-        let expanded =
-          Map.map environments ~f:(fun vars ->
-              Set.fold vars ~init:vars ~f:(fun vars ident ->
-                  match Map.find environments ident with
-                  | None -> vars
-                  | Some dependencies -> Set.union vars dependencies))
-        in
-        if Map.equal Set.equal environments expanded then environments
-        else close_environments expanded
-      in
-      let environments =
-        Map.map (close_environments witness_locals) ~f:(fun vars ->
-            Set.diff vars bound_vars)
-      in
-      let all_env_vars =
-        Map.fold environments
-          ~init:(Set.empty (module Ident))
-          ~f:(fun ~key:_ ~data vars -> Set.union vars data)
-      in
-      let* env_decls =
-        Rewriter.List.map (Set.to_list all_env_vars) ~f:(fun ident ->
-            let+ var_decl = captured_var views ident in
-            (ident, var_decl))
-      in
-      let env_decls = Map.of_alist_exn (module Ident) env_decls in
-      let witness_environments =
-        Map.map environments ~f:(fun vars ->
-            List.map (Set.to_list vars) ~f:(fun ident ->
-                let vd = Map.find_exn env_decls ident in
-                (vd, Expr.from_var_decl vd)))
-      in
-      let environment ident =
-        Map.find witness_environments ident |> Option.value ~default:[]
-      in
-
-      let witness_args_conds_exprs_map =
-        Map.mapi witnesses ~f:(fun ~key:iden ~data:witness_list ->
-            let witness_arg_exprs =
-              List.map witness_list ~f:(fun (conds, witness) ->
-                  let optn_arg =
-                    {
-                      Type.var_name = Ident.fresh loc ("witness_" ^ Ident.to_string iden);
-                      var_loc = loc;
-                      var_type = Expr.to_type witness |> Type.set_ghost false;
-                      var_const = true;
-                      var_ghost = false;
-                      var_implicit = false;
-                    }
-                  in
-
-                  (optn_arg, conds, witness))
-            in
-
-            witness_arg_exprs)
-      in
-
-      let skolem_vars_alpha_renaming_map =
-        List.fold var_decls_skolem_idents
-          ~init:(Map.empty (module QualIdent))
-          ~f:(fun map (vd, skolem_id) ->
-            let skolemized_expr =
-              let univ_args =
-                List.map univ_vars.univ_vars ~f:(fun (_, vd) -> Expr.from_var_decl vd)
-              in
-              let optn_args =
-                begin match Map.find witness_args_conds_exprs_map vd.var_name with
-                | None -> []
-                | Some arg_conds_expr_list ->
-                    List.map arg_conds_expr_list ~f:(fun (arg, cond, expr) -> expr)
-                    @ List.map (environment vd.var_name) ~f:snd
-                end
-              in
-              Expr.mk_app ~loc ~typ:vd.var_type
-                (Expr.Var (QualIdent.from_ident skolem_id))
-                (univ_args @ optn_args)
-            in
-
-            match
-              Map.add ~key:(QualIdent.from_ident vd.var_name) ~data:skolemized_expr map
-            with
-            | `Ok map -> map
-            | `Duplicate ->
-                Error.internal_error loc "Duplicate existentially quantified var")
-      in
-
-      let skolem_vars_alpha_renaming_map =
-        (* Only unselected existential leaves remain in candidate arguments. *)
-        Map.map skolem_vars_alpha_renaming_map ~f:(fun expr ->
-            Expr.alpha_renaming expr skolem_vars_alpha_renaming_map)
-      in
-
-      let* () =
-        Rewriter.Logs.debug (fun printers m ->
-            m "WitnessComputation.elim_a1: witness_map: %a"
-              (Fmt.Dump.list (fun ppf (i, e) ->
-                   Stdlib.Format.fprintf ppf "%a -> %a" Ident.pr i
-                     (Fmt.Dump.list (fun ppf (c, e) ->
-                          Stdlib.Format.fprintf ppf "%a -> %a"
-                            (Util.Print.pr_list_comma printers.pr_expr)
-                            c printers.pr_expr e))
-                     e))
-              (Map.to_alist witnesses))
-      in
-
-      let e_local_vars = Expr.local_vars e in
-
-      let* skolem_fn_records =
-        Rewriter.List.map var_decls_skolem_idents ~f:(fun (var_decl, skolem_ident) ->
-            let* preconds, postconds, optn_args, note =
-              match Map.find witness_args_conds_exprs_map var_decl.var_name with
-              | None | Some [] ->
-                  (* Only warn if the variable actually occurs somewhere in the
-                   exhaled/asserted expression. If it doesn't occur at all -- e.g.
-                   it dropped out entirely once other existentials in the same
-                   quantifier were instantiated by an explicit `fold`/`unfold`
-                   binding -- then leaving it unconstrained is provably inert:
-                   there's nothing left for its value to influence. If it does
-                   occur (even only in a pure guard the search doesn't look
-                   inside), its value can still affect what gets exhaled or what
-                   later code can prove, so the warning stays. *)
-                  let note =
-                    if Set.mem e_local_vars var_decl.var_name then
-                      (* Point at the variable's own binder, `var_decl.var_loc`, rather
-                       than the whole existential's `expr` -- which can span many
-                       lines and puts the caret nowhere near the actual variable. *)
-                      Some
-                        ( Error.RelatedLoc,
-                          var_decl.var_loc,
-                          Printf.sprintf
-                            "No witness could be computed for %s, so it was treated as \
-                             an arbitrary value"
-                            (Ident.name var_decl.var_name) )
-                    else None
-                  in
-                  Rewriter.return ([], [], [], note)
-              | Some witness_arg_exprs ->
-                  let postconds =
-                    List.map witness_arg_exprs ~f:(fun (optn_arg, conds, e) ->
-                        Expr.mk_impl (Expr.mk_and conds)
-                          (Expr.mk_eq (Expr.from_var_decl var_decl)
-                             (Expr.from_var_decl optn_arg)))
-                  in
-
-                  let preconds =
-                    List.concat
-                    @@ List.mapi witness_arg_exprs
-                         ~f:(fun index_outer (optn_arg1, conds1, e1) ->
-                           List.rev
-                             (List.foldi witness_arg_exprs ~init:[]
-                                ~f:(fun index_inner accum (optn_arg2, conds2, e2) ->
-                                  if index_outer >= index_inner then accum
-                                  else
-                                    Expr.mk_impl
-                                      (Expr.mk_and (conds1 @ conds2))
-                                      (Expr.mk_eq
-                                         (Expr.from_var_decl optn_arg1)
-                                         (Expr.from_var_decl optn_arg2))
-                                    :: accum)))
-                  in
-
-                  let witness_optn_args =
-                    List.map witness_arg_exprs ~f:(fun (vd, _, e) -> (vd, e))
-                  in
-
-                  let optn_args = witness_optn_args @ environment var_decl.var_name in
-
-                  Rewriter.return (preconds, postconds, optn_args, None)
-            in
-
-            let preconds_sanitized, postconds_sanitized =
-              let skolem_vars_alpha_renaming_map_local =
-                Map.remove skolem_vars_alpha_renaming_map
-                  (QualIdent.from_ident var_decl.var_name)
-              in
-
-              let preconds_sanitized =
-                List.map preconds ~f:(fun expr ->
-                    Expr.alpha_renaming expr skolem_vars_alpha_renaming_map_local)
-              in
-
-              let postconds_sanitized =
-                List.map postconds ~f:(fun expr ->
-                    Expr.alpha_renaming expr skolem_vars_alpha_renaming_map_local)
-              in
-
-              (preconds_sanitized, postconds_sanitized)
-            in
-
-            Rewriter.return
-              ( {
-                  universal_quants = univ_vars;
-                  var_decl;
-                  preconds = preconds_sanitized;
-                  postconds = postconds_sanitized;
-                  optn_args;
-                  skolem_fn_id = skolem_ident;
-                  loc = var_decl.var_loc;
-                },
-                note ))
-      in
-      let skolem_fn_records, notes = List.unzip skolem_fn_records in
-      let notes = List.filter_opt notes @ fallback_notes in
-
-      let* skolemized_exprs, chosen =
-        let resource_views = Set.of_list (module Ident) (Map.keys views) in
-        generate_skolem_functions ~resource_views skolem_fn_records
-      in
-      let skolemized_exprs =
-        List.map skolemized_exprs ~f:(restore_resource_views views)
-      in
-
-      let* temp_skolem_var_decls__wtns_specs_list : (var_decl * expr) list =
-        Rewriter.List.map (List.zip_exn var_decls skolemized_exprs)
-          ~f:(fun (var_decl, skolem_expr) ->
-            let skolem_wtns_var_tp =
-              if List.is_empty univ_vars.univ_vars then var_decl.var_type
-              else
-                Type.mk_map loc
-                  (Type.mk_prod loc
-                     (List.map univ_vars.univ_vars ~f:(fun (_, vd) -> vd.var_type)))
-                  (* ~~~> *)
-                  var_decl.var_type
-            in
-
-            let temp_skolem_var_decl =
-              {
-                var_decl with
-                var_name =
-                  Ident.fresh loc @@ "$skolem_expr_placeholder$$"
-                  ^ Ident.to_string var_decl.var_name;
-                var_type = skolem_wtns_var_tp;
-                var_const = true;
-              }
-            in
-
-            let skolem_placeholder_var_def =
-              Module.VarDef
-                {
-                  var_decl = temp_skolem_var_decl;
-                  var_init = None;
-                  var_is_free = MachineFree;
-                }
-            in
-
-            let+ _ =
-              Rewriter.introduce_typecheck_symbol ~loc ~f:Typing.check_symbol
-                skolem_placeholder_var_def
-            in
-
-            let wtns_constraint_expr =
-              match univ_vars.univ_vars with
-              | [] ->
-                  Expr.mk_eq ~loc (Expr.from_var_decl temp_skolem_var_decl) skolem_expr
-              | _ ->
-                  Expr.mk_binder ~loc Forall
-                    (List.map univ_vars.univ_vars ~f:(fun (_, vd) -> vd)
-                    (* TODO: ^^^ Check if SMTLIB requires univ_vars need to be renamed when used in quantifiers. *))
-                    (* :: *)
-                    (Expr.mk_eq ~loc
-                       (* skolem_var[ univ_vars ] *)
-                       (Expr.mk_maplookup
-                          (Expr.from_var_decl temp_skolem_var_decl)
-                          (Expr.mk_tuple
-                             (List.map univ_vars.univ_vars ~f:(fun (_, vd) ->
-                                  Expr.from_var_decl vd))))
-                       (* == *)
-                       skolem_expr)
-            in
-
-            (temp_skolem_var_decl, wtns_constraint_expr))
-      in
-
-      let temp_skolem_var_var_decls, wtns_specs_exprs =
-        List.unzip temp_skolem_var_decls__wtns_specs_list
-      in
-
-      let renaming_map =
-        List.fold2_exn var_decls temp_skolem_var_var_decls
-          ~init:(Map.empty (module QualIdent))
-          ~f:(fun map var_decl temp_skolem_var_decl ->
-            Map.set map
-              ~key:(QualIdent.from_ident var_decl.var_name)
-              ~data:
-                (match univ_vars.univ_vars with
-                | [] -> Expr.from_var_decl temp_skolem_var_decl
-                | _ ->
-                    Expr.mk_maplookup
-                      (Expr.from_var_decl temp_skolem_var_decl)
-                      (* [ *)
-                      (Expr.mk_tuple
-                         (List.map univ_vars.univ_vars ~f:(fun (_, vd) ->
-                              Expr.from_var_decl vd)))
-                    (* ] *)))
-      in
-
-      let* () =
-        Rewriter.Logs.debug (fun printers m ->
-            m "WitnessComputation.elim_a1: renaming_map: %a"
-              (Fmt.Dump.list (fun ppf (qi, e) ->
-                   Stdlib.Format.fprintf ppf "%a -> %a" QualIdent.pr qi printers.pr_expr e))
-              (Map.to_alist renaming_map))
-      in
-
-      let renaming_map_sanitized =
-        (* Need to sanitize renaming_map if an existentially quantified expression occurs in a computed witness.
-          eg: exists a, b :: x.f |-> (a, 1.) && a.f |-> (b, 1.)
-          here renaming map would map
-          a ~> (x.f)#0
-          b ~> (a.f)#0
-
-        This occurence of `a` in `renaming_map[b]` needs alpha-renamed. *)
-        Map.map renaming_map ~f:(fun e -> Expr.alpha_renaming e renaming_map)
-      in
-
-      let e = Expr.alpha_renaming e renaming_map_sanitized in
-      let wtns_specs_exprs =
-        List.map wtns_specs_exprs ~f:(fun wtns_expr ->
-            Expr.alpha_renaming wtns_expr renaming_map_sanitized)
-      in
-      let* e, wtns_specs, inner_notes, inner_chosen = elim_a univ_vars univ_conds e in
-
-      Rewriter.return
-        (e, wtns_specs_exprs @ wtns_specs, notes @ inner_notes, chosen @ inner_chosen)
-  | _ ->
-      (* No existentials found *)
-      Rewriter.return (expr, [], [], [])
-
-and elim_a0 ?(resource_fallback = false) (univ_vars : universal_quants)
-    (exist_vars : var_decl list) ((univ_conds, exist_conds) : conditions * conditions)
-    (expr : expr) (witness_map : (conditions * expr option) list ident_map) :
-    (conditions * expr option) list ident_map Rewriter.t =
+(** [exists vds :: e] with [vds] replaced by witnesses, falling back to [fallbacks]. *)
+and replace_existentials ~loc ~fallbacks univ_vars univ_conds (vds : var_decl list)
+    (e : expr) : elimination Rewriter.t =
   let open Rewriter.Syntax in
-  let elim_a0 = elim_a0 ~resource_fallback in
-  match expr with
-  | App (And, e_list, _) ->
-      let* witness_map =
-        Rewriter.List.fold_left e_list ~init:witness_map ~f:(fun map e ->
-            elim_a0 univ_vars exist_vars (univ_conds, exist_conds) e map)
-      in
-
-      Rewriter.return witness_map
-  | App (Impl, [ c; e2 ], _) ->
-      let* witness_map =
-        elim_a0 univ_vars exist_vars (univ_conds, c :: exist_conds) e2 witness_map
-      in
-
-      Rewriter.return witness_map
-  | App (Ite, [ c; e1; e2 ], _) ->
-      let* witness_map =
-        elim_a0 univ_vars exist_vars (univ_conds, c :: exist_conds) e1 witness_map
-      in
-
-      let not_c = Expr.mk_not ~loc:(Expr.to_loc c) c in
-      let* witness_map =
-        elim_a0 univ_vars exist_vars (univ_conds, not_c :: exist_conds) e2 witness_map
-      in
-
-      Rewriter.return witness_map
-  | App (Eq, [ left; right ], _) ->
-      let add_candidates pattern value witness_map =
-        let+ candidates =
-          core_witness_comp ~resource_fallback exist_vars value pattern true
+  let search ~resource_fallback vars =
+    collect_candidates ~resource_fallback vars [] e (Map.empty (module Ident))
+  in
+  let choices candidates (vd : var_decl) = Map.find_multi candidates vd.var_name in
+  let unsolved candidates vd = undetermined (choices candidates vd) in
+  let* exact = search ~resource_fallback:false vds in
+  let exact = resolve_dependencies vds univ_conds exact in
+  (* Set-member choices and available permissions are guesses, unlike exact values, and
+     fallbacks rank below both. *)
+  let* candidates =
+    match List.filter vds ~f:(unsolved exact) with
+    | [] -> Rewriter.return exact
+    | vars ->
+        let+ guesses = search ~resource_fallback:true vars in
+        Map.merge_skewed exact guesses ~combine:(fun ~key:_ -> add_lower_ranking ~loc)
+  in
+  let fallen_back = List.filter fallbacks ~f:(fun (vd, _) -> unsolved candidates vd) in
+  let candidates =
+    List.fold fallen_back ~init:candidates ~f:(fun candidates (vd, { value; _ }) ->
+        Map.set candidates ~key:vd.var_name
+          ~data:(add_lower_ranking ~loc (choices candidates vd) [ ([], value) ]))
+  in
+  let candidates = resolve_dependencies vds univ_conds candidates in
+  let selected = Set.of_list (module Ident) (Map.keys candidates) in
+  let* () =
+    let dependent (conds, value) =
+      List.exists (value :: conds) ~f:(fun e ->
+          not (Set.are_disjoint selected (Expr.local_vars e)))
+    in
+    if Map.exists candidates ~f:(List.exists ~f:dependent) then
+      Error.internal_error loc "Witness resolution left dependent selected witnesses"
+    else Rewriter.return ()
+  in
+  (* Each existential becomes a variable, or, under quantifiers, an entry of a map. *)
+  let* values =
+    Rewriter.List.map vds ~f:(fun vd ->
+        let name = Ident.fresh loc ("$witness$" ^ Ident.to_string vd.var_name) in
+        let var_type, value =
+          match univ_vars with
+          | [] -> (vd.var_type, Expr.from_var_decl)
+          | _ ->
+              let key = Expr.mk_tuple (List.map univ_vars ~f:Expr.from_var_decl) in
+              let key_type =
+                Type.mk_prod loc (List.map univ_vars ~f:(fun vd -> vd.Type.var_type))
+              in
+              ( Type.mk_map loc key_type vd.var_type,
+                fun map -> Expr.mk_maplookup (Expr.from_var_decl map) key )
         in
-        Map.fold candidates ~init:witness_map ~f:(fun ~key ~data witnesses ->
-            Map.update witnesses key ~f:(fun existing ->
-                (exist_conds, Some data) :: Option.value existing ~default:[]))
-      in
-      let* witness_map = add_candidates left right witness_map in
-      add_candidates right left witness_map
+        let var_decl = { vd with var_name = name; var_type; var_const = true } in
+        let+ _ =
+          Rewriter.introduce_typecheck_symbol ~loc ~f:Typing.check_symbol
+            (Module.VarDef { var_decl; var_init = None; var_is_free = MachineFree })
+        in
+        value var_decl)
+  in
+  let substitution =
+    List.fold2_exn vds values
+      ~init:(Map.empty (module QualIdent))
+      ~f:(fun map vd value ->
+        Map.set map ~key:(QualIdent.from_ident vd.var_name) ~data:value)
+  in
+  let substitute expr = Expr.alpha_renaming expr substitution in
+  let definitions =
+    List.map2_exn vds values ~f:(fun vd default ->
+        (* Values can still mention existentials that have no candidates. *)
+        choices candidates vd
+        |> List.map ~f:(fun (conds, value) ->
+            (List.map conds ~f:substitute, substitute value))
+        |> choose_value ~loc ~default)
+  in
+  let notes =
+    let occurring = Expr.local_vars e in
+    List.filter_map vds ~f:(fun vd ->
+        (* The value of an existential that does not occur has no influence. *)
+        Option.some_if
+          (List.is_empty (choices candidates vd) && Set.mem occurring vd.var_name)
+          ( Error.RelatedLoc,
+            vd.var_loc,
+            Printf.sprintf
+              "No witness could be computed for %s, so it was treated as an arbitrary \
+               value"
+              (Ident.name vd.var_name) ))
+    @ List.map fallen_back ~f:(fun (vd, { origin; _ }) ->
+        ( Error.RelatedLoc,
+          vd.var_loc,
+          Printf.sprintf "No witness could be computed for %s, so %s was used"
+            (source_name vd.var_name) origin ))
+  in
+  let equations =
+    List.filter_map (List.zip_exn values definitions) ~f:(fun (value, definition) ->
+        if Expr.alpha_equal value definition then None
+        else
+          let equation = Expr.mk_eq ~loc value definition in
+          Some
+            (if List.is_empty univ_vars then equation
+             else Expr.mk_binder ~loc Forall univ_vars equation))
+  in
+  let witnesses =
+    if not (List.is_empty univ_vars) then Map.empty (module Ident)
+    else
+      List.map3_exn vds values definitions ~f:(fun vd value definition ->
+          let names_itself =
+            not (Set.are_disjoint (Expr.local_vars value) (Expr.local_vars definition))
+          in
+          ( vd.var_name,
+            { value; definition = Option.some_if (not names_itself) definition } ))
+      |> Map.of_alist_reduce (module Ident) ~f:(fun first _ -> first)
+  in
+  let+ rest = eliminate univ_vars univ_conds (substitute e) in
+  combine_eliminations rest.expr
+    [ { expr = e; definitions = equations; notes; witnesses }; rest ]
+
+(** The [candidates] for the existentials [exist_vars] extended with those that equalities
+    and resources in [expr], which is required where [conds] hold, give them.
+    [resource_fallback] adds guesses to the values that must match exactly. *)
+and collect_candidates ~resource_fallback (exist_vars : var_decl list)
+    (conds : conditions) (expr : expr) (candidates : (conditions * expr) list ident_map) :
+    (conditions * expr) list ident_map Rewriter.t =
+  let open Rewriter.Syntax in
+  let collect = collect_candidates ~resource_fallback exist_vars in
+  match expr with
+  | App (And, es, _) ->
+      Rewriter.List.fold_left es ~init:candidates ~f:(fun candidates e ->
+          collect conds e candidates)
+  | App (Impl, [ c; e ], _) -> collect (c :: conds) e candidates
+  | App (Ite, [ c; e1; e2 ], _) ->
+      let* candidates = collect (c :: conds) e1 candidates in
+      collect (Expr.mk_not ~loc:(Expr.to_loc c) c :: conds) e2 candidates
+  | App (Eq, [ left; right ], _) ->
+      let* from_right = core_witness_comp ~resource_fallback exist_vars right left true in
+      let+ from_left = core_witness_comp ~resource_fallback exist_vars left right true in
+      candidates |> add_candidates conds from_right |> add_candidates conds from_left
   | App (Own, [ loc_expr; field_expr; val_expr ], _) ->
       let field_name =
         match field_expr with
@@ -1358,9 +726,6 @@ and elim_a0 ?(resource_fallback = false) (univ_vars : universal_quants)
         | _ -> Error.type_error (Expr.to_loc field_expr) "Expected field identifier."
       in
 
-      (* Resolve before deriving the heap's name, as at the three Own sites
-         above: a witness computed against a manifest field's own heap would
-         be computed against an empty one. *)
       let* resource = ResourceDescriptor.field field_name in
 
       let concrete_expr =
@@ -1381,33 +746,11 @@ and elim_a0 ?(resource_fallback = false) (univ_vars : universal_quants)
          identity. Look the RA up directly from the field declaration itself as a
          fallback for core_witness_comp to use when the expression's type alone
          isn't enough to identify it. *)
-      let* witnesses =
+      let+ found =
         core_witness_comp ~ra_hint:(Some resource.ra) ~resource_fallback relevant_vars
           concrete_expr val_expr false
       in
-
-      let* () =
-        Rewriter.Logs.debug (fun printers m ->
-            m "WitnessComputation.elim_a0: witnesses: %a"
-              (Fmt.Dump.list (fun ppf (i, e) ->
-                   Stdlib.Format.fprintf ppf "%a -> %a" Ident.pr i printers.pr_expr e))
-              (Map.to_alist witnesses))
-      in
-
-      let witness_map =
-        List.fold relevant_vars ~init:witness_map ~f:(fun witness_map var_decl ->
-            let existing_val =
-              match Map.find witness_map var_decl.var_name with None -> [] | Some v -> v
-            in
-
-            let new_val =
-              (exist_conds, Map.find witnesses var_decl.var_name) :: existing_val
-            in
-
-            Map.set witness_map ~key:var_decl.var_name ~data:new_val)
-      in
-
-      Rewriter.return witness_map
+      add_candidates conds found candidates
   | App (Var qual_ident, args, _) -> (
       let* symbol = Rewriter.find qual_ident in
 
@@ -1444,7 +787,7 @@ and elim_a0 ?(resource_fallback = false) (univ_vars : universal_quants)
 
           let* () =
             Rewriter.Logs.debug (fun printers m ->
-                m "WitnessComputation.elim_a0: pred_heap_expanded_type: %a"
+                m "WitnessComputation.collect_candidates: pred_heap_expanded_type: %a"
                   printers.pr_type pred_heap_expanded_type)
           in
 
@@ -1464,49 +807,14 @@ and elim_a0 ?(resource_fallback = false) (univ_vars : universal_quants)
             List.zip_exn (List.drop args (List.length pred_in_types)) concrete_exprs
           in
 
-          let* witness_map =
-            Rewriter.List.fold_left out_args_concrete_exprs ~init:witness_map
-              ~f:(fun witness_map (out_arg, concrete_expr) ->
-                let* witnesses =
-                  core_witness_comp ~resource_fallback exist_vars concrete_expr out_arg
-                    true
-                in
-
-                let witness_map =
-                  List.fold exist_vars ~init:witness_map ~f:(fun witness_map var_decl ->
-                      let existing_val =
-                        Option.value (Map.find witness_map var_decl.var_name) ~default:[]
-                      in
-
-                      let new_val =
-                        (exist_conds, Map.find witnesses var_decl.var_name)
-                        :: existing_val
-                      in
-
-                      Map.set witness_map ~key:var_decl.var_name ~data:new_val)
-                in
-
-                Rewriter.return witness_map)
-          in
-
-          let* () =
-            Rewriter.Logs.debug (fun printers m ->
-                m "WitnessComputation.elim_a0: witness_map: %a"
-                  (Fmt.Dump.list (fun ppf (i, e) ->
-                       Stdlib.Format.fprintf ppf "%a -> %a" Ident.pr i
-                         (Fmt.Dump.list (fun ppf (c, e) ->
-                              Stdlib.Format.fprintf ppf "%a -> %a"
-                                (Util.Print.pr_list_comma printers.pr_expr)
-                                c
-                                (Fmt.Dump.option printers.pr_expr)
-                                e))
-                         e))
-                  (Map.to_alist witness_map))
-          in
-
-          Rewriter.return witness_map
-      | _ -> Rewriter.return witness_map)
-  | _ -> Rewriter.return witness_map
+          Rewriter.List.fold_left out_args_concrete_exprs ~init:candidates
+            ~f:(fun candidates (out_arg, concrete_expr) ->
+              let+ found =
+                core_witness_comp ~resource_fallback exist_vars concrete_expr out_arg true
+              in
+              add_candidates conds found candidates)
+      | _ -> Rewriter.return candidates)
+  | _ -> Rewriter.return candidates
 
 and core_witness_comp ?(ra_hint : qual_ident option = None) ?(resource_fallback = false)
     (exists : var_decl list) (concrete_expr : expr) (given_expr : expr) (exact : bool) :
@@ -1824,11 +1132,7 @@ and core_witness_comp ?(ra_hint : qual_ident option = None) ?(resource_fallback 
                     Rewriter.return witness_map)
               in
               Rewriter.return witness_map
-          | _ ->
-              Rewriter.return (Map.empty (module Ident))
-              (* Adds the notes on existentials without a witness to the errors [spec] reports if it
-   fails. A [spec] that reports no error of its own gets them as warnings instead. *)
-          ))
+          | _ -> Rewriter.return (Map.empty (module Ident))))
 
 and comprehension_witnesses ?(resource_fallback = false) (exists : var_decl list)
     (concrete_expr : expr) (key : var_decl) (body : expr) : expr ident_map Rewriter.t =
@@ -1879,14 +1183,36 @@ and comprehension_witnesses ?(resource_fallback = false) (exists : var_decl list
           | None -> Rewriter.return witnesses)
   | _ -> Rewriter.return (Map.empty (module Ident))
 
-let with_witness_notes (notes : Error.t list) (spec : Stmt.spec) : Stmt.spec =
-  match spec.spec_error with
-  | [] ->
-      List.iter notes ~f:(fun (_, loc, msg) ->
-          Logs.warn (fun m -> m "%s%s" (Loc.to_string loc) msg));
-      spec
-  | spec_error ->
-      { spec with spec_error = spec_error @ List.map notes ~f:Stmt.mk_const_spec_error }
+(** The statement [spec] of [kind] with its existentials eliminated as [elimination] says,
+    after the definitions of their witnesses. Notes on the witnesses are added to the
+    errors [spec] reports if it fails, or are warnings if it reports none of its own. *)
+let eliminated_stmt ~loc kind (spec : Stmt.spec) (elimination : elimination) :
+    Stmt.t Rewriter.t =
+  let open Rewriter.Syntax in
+  let { expr; definitions; notes; _ } = elimination in
+  let+ () =
+    if List.is_empty spec.spec_error then
+      Rewriter.List.iter notes ~f:(fun (_, loc, msg) -> Rewriter.warning loc msg)
+    else Rewriter.return ()
+  in
+  let spec_error =
+    match spec.spec_error with
+    | [] -> []
+    | errors -> errors @ List.map notes ~f:Stmt.mk_const_spec_error
+  in
+  let definitions =
+    List.map definitions
+      ~f:
+        (Stmt.mk_assume_expr ~loc
+           ~cmnt:"Witness binding `assume`, for existentials of the next statement.")
+  in
+  let stmt =
+    {
+      Stmt.stmt_desc = Basic (Spec (kind, { spec with spec_form = expr; spec_error }));
+      stmt_loc = loc;
+    }
+  in
+  Stmt.mk_block_stmt ~loc (definitions @ [ stmt ])
 
 (** What a resource comes from: a statement, a resource in it, and that one's position. *)
 module Origin = struct
@@ -2378,158 +1704,88 @@ let rec rewrite_one ~follows_assert ~held (stmt : Stmt.t) : Stmt.t Rewriter.t =
             substitute exhale_expr
       in
       let fallbacks = fallbacks @ held_fallbacks ~expand ~printers held exhale_expr in
-      let* elim_expr, wtns_specs, notes, _ =
-        find_witnesses_elim_exists ~fallbacks exhale_expr
-      in
-
-      let* () =
-        Rewriter.Logs.debug (fun printers m ->
-            m
-              "WitnessComputation.rewrite_stmt: \n\
-              \ init exhale_expr: %a \n\
-              \ elim exhale_expr: %a\n\
-              \          "
-              printers.pr_expr exhale_expr printers.pr_expr elim_expr)
-      in
-
-      let spec = with_witness_notes notes { spec with spec_form = elim_expr } in
-      let exhale_stmt = { stmt with stmt_desc = Basic (Spec (Exhale, spec)) } in
-
-      let wtns_specs_stmts =
-        List.map wtns_specs ~f:(fun spec_expr ->
-            Stmt.mk_assume_expr ~loc spec_expr
-              ~cmnt:"Witness binding `assume`, for existentials during exhale.")
-      in
-
-      Rewriter.return (Stmt.mk_block_stmt ~loc (wtns_specs_stmts @ [ exhale_stmt ]))
+      let* elimination = eliminate_existentials ~fallbacks exhale_expr in
+      eliminated_stmt ~loc Exhale spec elimination
   | Basic (Spec (Assert, spec)) ->
       let* spec_form = rename_existentials_apart ~held spec.spec_form in
-      let+ stmt, _, _, _ = rewrite_assert ~held stmt { spec with spec_form } in
+      let+ stmt, _ = rewrite_assert ~loc ~held { spec with spec_form } in
       stmt
   | Basic (Bind bind_desc) ->
       let+ stmt, _ = rewrite_bind ~held stmt bind_desc in
       stmt
   | _ -> Rewriter.return stmt
 
-(** The assertion [stmt] of [spec] with the witnesses of its existentials computed, given
-    the resources [held] before it, its assertion with the existentials eliminated, and
-    the definitions of the witnesses. *)
-and rewrite_assert ~held (stmt : Stmt.t) (spec : Stmt.spec) :
-    (Stmt.t * expr * expr list * QualIdent.t list) Rewriter.t =
+(** The assertion of [spec] with the witnesses of its existentials computed, given the
+    resources [held] before it, and these witnesses. *)
+and rewrite_assert ~loc ~held (spec : Stmt.spec) : (Stmt.t * witness ident_map) Rewriter.t
+    =
   let open Rewriter.Syntax in
-  let loc = Stmt.to_loc stmt in
-  let assert_expr = spec.spec_form in
   let* printers = Rewriter.current_printers in
   let* expand = Rewriter.current_type_expander in
-  let fallbacks = held_fallbacks ~expand ~printers held assert_expr in
-  let+ elim_expr, wtns_specs, notes, chosen =
-    find_witnesses_elim_exists ~fallbacks assert_expr
-  in
-  let spec = with_witness_notes notes { spec with spec_form = elim_expr } in
-  let assert_stmt = { stmt with stmt_desc = Basic (Spec (Assert, spec)) } in
-  let wtns_specs_stmts =
-    List.map wtns_specs ~f:(fun spec_expr ->
-        Stmt.mk_assume_expr ~loc spec_expr
-          ~cmnt:"Witness binding `assume`, for existentials during assert.")
-  in
-  ( Stmt.mk_block_stmt ~loc (wtns_specs_stmts @ [ assert_stmt ]),
-    elim_expr,
-    wtns_specs,
-    chosen )
+  let fallbacks = held_fallbacks ~expand ~printers held spec.spec_form in
+  let* elimination = eliminate_existentials ~fallbacks spec.spec_form in
+  let+ stmt = eliminated_stmt ~loc Assert spec elimination in
+  (stmt, elimination.witnesses)
 
 (** The bind [stmt] of [bind_desc] lowered: the assertion that values satisfy its
-    right-hand side, with witnesses computed, then the bound variables take the asserted
-    values where the elimination of the assertion's existentials shows them, and arbitrary
-    values that satisfy it otherwise. Choosing their values is sound since bound
-    variables, implicit arguments included, are ghost. *)
+    right-hand side, with witnesses computed, then the bound variables take these
+    witnesses. Choosing their values is sound since bound variables, implicit arguments
+    included, are ghost. Also the values that bound variables are known to have. *)
 and rewrite_bind ~held (stmt : Stmt.t) (bind_desc : Stmt.bind_desc) :
     (Stmt.t * (QualIdent.t * expr) list) Rewriter.t =
   let open Rewriter.Syntax in
   let loc = Stmt.to_loc stmt in
   let* bind = ResourceRewrites.lower_bind stmt bind_desc in
-  let* assert_stmt, elim_expr, definitions, chosen =
-    match bind.bind_assert.stmt_desc with
-    | Basic (Spec (Assert, spec)) -> rewrite_assert ~held bind.bind_assert spec
-    | _ -> Error.internal_error loc "A bind lowers to an assertion"
-  in
-  let* printers = Rewriter.current_printers in
-  let* expand = Rewriter.current_type_expander in
-  let values =
-    match bind.bind_assert.stmt_desc with
-    | Basic (Spec (Assert, { spec_form; _ })) ->
-        ExpressionMatching.match_up_expr ~partial:true ~expand ~printers spec_form
-          elim_expr (existentials spec_form)
-    | _ -> None
-  in
+  let* assert_stmt, witnesses = rewrite_assert ~loc ~held bind.bind_assert in
   let* pinnable =
-    match bind.bind_assert.stmt_desc with
-    | Basic (Spec (Assert, { spec_form = Binder (Exists, _, _, body, _); _ })) ->
-        pinnable_vars body
+    match bind.bind_assert.spec_form with
+    | Binder (Exists, _, _, body, _) -> pinnable_vars body
     | _ -> Rewriter.return (Set.empty (module Ident))
-  in
-  (* A value that mentions a bound variable would read its new value. *)
-  let mentions_bound value =
-    let vars = Expr.local_vars value in
-    List.exists bind.bind_targets ~f:(fun { target; existential; _ } ->
-        Set.mem vars existential.var_name
-        || Set.mem vars (QualIdent.unqualify (Expr.to_qual_ident target)))
   in
   let pins =
     List.filter_map bind.bind_targets ~f:(fun ResourceRewrites.{ target; existential } ->
-        Option.some_if (Set.mem pinnable existential.var_name) ()
-        |> Option.bind ~f:(fun () -> values)
-        |> Option.bind ~f:(fun values -> Map.find values existential.var_name)
-        |> Option.bind ~f:(fun (_, value) ->
-            Option.some_if (not (mentions_bound value)) (target, value)))
+        if Set.mem pinnable existential.var_name then
+          Option.map (Map.find witnesses existential.var_name) ~f:(fun witness ->
+              (target, existential, witness))
+        else None)
   in
   let pin_stmts =
-    List.map pins ~f:(fun (target, value) ->
+    List.map pins ~f:(fun (target, _, { value; _ }) ->
         Stmt.mk_assume_expr ~loc ~cmnt:"The value the bind statement asserted."
           (Expr.mk_eq ~loc target value))
   in
-  (* The pinned values, with the witnesses outside quantifiers spelled out. *)
-  let defined =
-    List.fold definitions
-      ~init:(Map.empty (module QualIdent))
-      ~f:(fun defined definition ->
-        match definition with
-        | App (Eq, [ App (Var placeholder, [], _); value ], _) ->
-            Map.set defined ~key:placeholder ~data:value
-        | _ -> defined)
+  (* For tracking held instances, a value that is undetermined or read off the heap is
+     named by the held instance it falls back to, which has the same value. *)
+  let* printers = Rewriter.current_printers in
+  let* expand = Rewriter.current_type_expander in
+  let held_values = held_fallbacks ~expand ~printers held bind.bind_assert.spec_form in
+  (* A value that mentions a bound variable reads its value before the bind. *)
+  let mentions_target value =
+    let vars = Expr.local_vars value in
+    List.exists bind.bind_targets ~f:(fun { target; _ } ->
+        Set.mem vars (QualIdent.unqualify (Expr.to_qual_ident target)))
   in
-  (* For tracking held instances, a value read off the heap is named by the held
-     instance it falls back to, which has the same value. *)
-  let held_values =
-    match bind.bind_assert.stmt_desc with
-    | Basic (Spec (Assert, { spec_form; _ })) ->
-        held_fallbacks ~expand ~printers held spec_form
-    | _ -> []
-  in
-  (* A value is determined if it names no function introduced for a witness that no single
-     candidate determines. *)
-  let chosen = Set.of_list (module QualIdent) chosen in
-  let determined value = Set.is_empty (Set.inter (Expr.symbols value) chosen) in
-  (* Otherwise, or if it reads a resource, the held instance it falls back to names it. *)
-  let tracked_value target value =
-    let value = Expr.alpha_renaming value defined in
-    if determined value && stable value then Some value
-    else
-      List.find_map bind.bind_targets
-        ~f:(fun ResourceRewrites.{ target = t; existential } ->
-          Option.some_if (Expr.alpha_equal t target) existential.var_name)
-      |> Option.bind ~f:(fun name ->
-          List.find held_values ~f:(fun f -> Ident.equal f.existential name))
-      |> Option.bind ~f:(fun f ->
-          match f.value with App (Ite, _, _) -> None | v -> Some v)
-      |> fun fallback ->
-      Option.first_some fallback (Option.some_if (determined value) value)
+  let tracked_value (existential : var_decl) definition =
+    match definition with
+    | Some value when stable value -> definition
+    | _ ->
+        let fallback =
+          List.find held_values ~f:(fun f ->
+              Ident.equal f.existential existential.var_name)
+          |> Option.bind ~f:(fun f ->
+              match (f : fallback).value with
+              | App (Ite, _, _) -> None
+              | value -> Some value)
+        in
+        Option.first_some fallback definition
   in
   let+ assume_stmt = ResourceRewrites.rewriter_skolemize_assume_stmts bind.bind_assume in
   ( Stmt.mk_block_stmt ~loc
       ((assert_stmt :: bind.bind_havocs) @ pin_stmts @ [ assume_stmt ]),
-    List.filter_map pins ~f:(fun (target, value) ->
-        Option.map (tracked_value target value) ~f:(fun value ->
-            (Expr.to_qual_ident target, value))) )
+    List.filter_map pins ~f:(fun (target, existential, { definition; _ }) ->
+        tracked_value existential definition
+        |> Option.filter ~f:(fun value -> not (mentions_target value))
+        |> Option.map ~f:(fun value -> (Expr.to_qual_ident target, value))) )
 
 type state = {
   held : held list;  (** The resources held. *)

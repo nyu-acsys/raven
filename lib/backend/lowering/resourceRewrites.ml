@@ -76,7 +76,7 @@ type bind_target = {
 
 type lowered_bind = {
   bind_targets : bind_target list;
-  bind_assert : Stmt.t;  (** That some values satisfy the right-hand side. *)
+  bind_assert : Stmt.spec;  (** That some values satisfy the right-hand side. *)
   bind_havocs : Stmt.t list;
   bind_assume : Stmt.t;  (** That the variables' new values satisfy it. *)
 }
@@ -121,7 +121,7 @@ let lower_bind (stmt : Stmt.t) (bind_desc : Stmt.bind_desc) : lowered_bind Rewri
         List.map2_exn bind_lhs exis_vars ~f:(fun target existential ->
             { target; existential });
       bind_assert =
-        Stmt.mk_assert_expr ~loc:stmt.stmt_loc ~cmnt ~spec_error
+        Stmt.mk_spec ~cmnt ~spec_error
           (Expr.mk_binder Exists ~loc:stmt.stmt_loc exis_vars
              (Expr.alpha_renaming bind_desc.bind_rhs.spec_form alpha_renaming_map));
       bind_havocs =

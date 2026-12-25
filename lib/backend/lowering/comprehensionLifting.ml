@@ -6,6 +6,34 @@ open Base
 open Ast
 open Util
 
+(* Helpers are pure functions. Abstract entry views as formals while building a helper,
+   and restore the views in its arguments at the statement that calls it. *)
+let abstract_resource_views views expr =
+  Expr.fold_map
+    ~enter:(fun () views _ vars -> ((), views, vars))
+    ~app:(fun () views constr args attr ->
+      match (constr, args) with
+      | ResourceView family, [] ->
+          let name = HeapNames.resource_heap_name family in
+          let actual = Expr.App (constr, [], attr) in
+          let decl =
+            Type.mk_var_decl ~loc:(Expr.to_loc actual) name (Expr.to_type actual)
+          in
+          (Map.set views ~key:name ~data:(decl, actual), Expr.from_var_decl decl)
+      | _ -> (views, App (constr, args, attr)))
+    ~binder:(fun () views kind vars triggers body attr ->
+      (views, Binder (kind, vars, triggers, body, attr)))
+    () views expr
+
+let restore_resource_views views expr =
+  let substitutions =
+    Map.fold views
+      ~init:(Map.empty (module QualIdent))
+      ~f:(fun ~key ~data:(_, actual) map ->
+        Map.set map ~key:(QualIdent.from_ident key) ~data:actual)
+  in
+  Expr.alpha_renaming expr substitutions
+
 (* Exposes inline wrappers only when their bodies retain the pointwise encoding. *)
 let rec pointwise_inline_body seen variable expr =
   let open Rewriter.Syntax in
@@ -45,7 +73,7 @@ let rec lift (expr : expr) : expr Rewriter.t =
   | Binder (Compr, v_l, trgs, inner_expr, _expr_attr) ->
       let* _ = Rewriter.add_locals v_l and* inner_expr = lift inner_expr in
       let views, inner_expr =
-        WitnessComputation.abstract_resource_views (Map.empty (module Ident)) inner_expr
+        abstract_resource_views (Map.empty (module Ident)) inner_expr
       in
 
       let compr_fn_ident = Ident.fresh_member (Expr.to_loc expr) "compr" in
@@ -127,5 +155,5 @@ let rec lift (expr : expr) : expr Rewriter.t =
 
       (* TODO: Change Rewriter.introduce_symbol to Rewriter.introduce_typecheck_symbol *)
       let+ _ = Rewriter.introduce_symbol compr_fn_def in
-      WitnessComputation.restore_resource_views views new_expr
+      restore_resource_views views new_expr
   | _ -> Rewriter.Expr.descend expr ~f:lift
