@@ -2161,6 +2161,10 @@ module Stmt = struct
     spec_state : var_decl list;
         (** The current version of each variable where this assertion is checked, set when
             assignments go to SSA, for showing a counterexample. *)
+    spec_fallbacks : (ident * ident) list;
+        (** For existentials of [spec_form], the local variable that is their witness
+            where none is computed. Set by lowering folds, consumed by witness
+            computation. *)
   }
 
   let mk_const_spec_error error = fun _ _ -> error
@@ -2772,19 +2776,22 @@ module Stmt = struct
   let mk_block_stmt ~loc ?(kind = Regular) stmts =
     { stmt_desc = mk_block ~kind stmts; stmt_loc = loc }
 
-  let mk_assume_expr ~loc ?name ?cmnt ?(spec_error = []) ?spec_source expr : t =
-    let spec =
-      {
-        spec_form = expr;
-        spec_atomic = false;
-        spec_comment = cmnt;
-        spec_name = name;
-        spec_error;
-        spec_source;
-        spec_trigs = [];
-        spec_state = [];
-      }
-    in
+  let mk_spec ?(atomic = false) ?name ?cmnt ?(spec_error = []) ?spec_source
+      ?(spec_fallbacks = []) e =
+    {
+      spec_form = e;
+      spec_atomic = atomic;
+      spec_comment = cmnt;
+      spec_name = name;
+      spec_error;
+      spec_source;
+      spec_trigs = [];
+      spec_state = [];
+      spec_fallbacks;
+    }
+
+  let mk_assume_expr ~loc ?name ?cmnt ?spec_error ?spec_source expr : t =
+    let spec = mk_spec ?name ?cmnt ?spec_error ?spec_source expr in
     { stmt_desc = Basic (Spec (Assume, spec)); stmt_loc = loc }
 
   let mk_assume_spec ~loc ?cmnt spec : t =
@@ -2797,19 +2804,8 @@ module Stmt = struct
     let spec = { spec with spec_comment = cmnt } in
     { stmt_desc = Basic (Spec (Assume, spec)); stmt_loc = loc }
 
-  let mk_inhale_expr ~loc ?name ?cmnt ?(spec_error = []) ?spec_source expr : t =
-    let spec =
-      {
-        spec_form = expr;
-        spec_atomic = false;
-        spec_comment = cmnt;
-        spec_name = name;
-        spec_error;
-        spec_source;
-        spec_trigs = [];
-        spec_state = [];
-      }
-    in
+  let mk_inhale_expr ~loc ?name ?cmnt ?spec_error ?spec_source expr : t =
+    let spec = mk_spec ?name ?cmnt ?spec_error ?spec_source expr in
     { stmt_desc = Basic (Spec (Inhale, spec)); stmt_loc = loc }
 
   let mk_inhale_spec ~loc ?cmnt spec : t =
@@ -2822,19 +2818,8 @@ module Stmt = struct
     let spec = { spec with spec_comment = cmnt } in
     { stmt_desc = Basic (Spec (Inhale, spec)); stmt_loc = loc }
 
-  let mk_exhale_expr ~loc ?name ?cmnt ?(spec_error = []) ?spec_source expr : t =
-    let spec =
-      {
-        spec_form = expr;
-        spec_atomic = false;
-        spec_comment = cmnt;
-        spec_name = name;
-        spec_error;
-        spec_source;
-        spec_trigs = [];
-        spec_state = [];
-      }
-    in
+  let mk_exhale_expr ~loc ?name ?cmnt ?spec_error ?spec_source ?spec_fallbacks expr : t =
+    let spec = mk_spec ?name ?cmnt ?spec_error ?spec_source ?spec_fallbacks expr in
     { stmt_desc = Basic (Spec (Exhale, spec)); stmt_loc = loc }
 
   let mk_exhale_spec ~loc ?cmnt spec : t =
@@ -2847,19 +2832,8 @@ module Stmt = struct
     let spec = { spec with spec_comment = cmnt } in
     { stmt_desc = Basic (Spec (Exhale, spec)); stmt_loc = loc }
 
-  let mk_assert_expr ~loc ?name ?cmnt ?(spec_error = []) ?spec_source expr : t =
-    let spec =
-      {
-        spec_form = expr;
-        spec_atomic = false;
-        spec_comment = cmnt;
-        spec_name = name;
-        spec_error;
-        spec_source;
-        spec_trigs = [];
-        spec_state = [];
-      }
-    in
+  let mk_assert_expr ~loc ?name ?cmnt ?spec_error ?spec_source expr : t =
+    let spec = mk_spec ?name ?cmnt ?spec_error ?spec_source expr in
     { stmt_desc = Basic (Spec (Assert, spec)); stmt_loc = loc }
 
   let mk_assert_spec ~loc ?cmnt spec : t =
@@ -2941,18 +2915,6 @@ module Stmt = struct
     { stmt_desc = Basic (Bind { bind_lhs = lhs; bind_rhs = rhs }); stmt_loc = loc }
 
   (** Auxiliary functions *)
-
-  let mk_spec ?(atomic = false) ?name ?cmnt ?(spec_error = []) ?spec_source e =
-    {
-      spec_form = e;
-      spec_atomic = atomic;
-      spec_comment = cmnt;
-      spec_name = name;
-      spec_error;
-      spec_source;
-      spec_trigs = [];
-      spec_state = [];
-    }
 
   let to_loc s = s.stmt_loc
 

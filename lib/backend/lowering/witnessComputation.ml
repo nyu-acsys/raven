@@ -8,19 +8,6 @@ open Util
 
 type conditions = Expr.t list
 
-(** The prefix of the variables that an unfold binds the existentials of a predicate
-    instance to. A later fold of the instance uses them as its witnesses where the user
-    gives none; witness computation replaces them by computed witnesses where it finds
-    some. *)
-let fallback_prefix = "$unfolded$"
-
-let is_fallback (x : Ident.t) = String.is_prefix x.ident_name ~prefix:fallback_prefix
-
-(** The prefix of the variables that a call binds the existentials of its callee's
-    postconditions to. A later exhale or assertion uses them as witnesses, see
-    [held_fallbacks]. *)
-let returned_prefix = "$returned$"
-
 (** The witness [guard ? a : b]. Witnesses of one existential may spell its type
     differently, as an alias and its definition, whose join is [Any]: it then has [b]'s
     type. *)
@@ -32,50 +19,6 @@ let witness_ite ?loc guard a b =
 type fallback = { existential : Ident.t; value : expr; origin : string }
 (** A witness of [existential] for where none is computed: [value], described by [origin].
 *)
-
-(** The prefix of the existentials that a fold's fallback witnesses become again, apart
-    from every name of the program. *)
-let abstracted_prefix = "$abstracted$"
-
-(** The name of the existential [x], as the user wrote it. *)
-let source_name (x : Ident.t) =
-  Option.value
-    (String.chop_prefix (Ident.name x) ~prefix:abstracted_prefix)
-    ~default:(Ident.name x)
-
-(** [expr] with the existentials [vds] bound where the original existentials were: around
-    the smallest part of it, through conjunctions, conditionals and implications, that
-    contains all occurrences of each. *)
-let rec requantify ~loc (vds : var_decl list) (expr : expr) : expr =
-  let occurs e (vd : var_decl) = Set.mem (Expr.local_vars e) vd.var_name in
-  let here vds e = match vds with [] -> e | _ -> Expr.mk_binder ~loc Exists vds e in
-  let vds = List.filter vds ~f:(occurs expr) in
-  match (vds, expr) with
-  | [], _ -> expr
-  | _, App (Ite, [ c; a; b ], attr) ->
-      let shared, rest =
-        List.partition_tf vds ~f:(fun vd -> occurs c vd || (occurs a vd && occurs b vd))
-      in
-      here shared
-        (App
-           ( Ite,
-             [
-               c;
-               requantify ~loc (List.filter rest ~f:(occurs a)) a;
-               requantify ~loc (List.filter rest ~f:(occurs b)) b;
-             ],
-             attr ))
-  | _, App (And, args, attr) ->
-      let shared, rest =
-        List.partition_tf vds ~f:(fun vd -> List.count args ~f:(fun a -> occurs a vd) > 1)
-      in
-      here shared
-        (Expr.mk_and ~loc:attr.expr_loc
-           (List.map args ~f:(fun a -> requantify ~loc (List.filter rest ~f:(occurs a)) a)))
-  | _, App (Impl, [ c; b ], attr) ->
-      let shared, rest = List.partition_tf vds ~f:(occurs c) in
-      here shared (App (Impl, [ c; requantify ~loc rest b ], attr))
-  | _ -> here vds expr
 
 (** Choose a matching element without assuming the set contains one. *)
 let singleton_choice (exists : var_decl list) concrete_set pattern =
@@ -673,7 +616,7 @@ and replace_existentials ~loc ~fallbacks univ_vars univ_conds (vds : var_decl li
         ( Error.RelatedLoc,
           vd.var_loc,
           Printf.sprintf "No witness could be computed for %s, so %s was used"
-            (source_name vd.var_name) origin ))
+            (Ident.name vd.var_name) origin ))
   in
   let equations =
     List.filter_map (List.zip_exn values definitions) ~f:(fun (value, definition) ->
@@ -1002,7 +945,9 @@ let eliminated_stmt ~loc kind (spec : Stmt.spec) (elimination : elimination) :
   in
   let stmt =
     {
-      Stmt.stmt_desc = Basic (Spec (kind, { spec with spec_form = expr; spec_error }));
+      Stmt.stmt_desc =
+        Basic
+          (Spec (kind, { spec with spec_form = expr; spec_error; spec_fallbacks = [] }));
       stmt_loc = loc;
     }
   in
@@ -1337,45 +1282,79 @@ let rec existentials (expr : expr) =
   | App (_, es, _) -> List.concat_map es ~f:existentials
 
 (** [expr] with the existentials that share a name with a variable of the resources [held]
-    renamed apart, since their values may become the existentials' witnesses. *)
-let rename_existentials_apart ~(held : held list) (expr : expr) : expr Rewriter.t =
+    renamed apart, since their values may become the existentials' witnesses, and the new
+    name of each. *)
+let rename_existentials_apart ~(held : held list) (expr : expr) :
+    (expr * Ident.t ident_map) Rewriter.t =
   let open Rewriter.Syntax in
   let avoid =
     List.concat_map held ~f:(fun h ->
         List.map (resource_exprs h.resource) ~f:Expr.local_vars)
     |> Set.union_list (module Ident)
   in
+  let clashing =
+    List.filter (existentials expr) ~f:(fun vd -> Set.mem avoid vd.var_name)
+    |> List.dedup_and_sort ~compare:(fun vd vd' ->
+        Ident.compare vd.Type.var_name vd'.Type.var_name)
+  in
+  let+ renamed =
+    Rewriter.List.map clashing ~f:(fun vd ->
+        let var_name = Ident.fresh vd.var_loc vd.var_name.ident_name in
+        let var_decl = { vd with var_name } in
+        let+ _ =
+          Rewriter.introduce_symbol
+            (Module.VarDef { var_decl; var_init = None; var_is_free = NotFree })
+        in
+        (vd.var_name, var_name))
+  in
+  let renaming = Map.of_alist_exn (module Ident) renamed in
   let rename_decl (vd : var_decl) =
-    if not (Set.mem avoid vd.var_name) then Rewriter.return (vd, None)
-    else
-      let fresh = { vd with var_name = Ident.fresh vd.var_loc vd.var_name.ident_name } in
-      let+ _ =
-        Rewriter.introduce_symbol
-          (Module.VarDef { var_decl = fresh; var_init = None; var_is_free = NotFree })
-      in
-      (fresh, Some (QualIdent.from_ident vd.var_name, Expr.from_var_decl fresh))
+    {
+      vd with
+      var_name = Option.value (Map.find renaming vd.var_name) ~default:vd.var_name;
+    }
   in
   let rec rename (expr : expr) =
     match expr with
     | Binder (Exists, vds, trgs, e, attr) ->
-        let* renamed = Rewriter.List.map vds ~f:rename_decl in
+        let renamed = List.map vds ~f:rename_decl in
         let substitution =
-          Map.of_alist_exn (module QualIdent) (List.filter_map renamed ~f:snd)
+          List.fold2_exn vds renamed
+            ~init:(Map.empty (module QualIdent))
+            ~f:(fun map vd vd' ->
+              if Ident.equal vd.var_name vd'.var_name then map
+              else
+                Map.set map
+                  ~key:(QualIdent.from_ident vd.var_name)
+                  ~data:(Expr.from_var_decl vd'))
         in
-        let+ e = rename e in
-        let trgs =
-          List.map trgs ~f:(List.map ~f:(fun t -> Expr.alpha_renaming t substitution))
-        in
+        let substitute e = Expr.alpha_renaming e substitution in
         Binder
-          (Exists, List.map renamed ~f:fst, trgs, Expr.alpha_renaming e substitution, attr)
-    | Binder (b, vds, trgs, e, attr) ->
-        let+ e = rename e in
-        Binder (b, vds, trgs, e, attr)
-    | App (c, es, attr) ->
-        let+ es = Rewriter.List.map es ~f:rename in
-        App (c, es, attr)
+          ( Exists,
+            renamed,
+            List.map trgs ~f:(List.map ~f:substitute),
+            substitute (rename e),
+            attr )
+    | Binder (b, vds, trgs, e, attr) -> Binder (b, vds, trgs, rename e, attr)
+    | App (c, es, attr) -> App (c, List.map es ~f:rename, attr)
   in
-  if Set.is_empty avoid then Rewriter.return expr else rename expr
+  ((if List.is_empty renamed then expr else rename expr), renaming)
+
+(** The fallback witnesses of [spec], a fold's exhale, given the new names of its renamed
+    existentials. *)
+let unfold_fallbacks ~(renaming : Ident.t ident_map) (spec : Stmt.spec) :
+    fallback list Rewriter.t =
+  let open Rewriter.Syntax in
+  Rewriter.List.map spec.spec_fallbacks ~f:(fun (existential, variable) ->
+      let* symbol = Rewriter.find (QualIdent.from_ident variable) in
+      let+ var_decl = Rewriter.Symbol.reify_var_decl symbol in
+      {
+        existential = Option.value (Map.find renaming existential) ~default:existential;
+        value = Expr.from_var_decl var_decl;
+        origin =
+          Printf.sprintf "the value from the unfold at line %d"
+            (Loc.start_line var_decl.var_loc);
+      })
 
 (** [stmt], a basic statement, with the witnesses of its existentials computed if it is an
     exhale or assertion, where [follows_assert] is the assertion right before it, if any,
@@ -1385,57 +1364,8 @@ let rec rewrite_one ~follows_assert ~held (stmt : Stmt.t) : Stmt.t Rewriter.t =
   let loc = Stmt.to_loc stmt in
   match stmt.stmt_desc with
   | Basic (Spec (Exhale, spec)) ->
-      (* The fallback witnesses of a fold become existentials again, which keep them
-         where no witness is computed. *)
-      let* exhale_expr, fallbacks =
-        let fallback_vars =
-          Set.to_list (Set.filter (Expr.local_vars spec.spec_form) ~f:is_fallback)
-        in
-        if List.is_empty fallback_vars then Rewriter.return (spec.spec_form, [])
-        else
-          let* abstracted =
-            Rewriter.List.map fallback_vars ~f:(fun x ->
-                let* symbol = Rewriter.find (QualIdent.from_ident x) in
-                let+ fallback = Rewriter.Symbol.reify_var_decl symbol in
-                let name = String.chop_prefix_exn x.ident_name ~prefix:fallback_prefix in
-                let existential =
-                  {
-                    fallback with
-                    var_name = Ident.fresh loc (abstracted_prefix ^ name);
-                    var_loc = loc;
-                  }
-                in
-                (x, fallback, existential))
-          in
-          (* Declared, as the bound variables of predicate bodies are. *)
-          let+ () =
-            Rewriter.List.iter abstracted ~f:(fun (_, _, var_decl) ->
-                let+ _ =
-                  Rewriter.introduce_symbol
-                    (Module.VarDef { var_decl; var_init = None; var_is_free = NotFree })
-                in
-                ())
-          in
-          let renaming =
-            List.fold abstracted
-              ~init:(Map.empty (module QualIdent))
-              ~f:(fun map (x, _, existential) ->
-                Map.set map ~key:(QualIdent.from_ident x)
-                  ~data:(Expr.from_var_decl existential))
-          in
-          ( requantify ~loc
-              (List.map abstracted ~f:(fun (_, _, e) -> e))
-              (Expr.alpha_renaming spec.spec_form renaming),
-            List.map abstracted ~f:(fun (_, fallback, existential) ->
-                {
-                  existential = existential.var_name;
-                  value = Expr.from_var_decl fallback;
-                  origin =
-                    Printf.sprintf "the value from the unfold at line %d"
-                      (Loc.start_line fallback.var_loc);
-                }) )
-      in
-      let* exhale_expr = rename_existentials_apart ~held exhale_expr in
+      let* exhale_expr, renaming = rename_existentials_apart ~held spec.spec_form in
+      let* fallbacks = unfold_fallbacks ~renaming spec in
       (* An exhale that matches up with the assertion before it takes the assertion's
          values for its existentials. *)
       let* printers = Rewriter.current_printers in
@@ -1460,7 +1390,7 @@ let rec rewrite_one ~follows_assert ~held (stmt : Stmt.t) : Stmt.t Rewriter.t =
       let* elimination = eliminate_existentials ~fallbacks exhale_expr in
       eliminated_stmt ~loc Exhale spec elimination
   | Basic (Spec (Assert, spec)) ->
-      let* spec_form = rename_existentials_apart ~held spec.spec_form in
+      let* spec_form, _ = rename_existentials_apart ~held spec.spec_form in
       let+ stmt, _ = rewrite_assert ~loc ~held { spec with spec_form } in
       stmt
   | Basic (Bind bind_desc) ->
@@ -1586,6 +1516,23 @@ let narrow_held ~normalize (test : expr) (held : held list) : held list =
       in
       { h with resource = { h.resource with guards } })
 
+(** The assertion of [spec] with its fallback witnesses. *)
+let with_fallbacks (spec : Stmt.spec) : expr =
+  if List.is_empty spec.spec_fallbacks then spec.spec_form
+  else
+    let values =
+      List.fold (existentials spec.spec_form)
+        ~init:(Map.empty (module QualIdent))
+        ~f:(fun values vd ->
+          match List.Assoc.find spec.spec_fallbacks vd.var_name ~equal:Ident.equal with
+          | None -> values
+          | Some x ->
+              Map.set values
+                ~key:(QualIdent.from_ident vd.var_name)
+                ~data:(Expr.from_var_decl { vd with var_name = x }))
+    in
+    Expr.supply_witnesses values spec.spec_form
+
 (** [held] without one instance of each resource that [stmt] exhales unconditionally,
     named with the values in [pinned]. An instance exhaled under an existential ends the
     held resources that can be it, if at most one of them is held at a time. *)
@@ -1628,7 +1575,10 @@ let consume_held ~expand ~printers ~normalize pinned (stmt : Stmt.t) (held : hel
         in
         if at_most_one resources then drop_origins held candidates else held
       in
-      List.fold (resources spec.spec_form) ~init:held ~f:(fun held r ->
+      List.fold
+        (resources (with_fallbacks spec))
+        ~init:held
+        ~f:(fun held r ->
           if not (List.is_empty r.guards) then held
           else if not (has_existentials r) then consume r held
           else if List.is_empty r.quantified then consume_bound r held

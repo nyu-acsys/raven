@@ -27,9 +27,9 @@
   67 |     fold lock_inv(l);
            ^^^^^^^^^^^^^^^^^
   Verification Error: Failed to fold predicate. The body of the predicate may not hold at this point.
-  [Error] File "./lock_fail.rav", line 67, columns 4-21:
-  67 |     fold lock_inv(l);
-           ^^^^^^^^^^^^^^^^^
+  [Error] File "./lock_fail.rav", line 14, columns 11-17:
+  14 |     exists v: Int :: own(loc(0).blk, v) && v >= 0
+                  ^^^^^^
   Related Location: No witness could be computed for v, so the value from the unfold at line 65 was used.
   [Error] File "./lock_fail.rav", line 20, columns 22-36:
   20 |     exists b: Bool :: own(l.held, b) && own(l.out, b) && (b ? true : block())

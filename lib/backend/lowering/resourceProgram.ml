@@ -350,13 +350,13 @@ type unfolded = {
   instances : string list;
   inputs : string list;
   mentions : (Ident.t, Ident.comparator_witness) Set.t;
-  bound : (Ident.t * Expr.t * Loc.t) list;
+  bound : (Ident.t * Ident.t) list;
 }
 (** A predicate instance that an unfold opened: the predicate, the instance's spellings,
     as the predicate and arguments, which a copy of the arguments adds to, the arguments,
-    the variables these mention, and the variables bound to its existentials, with the
-    unfold's location. A fold of the same instance falls back to these values for the
-    existentials that witness computation finds no witness for. *)
+    the variables these and [bound] mention, and the variable bound to each existential. A
+    fold of the same instance falls back to these values for the existentials that witness
+    computation finds no witness for. *)
 
 let instance_name pred args = Printf.sprintf "%s(%s)" pred (String.concat ~sep:", " args)
 let is_instance instance u = List.mem u.instances instance ~equal:String.equal
@@ -509,8 +509,7 @@ and unfold_analysis : unfolded list StructuredFlow.analysis =
             List.exists after_else ~f:(fun v ->
                 List.equal String.equal u.instances v.instances
                 && List.equal
-                     (fun (x, e, _) (y, f, _) ->
-                       Ident.(x = y) && String.equal (Expr.to_string e) (Expr.to_string f))
+                     (fun (x, e) (y, f) -> Ident.(x = y) && Ident.(e = f))
                      u.bound v.bound)));
     narrow = (fun _ state -> state);
     boundary = Fn.id;
@@ -690,10 +689,9 @@ and rewrite_use (unfolded : unfolded list) (stmt : Stmt.t) (use_desc : Stmt.use_
               Rewriter.return
                 { fresh = []; havocs = []; instantiated = new_body; agreements = [] }
           | Unfold ->
-              bind_existentials ~loc ~prefix:WitnessComputation.fallback_prefix
+              bind_existentials ~loc ~prefix:"$unfolded$"
                 ~user_binds:user_exist_binds_renam_map new_body
         in
-        let fallback_vars = bound.fresh in
 
         (* The instance: the predicate and the arguments of its inputs. *)
         let inputs =
@@ -715,28 +713,22 @@ and rewrite_use (unfolded : unfolded list) (stmt : Stmt.t) (use_desc : Stmt.use_
               | Some v -> Map.set mp ~key:(QualIdent.from_ident v) ~data:wtns_expr)
         in
 
-        (* The values the existentials had at the unfold of the instance, as witnesses of
-           a fold for those the user gives none for. *)
-        let fallback_renam_map =
+        (* The variables bound to the existentials at the unfold of the instance, for those
+           the user gives no witness for. *)
+        let spec_fallbacks =
           match use_desc.use_kind with
-          | Unfold -> user_witness_renam_map
-          | Fold -> (
-              match List.find unfolded ~f:(is_instance instance) with
-              | None -> user_witness_renam_map
-              | Some u ->
-                  List.fold u.bound ~init:user_witness_renam_map
-                    ~f:(fun map (x, value, _) ->
-                      let x = QualIdent.from_ident x in
-                      if Map.mem map x then map else Map.set map ~key:x ~data:value))
+          | Unfold -> []
+          | Fold ->
+              List.find unfolded ~f:(is_instance instance)
+              |> Option.value_map ~default:[] ~f:(fun u ->
+                  List.filter u.bound ~f:(fun (x, _) ->
+                      not (Map.mem user_witness_renam_map (QualIdent.from_ident x))))
         in
 
-        (* The out-parameters are bound without the fallbacks, which may not fit any more. *)
         let quantified = Stmt.quantify_use ~loc use_desc.use_quantifier in
-        let body_fold_expr, body_bind_expr, body_unfold_expr =
-          let exhale_expr = Expr.supply_witnesses fallback_renam_map new_body in
-          let bind_expr = Expr.supply_witnesses user_witness_renam_map new_body in
-          (quantified exhale_expr, bind_expr, quantified bound.instantiated)
-        in
+        let body_bind_expr = Expr.supply_witnesses user_witness_renam_map new_body in
+        let body_fold_expr = quantified body_bind_expr in
+        let body_unfold_expr = quantified bound.instantiated in
 
         (* The instance as written: its arguments are the caller's own expressions, to
              which the predicate's parameters do not apply. *)
@@ -778,7 +770,8 @@ and rewrite_use (unfolded : unfolded list) (stmt : Stmt.t) (use_desc : Stmt.use_
               let exhale_stmt =
                 Stmt.mk_exhale_expr ~loc
                   ~cmnt:("fold : " ^ Expr.to_string pred_expr)
-                  ~spec_error ~spec_source:(pred_qual_ident, 0) body_fold_expr
+                  ~spec_error ~spec_source:(pred_qual_ident, 0) ~spec_fallbacks
+                  body_fold_expr
               in
               match new_dropped_args with
               | [] -> Stmt.mk_block_stmt ~loc [ exhale_stmt; inhale_stmt ]
@@ -843,13 +836,10 @@ and rewrite_use (unfolded : unfolded list) (stmt : Stmt.t) (use_desc : Stmt.use_
           | Unfold ->
               (* The fallback variables, also of the existentials the user binds, whose
                  names may not be in scope at the fold. *)
-              let bound =
-                List.map fallback_vars ~f:(fun (x, vd) -> (x, Expr.from_var_decl vd, loc))
-              in
+              let bound = List.map bound.fresh ~f:(fun (x, vd) -> (x, vd.var_name)) in
               let mentions =
-                List.fold
-                  (inputs @ List.map bound ~f:(fun (_, e, _) -> e))
-                  ~init:(Set.empty (module Ident))
+                List.fold inputs
+                  ~init:(Set.of_list (module Ident) (List.map bound ~f:snd))
                   ~f:(fun vars e -> Set.union vars (Expr.local_vars e))
               in
               {
@@ -1058,8 +1048,7 @@ let rec rewrite_call_stmts (stmt : Stmt.t) : Stmt.t Rewriter.t =
               (List.mapi postconditions ~f:(fun j p -> (j, p)))
               ~f:(fun (j, postcondition) ->
                 let+ bound =
-                  bind_existentials ~loc:stmt.stmt_loc
-                    ~prefix:WitnessComputation.returned_prefix
+                  bind_existentials ~loc:stmt.stmt_loc ~prefix:"$returned$"
                     ~user_binds:(Map.empty (module QualIdent))
                     postcondition
                 in
