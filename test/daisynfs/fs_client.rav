@@ -603,19 +603,6 @@ module BClient[O: InodeContent] : TxnClient {
     (is_bit_obj(a) && v != 1 ==> d_bit(bit_bn(a), g.fd))
   }
 
-  // The journal's locks hold nothing of the client's.
-  pred lk(e: Ref, a: Int, v: Int, g: G) {
-    true
-  }
-
-  pred fresh(e: Ref) {
-    true
-  }
-
-  lemma mirror(e: Ref, ks: Set[Int], vm: Map[Int, Int], gm: Map[Int, G]) {
-    fold forall a: Int :: a in ks ==> lk(e, a, vm[a], gm[a]);
-  }
-
   // What the durable parts of the objects ks say: the inodes' trees, and their blocks'
   // owners and contents agree.
   opaque func agreed(ks: Set[Int], vm: Map[Int, Int], gm: Map[Int, G]) returns (r: Bool) {
@@ -716,8 +703,7 @@ module BClient[O: InodeContent] : TxnClient {
         Inodes.dir_type
   }
 
-  pred step(e: Ref, p: P, s: Set[Int], mc: Map[Int, Int], mm: Map[Int, Int],
-            mg: Map[Int, G]) {
+  pred step(p: P, s: Set[Int], mc: Map[Int, Int], mm: Map[Int, Int], mg: Map[Int, G]) {
     rel(p.c) && p.c.s == s && p.c.mc == mc && p.c.mm == mm && p.c.mg == mg &&
     closed(p.c) && sup_step(s, mc, mm) && root_step(s, mc, mm) &&
     hist_inv(p.q) && since(p.k) && may(p.q, p.w)
@@ -732,8 +718,7 @@ module BClient[O: InodeContent] : TxnClient {
          : post[a] == pre[a])
   }
 
-  pred done(e: Ref, p: P, s: Set[Int], mc: Map[Int, Int], mm: Map[Int, Int],
-            mg: Map[Int, G]) {
+  pred done(p: P, s: Set[Int], mc: Map[Int, Int], mm: Map[Int, Int], mg: Map[Int, G]) {
     exists x: Entry ::
       logged(x) && since(x.n + 1) && p.k <= x.n && commits(p.c, x.pre, x.post) &&
       (p.w is some ==> x.pre == p.w.value && own(p.q.top, x.post, 0.5)) &&
@@ -958,11 +943,11 @@ module BClient[O: InodeContent] : TxnClient {
     fold forall a: Int :: a in c.s ==> value(a, c.mm[a], c.g1[a]);
   }
 
-  lemma commit_step(e: Ref, p: P, s: Set[Int], mc: Map[Int, Int], mm: Map[Int, Int],
+  lemma commit_step(p: P, s: Set[Int], mc: Map[Int, Int], mm: Map[Int, Int],
                     mg: Map[Int, G])
     returns (ghost mg1: Map[Int, G])
   {
-    unfold step(e, p, s, mc, mm, mg);
+    unfold step(p, s, mc, mm, mg);
     mg1 := p.c.g1;
     unfold forall a: Int :: a in s ==> lent(a, mc[a], mg[a]);
     commit_d(p.c);
@@ -971,14 +956,7 @@ module BClient[O: InodeContent] : TxnClient {
     commit_format(s, mc, mm);
     fold forall a: Int :: a in s ==> lent(a, mm[a], mg1[a]);
     fold forall a: Int :: a in s ==> ex(a, mm[a]);
-    fold forall a: Int :: a in s ==> lk(e, a, mm[a], mg1[a]);
-    fold done(e, p, s, mc, mm, mg);
-  }
-
-  lemma undo_step(e: Ref, p: P, s: Set[Int], mc: Map[Int, Int], mm: Map[Int, Int],
-                  mg: Map[Int, G]) {
-    unfold step(e, p, s, mc, mm, mg);
-    fold forall a: Int :: a in s ==> lk(e, a, mc[a], mg[a]);
+    fold done(p, s, mc, mm, mg);
   }
 
   // Steps of a transaction.

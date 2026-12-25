@@ -102,7 +102,7 @@ module DirFs {
        ino_ok(ino) && m[ino] is some ==> file(h, ino, m[ino].value))
   }
 
-  // A transaction with its tokens h, which has seen the files m.
+  // A transaction with its views h, which has seen the files m.
   inline pred txn(tx: Ref, e: F.Env, h: Ref, m: Files) {
     exists o: Set[Int] :: F.txn(tx, e, h, o) && files(h, o, m)
   }

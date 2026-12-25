@@ -371,7 +371,7 @@ module InodeFs[O: InodeContent] {
       ghost val k: Int := FsState.ba(bn);
       unfold held(h, ino, iv, bm, us);
       FsState.inode_obj(ino);
-    unfold txn(tx, e, h, o)[ghost val t := t, ghost val c := c];
+      unfold txn(tx, e, h, o)[ghost val t := t, ghost val c := c];
       var used: Bool;
       ghost var t1: TS;
       bit_in_data(bn);
@@ -383,6 +383,9 @@ module InodeFs[O: InodeContent] {
           c2 := BClient.lock(c, k, t1.mc[k], t1.mg[k]);
         }
       !}
+      assert forall a2: Int :: {ino_in(t1.s, a2)} ino_in(t1.s, a2) ==> ino_in(t.s, a2)
+        with {
+      }
       if (used) {
         fold txn(tx, e, h, o)[t := t1, c := c2];
         fold held(h, ino, iv, bm, us);
@@ -573,11 +576,11 @@ module InodeFs[O: InodeContent] {
       reveal v_ok;
     }
     ghost val p: BClient.P := BClient.par(c, k, e.q, w);
-    fold BClient.step(e.b, p, t.s, t.mc, t.mm, t.mg);
+    fold BClient.step(p, t.s, t.mc, t.mm, t.mg);
     ok := J.commit(tx, true, e.l, e.sh, e.b, t, e.w, p);
     {!
       if (ok) {
-        unfold BClient.done(e.b, p, t.s, t.mc, t.mm, t.mg)[ghost val x := x];
+        unfold BClient.done(p, t.s, t.mc, t.mm, t.mg)[ghost val x := x];
         n := x.n;
         w1 := w is none ? w : Option.some(x.post);
         assert forall ino: Int :: {inode_id(ino)} ino_ok(ino) && !(inode_id(ino) in o) ==>
@@ -918,11 +921,11 @@ module InodeFs[O: InodeContent] {
     sup_nonzero(max);
     ghost val p: BClient.P := BClient.par(c, 0, e.q, Option.some(m0));
     FsHist.since_0(e.q);
-    fold BClient.step(e.b, p, t1.s, t1.mc, t1.mm, t1.mg);
+    fold BClient.step(p, t1.s, t1.mc, t1.mm, t1.mg);
     ok := J.commit(tx, true, e.l, e.sh, e.b, t1, e.w, p);
     {!
       if (ok) {
-        unfold BClient.done(e.b, p, t1.s, t1.mc, t1.mm, t1.mg)[ghost val x := x];
+        unfold BClient.done(p, t1.s, t1.mc, t1.mm, t1.mg)[ghost val x := x];
         m := x.post;
       }
     !}
@@ -1012,7 +1015,7 @@ module InodeFs[O: InodeContent] {
     }
     ghost val p: BClient.P := BClient.par(c, 0, e.q, Option.none);
     FsHist.since_0(e.q);
-    fold BClient.step(e.b, p, t.s, t.mc, t.mm, t.mg);
+    fold BClient.step(p, t.s, t.mc, t.mm, t.mg);
     val ok: Bool := J.commit(tx, true, e.l, e.sh, e.b, t, e.w, p);
     expect(ok);
   }
@@ -1023,7 +1026,6 @@ module InodeFs[O: InodeContent] {
     requires txn(tx, e, h, o)
   {
     unfold txn(tx, e, h, o)[ghost val t := t, ghost val c := c];
-    fold forall a: Int :: a in t.s ==> BClient.lk(e.b, a, t.mc[a], t.mg[a]);
     J.abort(tx, e.l, e.sh, e.b, t);
   }
 }

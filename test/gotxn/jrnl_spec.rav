@@ -145,16 +145,10 @@ module JrnlSpec[K: KindSchema, C: TxnClient] {
       T.jrnl_rep(r, l, t.s, t.mc, t.mm)
   }
 
-  // A transaction, with the client's facts about the objects it holds. It has the
-  // objects' mirrors, on the borrows e, from when it locked them, which it gives back.
+  // A transaction, with the client's facts about the objects it holds.
   inline pred txn_rep(tx: Ref, l: Ref, sh: Map[Int, Ref], e: Ref, t: TS) {
     txn_core(tx, l, sh, e, t) && C.facts(t.s, t.mc, t.mg) &&
     own(tx.locked, Locked.full(LockSet.set(t.s)))
-  }
-
-  // The mirror of the object o if the transaction locked it from t to t1.
-  inline pred mirrored(e: Ref, o: Int, t: TS, t1: TS) {
-    !(o in t.s) ==> C.lk(e, o, t1.mc[o], t1.mg[o])
   }
 
   // The ghost values after locking o: unchanged if the transaction held it.
@@ -241,7 +235,7 @@ module JrnlSpec[K: KindSchema, C: TxnClient] {
     returns (buf: Ref, implicit ghost t1: TS)
     requires Obj.is_obj(l, w) && txn_rep(tx, l, sh, e, t)
     requires in_data(a) && size(a) == sz && 8 <= sz
-    ensures txn_rep(tx, l, sh, e, t1) && read_at(id(a), t, t1) && mirrored(e, id(a), t, t1)
+    ensures txn_rep(tx, l, sh, e, t1) && read_at(id(a), t, t1)
     ensures own(buf.Bytes.bytes, obj_bytes(t1.mm[id(a)], id(a)))
   {
     unfold txn_core(tx, l, sh, e, t);
@@ -261,7 +255,7 @@ module JrnlSpec[K: KindSchema, C: TxnClient] {
     returns (b: Bool, implicit ghost t1: TS)
     requires Obj.is_obj(l, w) && txn_rep(tx, l, sh, e, t)
     requires in_data(a) && size(a) == 1
-    ensures txn_rep(tx, l, sh, e, t1) && read_at(id(a), t, t1) && mirrored(e, id(a), t, t1)
+    ensures txn_rep(tx, l, sh, e, t1) && read_at(id(a), t, t1)
     ensures b == (t1.mm[id(a)] == 1)
   {
     unfold txn_core(tx, l, sh, e, t);
@@ -295,7 +289,6 @@ module JrnlSpec[K: KindSchema, C: TxnClient] {
     requires Bytes.valid(bs, d) && Bytes.is_bytes(d)
     requires in_data(a) && size(a) == Seq.length(d) * 8 && 8 <= Seq.length(d) * 8
     ensures txn_rep(tx, l, sh, e, t1) && wrote_at(id(a), of_bytes(d), t, t1)
-    ensures mirrored(e, id(a), t, t1)
     ensures own(bs.Bytes.bytes, [])
   {
     val n: Int := Bytes.len(bs);
@@ -319,7 +312,6 @@ module JrnlSpec[K: KindSchema, C: TxnClient] {
     requires txn_rep(tx, l, sh, e, t)
     requires in_data(a) && size(a) == 1
     ensures txn_rep(tx, l, sh, e, t1) && wrote_at(id(a), b ? 1 : 0, t, t1)
-    ensures mirrored(e, id(a), t, t1)
   {
     unfold txn_core(tx, l, sh, e, t);
     val r: Ref := tx.txn;
@@ -339,9 +331,9 @@ module JrnlSpec[K: KindSchema, C: TxnClient] {
     returns (ok: Bool)
     requires Obj.is_obj(l, w) && txn_rep(tx, l, sh, e, t)
     requires wait
-    requires C.step(e, p, t.s, t.mc, t.mm, t.mg)
-    ensures ok ==> C.done(e, p, t.s, t.mc, t.mm, t.mg)
-    opens Obj.is_obj(l, w), C.step(e, p, t.s, t.mc, t.mm, t.mg), T.B.bor(_),
+    requires C.step(p, t.s, t.mc, t.mm, t.mg)
+    ensures ok ==> C.done(p, t.s, t.mc, t.mm, t.mg)
+    opens Obj.is_obj(l, w), C.step(p, t.s, t.mc, t.mm, t.mg), T.B.bor(_),
       T.Locks.shard_inv(_, _, _)
   {
     unfold txn_core(tx, l, sh, e, t);
@@ -349,10 +341,10 @@ module JrnlSpec[K: KindSchema, C: TxnClient] {
     ok := T.commit(r, wait, l, sh, e, t.s, t.mc, t.mm, t.mg, w);
   }
 
-  // Abort: txn.ReleaseAll, with the objects' committed values and their mirrors.
+  // Abort: txn.ReleaseAll, with the objects' committed values.
   proc abort(tx: Ref, implicit ghost l: Ref, implicit ghost sh: Map[Int, Ref],
              implicit ghost e: Ref, implicit ghost t: TS)
-    requires txn_rep(tx, l, sh, e, t) && T.lks(e, t.s, t.mc, t.mg)
+    requires txn_rep(tx, l, sh, e, t)
   {
     unfold txn_core(tx, l, sh, e, t);
     val r: Ref := tx.txn;
@@ -387,30 +379,11 @@ module Anything : TxnClient {
     true
   }
 
-  pred lk(e: Ref, a: Int, v: Int, g: G) {
+  pred step(p: P, s: Set[Int], mc: Map[Int, Int], mm: Map[Int, Int], mg: Map[Int, G]) {
     true
   }
 
-  pred fresh(e: Ref) {
-    true
-  }
-
-  lemma mirror(e: Ref, ks: Set[Int], vm: Map[Int, Int], gm: Map[Int, G]) {
-    lks(e, ks, vm, gm);
-  }
-
-  // The mirrors of the objects s.
-  lemma lks(e: Ref, s: Set[Int], mc: Map[Int, Int], mg: Map[Int, G])
-    ensures forall a: Int :: a in s ==> lk(e, a, mc[a], mg[a])
-  {
-    fold forall a: Int :: a in s ==> lk(e, a, mc[a], mg[a]);
-  }
-
-  pred step(e: Ref, p: P, s: Set[Int], mc: Map[Int, Int], mm: Map[Int, Int], mg: Map[Int, G]) {
-    true
-  }
-
-  pred done(e: Ref, p: P, s: Set[Int], mc: Map[Int, Int], mm: Map[Int, Int], mg: Map[Int, G]) {
+  pred done(p: P, s: Set[Int], mc: Map[Int, Int], mm: Map[Int, Int], mg: Map[Int, G]) {
     true
   }
 
@@ -432,24 +405,17 @@ module Anything : TxnClient {
   lemma learn(s: Set[Int], mc: Map[Int, Int], mg: Map[Int, G]) {
   }
 
-  lemma commit_step(e: Ref, p: P, s: Set[Int], mc: Map[Int, Int], mm: Map[Int, Int],
+  lemma commit_step(p: P, s: Set[Int], mc: Map[Int, Int], mm: Map[Int, Int],
                     mg: Map[Int, G])
     returns (ghost mg1: Map[Int, G])
   {
     mg1 := mg;
-    unfold step(e, p, s, mc, mm, mg);
+    unfold step(p, s, mc, mm, mg);
     unfold forall a: Int :: a in s ==> ex(a, mc[a]);
     unfold forall a: Int :: a in s ==> lent(a, mc[a], mg[a]);
     fold forall a: Int :: a in s ==> ex(a, mm[a]);
     fold forall a: Int :: a in s ==> lent(a, mm[a], mg[a]);
-    lks(e, s, mm, mg);
-    fold done(e, p, s, mc, mm, mg);
-  }
-
-  lemma undo_step(e: Ref, p: P, s: Set[Int], mc: Map[Int, Int], mm: Map[Int, Int],
-                  mg: Map[Int, G]) {
-    unfold step(e, p, s, mc, mm, mg);
-    lks(e, s, mc, mg);
+    fold done(p, s, mc, mm, mg);
   }
 }
 
@@ -476,7 +442,7 @@ module Copy[K: KindSchema] {
     buf, t := read(tx, a, size(a), l, sh, e, t, w);
     t := write(tx, b, buf);
     t := write_bit(tx, c, true);
-    fold Anything.step(e, (), t.s, t.mc, t.mm, t.mg);
+    fold Anything.step((), t.s, t.mc, t.mm, t.mg);
     ok := commit(tx, true);
   }
 }
