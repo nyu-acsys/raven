@@ -1,0 +1,25 @@
+// Existentials that stand for a field's whole value, rather than a constructor's argument.
+module I: Library.Type { rep type T = Int }
+module A = Library.Agree[Int]
+module F = Library.Frac[I]
+
+ghost field agreed: A
+ghost field fractional: F
+
+func agreeing(n: Int) returns (r: A) { A.agree(n) }
+
+lemma whole_agree(x: Ref, a: A)
+  requires own(x.agreed, a)
+  ensures exists b: A :: own(x.agreed, b)
+{}
+
+lemma whole_frac(x: Ref, a: F)
+  requires own(x.fractional, a)
+  ensures exists b: F :: own(x.fractional, b)
+{}
+
+// The value names the function instead of the constructor.
+lemma applied(x: Ref)
+  requires own(x.agreed, A.agree(3))
+  ensures exists n: Int :: n == 3 && own(x.agreed, agreeing(n))
+{}

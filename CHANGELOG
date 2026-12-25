@@ -67,6 +67,7 @@ All notable changes to this project will be documented in this file.
 - Checks no longer receive auto lemmas they cannot trigger, such as other procedures' inverses of iterated conjunctions.
 - Nested iterated separating conjunctions whose outer quantifier has no trigger no longer emit solver warnings about incomplete patterns.
 - Negating a name that starts with `in`, as in `!index`, no longer fails to parse as `!in`.
+- Existentials standing for a whole `Agree` or `Frac` value, as in `exists a: A :: own(x.f, a)`, no longer fail to type-check.
 
 ## [1.8.0] - 2026-12-12
 

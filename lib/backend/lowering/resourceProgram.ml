@@ -1834,27 +1834,6 @@ let prepare (m : Module.t) : t Rewriter.t =
   in
 
   Logs.debug (fun m1 ->
-      m1
-        "Lowering.lower: Starting rewriter_user_annot_elim_exists_from_exhales on module \
-         %a"
-        Ident.pr m.mod_decl.mod_decl_name);
-  let* m =
-    Rewriter.eval_with_user_state ~init:None
-      (Rewriter.Module.rewrite_stmts
-         ~f:ResourceRewrites.rewriter_user_annot_elim_exists_from_exhales m)
-  in
-
-  Logs.debug (fun m1 ->
-      m1 "Lowering.lower: Starting rewriter_eliminate_binds_for_inhale on module %a"
-        Ident.pr m.mod_decl.mod_decl_name);
-  let* m =
-    Rewriter.Module.rewrite_callables m ~f:(fun callable ->
-        Rewriter.eval_with_user_state ~init:None
-          (Rewriter.Callable.rewrite_stmts
-             ~f:ResourceRewrites.rewriter_eliminate_binds_for_inhale callable))
-  in
-
-  Logs.debug (fun m1 ->
       m1 "Lowering.lower: Starting rewrite_fpu on module %a" Ident.pr
         m.mod_decl.mod_decl_name);
   let* m = Rewriter.Module.rewrite_stmts ~f:ResourceRewrites.rewrite_fpu m in

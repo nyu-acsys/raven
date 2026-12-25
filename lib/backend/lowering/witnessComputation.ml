@@ -1603,8 +1603,7 @@ and core_witness_comp ?(ra_hint : qual_ident option = None) ?(resource_fallback 
                   | _ -> Rewriter.return (Map.empty (module Ident))
                   end
                 else Rewriter.return (Map.empty (module Ident))
-            | _ ->
-                Error.type_error (Expr.to_loc given_expr) "Expected a data constructor."
+            | _ -> Rewriter.return (Map.empty (module Ident))
           else if QualIdent.(orig_name = Predefs.lib_set_ra_mod_qual_ident) then
             begin match given_expr with
             | App (DataConstr constructor, [ elements ], _)
@@ -1655,8 +1654,7 @@ and core_witness_comp ?(ra_hint : qual_ident option = None) ?(resource_fallback 
                           | `Both (value, _) | `Left value -> Some value
                           | `Right fraction -> Some fraction)
                   | _ -> Rewriter.return (Map.empty (module Ident)))
-            | _ ->
-                Error.type_error (Expr.to_loc given_expr) "Expected a data constructor."
+            | _ -> Rewriter.return (Map.empty (module Ident))
           else if QualIdent.(orig_name = Predefs.lib_agree_mod_qual_ident) then
             match given_expr with
             | App (DataConstr constr_ident, exprs, _) ->
@@ -1674,8 +1672,7 @@ and core_witness_comp ?(ra_hint : qual_ident option = None) ?(resource_fallback 
                   core_witness_comp ~resource_fallback exists agree_chunk
                     (List.hd_exn exprs) true
                 else Rewriter.return (Map.empty (module Ident))
-            | _ ->
-                Error.type_error (Expr.to_loc given_expr) "Expected a data constructor."
+            | _ -> Rewriter.return (Map.empty (module Ident))
           else Rewriter.return (Map.empty (module Ident))
       | true -> (
           match given_expr with
@@ -2343,8 +2340,8 @@ let rec rewrite_one ~follows_assert ~held (stmt : Stmt.t) : Stmt.t Rewriter.t =
                 }) )
       in
       let* exhale_expr = rename_existentials_apart ~held exhale_expr in
-      (* The existentials of an exhale that matches up with the assertion before it are
-         those of the assertion, as the heap translation finds for those not abstracted. *)
+      (* An exhale that matches up with the assertion before it takes the assertion's
+         values for its existentials. *)
       let* printers = Rewriter.current_printers in
       let* expand = Rewriter.current_type_expander in
       let exhale_expr =
@@ -2660,10 +2657,9 @@ let track_pinned pins (stmt : Stmt.t) pinned =
   pins @ List.filter pinned ~f:(fun p -> not (changed p))
 
 (** [stmt] with the witnesses of the existentials of its exhales and assertions computed.
-    An exhale that matches up with the assertion right before it leaves the existentials
-    no witness is computed for to the heap translation, which witnesses them from the
-    assertion, rather than falling back to the values of an unfold. Existentials without a
-    computed witness also fall back to the arguments of resources held before them. *)
+    An exhale that matches up with the assertion right before it takes its witnesses from
+    the assertion. Existentials without a computed witness fall back to the values of an
+    unfold, or to the arguments of resources held before them. *)
 let rewrite_stmt (stmt : Stmt.t) : Stmt.t Rewriter.t =
   let open Rewriter.Syntax in
   let* printers = Rewriter.current_printers in
