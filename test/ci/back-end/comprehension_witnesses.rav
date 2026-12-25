@@ -61,4 +61,11 @@ module Arrays {
     ensures exists ws: Map[Int, Ref] :: own(a.contents, range(0, n, ws))
   {
   }
+
+  // Only the heap has the old value: the held resource names the whole map.
+  proc forget_opaque(a: Ref, i: Int, m: Entries)
+    requires own(a.contents, m) && m == entry(i, null, 1.0)
+    ensures exists w: Ref :: own(a.contents, entry(i, w, 1.0))
+  {
+  }
 }

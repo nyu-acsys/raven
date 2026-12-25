@@ -716,427 +716,221 @@ and collect_candidates ~resource_fallback (exist_vars : var_decl list)
       let* candidates = collect (c :: conds) e1 candidates in
       collect (Expr.mk_not ~loc:(Expr.to_loc c) c :: conds) e2 candidates
   | App (Eq, [ left; right ], _) ->
-      let* from_right = core_witness_comp ~resource_fallback exist_vars right left true in
-      let+ from_left = core_witness_comp ~resource_fallback exist_vars left right true in
+      let* from_right = match_value ~resource_fallback exist_vars right left in
+      let+ from_left = match_value ~resource_fallback exist_vars left right in
       candidates |> add_candidates conds from_right |> add_candidates conds from_left
-  | App (Own, [ loc_expr; field_expr; val_expr ], _) ->
-      let field_name =
-        match field_expr with
-        | App (Var field_name, _, _) -> field_name
-        | _ -> Error.type_error (Expr.to_loc field_expr) "Expected field identifier."
-      in
-
-      let* resource = ResourceDescriptor.field field_name in
-
-      let concrete_expr =
-        let view = ResourceDescriptor.view ~loc:(Expr.to_loc expr) resource in
-        let lookup = Expr.mk_maplookup view loc_expr in
-        Expr.set_type lookup (Type.field_val (Expr.to_type field_expr))
-      in
-
-      let relevant_vars =
-        List.filter exist_vars ~f:(fun var_decl ->
-            Set.exists (Expr.local_vars val_expr) ~f:(Ident.equal var_decl.var_name))
-      in
-
-      (* For an RA whose rep type is a bare primitive (e.g. `MaxNat`'s `rep type T
-         = Int`), expand_type_expr has no nominal wrapper to preserve, so
-         `Expr.to_type val_expr` comes back as just `Int` by this point -- unlike
-         an ADT-backed RA (e.g. `Auth`), whose data type keeps the module
-         identity. Look the RA up directly from the field declaration itself as a
-         fallback for core_witness_comp to use when the expression's type alone
-         isn't enough to identify it. *)
-      let+ found =
-        core_witness_comp ~ra_hint:(Some resource.ra) ~resource_fallback relevant_vars
-          concrete_expr val_expr false
-      in
-      add_candidates conds found candidates
-  | App (Var qual_ident, args, _) -> (
-      let* symbol = Rewriter.find qual_ident in
-
-      match Rewriter.Symbol.orig_symbol symbol with
-      | CallDef c
-        when Poly.(
-               c.call_decl.call_decl_kind = Pred || c.call_decl.call_decl_kind = Invariant)
-        ->
-          let* pred_in_types = ProgUtils.pred_in_types qual_ident in
-          let* pred_out_types = ProgUtils.pred_out_types qual_ident in
-
-          let* resource = ResourceDescriptor.predicate qual_ident in
-          let pred_heap_expr =
-            ResourceDescriptor.view ~loc:(QualIdent.to_loc qual_ident) resource
+  | App ((Var _ | Own | AUPred _ | AUPredCommit _), _ :: _, _) -> (
+      match%bind ResourceDescriptor.decode expr with
+      | None -> Rewriter.return candidates
+      | Some atom ->
+          let loc = Expr.to_loc expr in
+          let held =
+            Expr.mk_maplookup ~loc (ResourceDescriptor.view ~loc atom.resource) atom.key
           in
-
-          let* pred_val_destr =
-            ProgUtils.pred_ra_val_destr_qual_ident (Expr.to_loc expr) qual_ident
+          let chunk = ResourceDescriptor.chunk ~loc atom in
+          let+ found =
+            match atom.payload with
+            | Field _ ->
+                match_fragment ~resource_fallback ~ra:atom.resource.ra exist_vars held
+                  chunk
+            | Predicate _ | Atomic_update _ ->
+                match_value ~resource_fallback exist_vars held chunk
           in
-
-          let pred_heap_val =
-            Expr.mk_app
-              ~typ:(Type.mk_prod (Expr.to_loc expr) pred_out_types)
-              (DataDestr pred_val_destr)
-              [
-                Expr.mk_maplookup pred_heap_expr
-                  (Expr.mk_tuple (List.take args (List.length pred_in_types)));
-              ]
-          in
-
-          let* pred_heap_expanded_type =
-            !Rewriter.expand_type_expr_ref (Expr.to_type pred_heap_val)
-          in
-
-          let* () =
-            Rewriter.Logs.debug (fun printers m ->
-                m "WitnessComputation.collect_candidates: pred_heap_expanded_type: %a"
-                  printers.pr_type pred_heap_expanded_type)
-          in
-
-          let pred_heap_val_expanded_typ =
-            Expr.set_type pred_heap_val pred_heap_expanded_type
-          in
-
-          let concrete_exprs =
-            List.mapi
-              (List.drop args (List.length pred_in_types))
-              ~f:(fun i _ ->
-                if List.length pred_out_types = 1 then pred_heap_val_expanded_typ
-                else Expr.mk_tuple_lookup pred_heap_val_expanded_typ i)
-          in
-
-          let out_args_concrete_exprs =
-            List.zip_exn (List.drop args (List.length pred_in_types)) concrete_exprs
-          in
-
-          Rewriter.List.fold_left out_args_concrete_exprs ~init:candidates
-            ~f:(fun candidates (out_arg, concrete_expr) ->
-              let+ found =
-                core_witness_comp ~resource_fallback exist_vars concrete_expr out_arg true
-              in
-              add_candidates conds found candidates)
-      | _ -> Rewriter.return candidates)
+          add_candidates conds found candidates)
   | _ -> Rewriter.return candidates
 
-and core_witness_comp ?(ra_hint : qual_ident option = None) ?(resource_fallback = false)
-    (exists : var_decl list) (concrete_expr : expr) (given_expr : expr) (exact : bool) :
-    expr ident_map Rewriter.t =
+(** The values of [exists] for which [pattern], an element of a resource algebra, can be
+    part of the element [held]. The type of [pattern] names the algebra, or else [ra]
+    does: an algebra represented by a primitive type, such as [Int], leaves no name in it.
+*)
+and match_fragment ?ra ~resource_fallback (exists : var_decl list) (held : expr)
+    (pattern : expr) : expr ident_map Rewriter.t =
   let open Rewriter.Syntax in
-  let* () =
-    Rewriter.Logs.debug (fun printers m ->
-        m
-          "WitnessComputation.core_witness_comp: exists: %a, concrete_expr: %a, \
-           given_expr: %a, exact: %b"
-          (Fmt.Dump.list Ident.pr)
-          (List.map exists ~f:(fun v -> v.var_name))
-          printers.pr_expr concrete_expr printers.pr_expr given_expr exact)
-  in
-
+  let none = Map.empty (module Ident) in
   let* expanded =
-    match given_expr with
-    | App (Var f, (_ :: _ as args), _) when not exact -> Rewriter.inline_func_body f args
+    match pattern with
+    | App (Var f, (_ :: _ as args), _) -> Rewriter.inline_func_body f args
     | _ -> Rewriter.return None
   in
-  match (exact, expanded, given_expr) with
-  | false, Some body, _ ->
-      core_witness_comp ~ra_hint ~resource_fallback exists concrete_expr body false
-  | false, None, Binder (Compr, [ key ], _, body, _) ->
-      comprehension_witnesses ~resource_fallback exists concrete_expr key body
-  | _ -> (
-      match exact with
-      | false ->
-          let ra_name =
-            match Expr.to_type given_expr with
-            | App (Var ra_name, [], _) -> QualIdent.pop ra_name
-            | App (Data (ra_name, _), [], _) -> QualIdent.pop ra_name
-            | tp -> (
-                match ra_hint with
-                | Some ra_name -> ra_name
-                | None ->
-                    Error.type_error (Expr.to_loc given_expr)
-                      ("Expected an RA type; found: " ^ Type.to_string tp))
+  let ra =
+    match Expr.to_type pattern with
+    | App ((Var name | Data (name, _)), [], _) -> Some (QualIdent.pop name)
+    | _ -> ra
+  in
+  match (expanded, pattern, ra) with
+  | Some body, _, _ -> match_fragment ?ra ~resource_fallback exists held body
+  | None, Binder (Compr, [ key ], _, body, _), _ ->
+      comprehension_witnesses ~resource_fallback exists held key body
+  | None, App ((DataConstr constr | Var constr), args, _), Some ra -> (
+      (* Resolve before destructors are named after it: [ra] can name the algebra through a
+         manifest field's module, and the backend keys on the name it is given. *)
+      let* ra = Rewriter.resolve ra in
+      let* origin, _, _ = Rewriter.find ra in
+      let is_constr name = Ident.equal (QualIdent.unqualify constr) name in
+      let project destr arg =
+        Expr.mk_app ~typ:(Expr.to_type arg)
+          (Expr.DataDestr (QualIdent.append ra destr))
+          [ held ]
+      in
+      match args with
+      | [ elements ]
+        when QualIdent.(origin = Predefs.lib_auth_mod_qual_ident)
+             && is_constr Predefs.lib_auth_fragment_constr_ident ->
+          let is_fragment =
+            Expr.mk_app ~typ:Type.bool
+              (Expr.DataTest (QualIdent.append ra Predefs.lib_auth_fragment_constr_ident))
+              [ held ]
           in
+          match_fragment ~resource_fallback
+            ~ra:(QualIdent.append ra Predefs.lib_auth_param_ident)
+            exists
+            (Expr.mk_ite is_fragment
+               (project Predefs.lib_auth_fragment_destr1_ident elements)
+               (project Predefs.lib_auth_frag_destr2_ident elements))
+            elements
+      | authority :: _
+        when QualIdent.(origin = Predefs.lib_auth_mod_qual_ident)
+             && List.exists ~f:is_constr
+                  Predefs.
+                    [
+                      lib_auth_frag_constr_ident;
+                      lib_auth_fun_ident;
+                      lib_auth_full_fun_ident;
+                    ] ->
+          match_value ~resource_fallback exists
+            (project Predefs.lib_auth_frag_destr1_ident authority)
+            authority
+      | [ value; fraction ]
+        when Predefs.is_lib_frac_mod origin
+             && is_constr Predefs.lib_frac_chunk_constr_ident ->
+          (* The value must match exactly; the available fraction is only a guess. *)
+          match_values ~resource_fallback exists
+            ((project Predefs.lib_frac_chunk_destr1_ident value, value)
+            ::
+            (if resource_fallback then
+               [ (project Predefs.lib_frac_chunk_destr2_ident fraction, fraction) ]
+             else []))
+      | _
+        when QualIdent.(
+               origin = Predefs.lib_agree_mod_qual_ident
+               || origin = Predefs.lib_set_ra_mod_qual_ident) ->
+          (* The held element itself is a candidate for any part of it. *)
+          match_value ~resource_fallback exists held pattern
+      | _ -> Rewriter.return none)
+  | _ -> Rewriter.return none
 
-          (* Resolve before the destructor names below are derived from it: the type
-         this came from can name the RA through a manifest field's module rather
-         than the module the RA was generated in, and the backend keys on the name
-         it is given, not on what that name resolves to. *)
-          let* ra_name = Rewriter.resolve ra_name in
+(** The values of [exists] that make each pattern equal the value it is paired with; the
+    first pair that determines one does. *)
+and match_values ~resource_fallback exists (pairs : (expr * expr) list) :
+    expr ident_map Rewriter.t =
+  let open Rewriter.Syntax in
+  Rewriter.List.fold_left pairs
+    ~init:(Map.empty (module Ident))
+    ~f:(fun found (value, pattern) ->
+      let+ found' = match_value ~resource_fallback exists value pattern in
+      Map.merge_skewed found found' ~combine:(fun ~key:_ first _ -> first))
 
-          let* orig_name, ra_def, _ = Rewriter.find ra_name in
+(** The values of [exists] that make [pattern] equal [concrete_expr]. *)
+and match_value ~resource_fallback (exists : var_decl list) (concrete_expr : expr)
+    (pattern : expr) : expr ident_map Rewriter.t =
+  let open Rewriter.Syntax in
+  let none = Map.empty (module Ident) in
+  let mentions_existential pattern =
+    let vars = Expr.local_vars pattern in
+    List.exists exists ~f:(fun vd -> Set.mem vars vd.var_name)
+  in
+  let match_singleton element =
+    let* chosen = singleton_choice exists concrete_expr element in
+    match chosen with
+    | None -> Rewriter.return none
+    | Some chosen -> match_value ~resource_fallback exists chosen element
+  in
+  match pattern with
+  | App (((Plus | Minus) as operator), [ left; right ], attr)
+    when Type.is_num (Expr.to_type concrete_expr) && Type.is_num attr.expr_type ->
+      let invert target other operator first second =
+        let target_vars = Expr.local_vars target in
+        let other_vars = Expr.local_vars other in
+        (* Invert only targets that occur on one side of this operation. *)
+        let vars =
+          List.filter exists ~f:(fun var ->
+              Set.mem target_vars var.var_name && not (Set.mem other_vars var.var_name))
+        in
+        let typ = Type.join (Expr.to_type first) (Expr.to_type second) in
+        if List.is_empty vars || not (Type.subtype_of typ (Expr.to_type target)) then
+          Rewriter.return none
+        else
+          let inverse = Expr.mk_app ~loc:attr.expr_loc ~typ operator [ first; second ] in
+          match_value ~resource_fallback vars inverse target
+      in
+      let* from_left =
+        match operator with
+        | Plus -> invert left right Minus concrete_expr right
+        | _ -> invert left right Plus concrete_expr right
+      in
+      let+ from_right =
+        match operator with
+        | Plus -> invert right left Minus concrete_expr left
+        | _ -> invert right left Minus left concrete_expr
+      in
+      Map.merge_skewed from_left from_right ~combine:(fun ~key:_ left _ -> left)
+  | App (Uminus, [ operand ], attr)
+    when Type.is_num (Expr.to_type concrete_expr)
+         && Type.subtype_of (Expr.to_type concrete_expr) (Expr.to_type operand) ->
+      match_value ~resource_fallback exists
+        (Expr.mk_app ~loc:attr.expr_loc ~typ:(Expr.to_type concrete_expr) Uminus
+           [ concrete_expr ])
+        operand
+  | App (Var x, [], _) ->
+      Rewriter.return
+        (if
+           List.exists exists ~f:(fun vd ->
+               QualIdent.equal (QualIdent.from_ident vd.var_name) x)
+         then Map.singleton (module Ident) (QualIdent.unqualify x) concrete_expr
+         else none)
+  | App (Var singleton, [ element ], _)
+    when resource_fallback
+         && String.equal
+              (Ident.name (QualIdent.unqualify singleton))
+              (Expr.enumeration_name "{" ~singleton:true)
+         && Type.is_set (Expr.to_type concrete_expr)
+         && mentions_existential element ->
+      let* original, _, _ = Rewriter.find singleton in
+      if QualIdent.(pop original = Predefs.lib_sets_mod_qual_ident) then
+        match_singleton element
+      else Rewriter.return none
+  | App (Enumeration "{", [ element ], _)
+    when resource_fallback
+         && Type.is_set (Expr.to_type concrete_expr)
+         && mentions_existential element ->
+      match_singleton element
+  | App (Tuple, [ part ], _) -> match_value ~resource_fallback exists concrete_expr part
+  | App (Tuple, parts, _) ->
+      let* concrete_type = !Rewriter.expand_type_expr_ref (Expr.to_type concrete_expr) in
+      let concrete_expr = Expr.set_type concrete_expr concrete_type in
+      match_values ~resource_fallback exists
+        (List.mapi parts ~f:(fun i part -> (Expr.mk_tuple_lookup concrete_expr i, part)))
+  | App (DataConstr constr, (_ :: _ as args), _) ->
+      let* destrs = ProgUtils.get_data_destrs_from_constr constr in
+      let* selected =
+        Rewriter.List.map destrs ~f:(fun destr ->
+            let+ symbol = Rewriter.find_and_reify destr in
+            match symbol with
+            | DestrDef { destr_return_type; _ } ->
+                Expr.mk_app ~typ:destr_return_type (Expr.DataDestr destr)
+                  [ concrete_expr ]
+            | _ ->
+                Error.internal_error (Expr.to_loc pattern)
+                  "expected a destructor definition")
+      in
+      match_values ~resource_fallback exists (List.zip_exn selected args)
+  | _ -> Rewriter.return none
 
-          if QualIdent.(orig_name = Predefs.lib_auth_mod_qual_ident) then
-            match given_expr with
-            | App (DataConstr constr_ident, exprs, _) | App (Var constr_ident, exprs, _)
-              ->
-                (* #TODO: This exception is added to tackle the case of using AuthRA.auth()/AuthRA.full() functions, which are different from the AuthRA.auth_frag() data constructor. As such, this exception is not added in the explicit calculation which should ideally be fixed. *)
-                if
-                  Ident.(
-                    QualIdent.unqualify constr_ident = Predefs.lib_auth_frag_constr_ident)
-                  || Ident.(QualIdent.unqualify constr_ident = Predefs.lib_auth_fun_ident)
-                  || Ident.(
-                       QualIdent.unqualify constr_ident = Predefs.lib_auth_full_fun_ident)
-                then
-                  let auth_chunk =
-                    Expr.mk_app
-                      ~typ:(Expr.to_type (List.hd_exn exprs))
-                      (Expr.DataDestr
-                         (QualIdent.append ra_name Predefs.lib_auth_frag_destr1_ident))
-                      [ concrete_expr ]
-                  in
-                  core_witness_comp ~resource_fallback exists auth_chunk
-                    (List.hd_exn exprs) true (* Error.error_simple "unimplemented" *)
-                else if
-                  String.equal (Ident.name (QualIdent.unqualify constr_ident)) "frag"
-                then
-                  begin match exprs with
-                  | [ fragment ] ->
-                      let project member =
-                        Expr.mk_app ~typ:(Expr.to_type fragment)
-                          (Expr.DataDestr
-                             (QualIdent.append ra_name (Ident.make Loc.dummy member 0)))
-                          [ concrete_expr ]
-                      in
-                      let is_fragment =
-                        Expr.mk_app ~typ:Type.bool
-                          (Expr.DataTest
-                             (QualIdent.append ra_name (Ident.make Loc.dummy "frag" 0)))
-                          [ concrete_expr ]
-                      in
-                      (* The fragment's type can be the representation of [M], not [M]. *)
-                      core_witness_comp ~resource_fallback
-                        ~ra_hint:
-                          (Some (QualIdent.append ra_name (Ident.make Loc.dummy "M" 0)))
-                        exists
-                        (Expr.mk_ite is_fragment (project "f_proj1") (project "af_proj2"))
-                        fragment false
-                  | _ -> Rewriter.return (Map.empty (module Ident))
-                  end
-                else Rewriter.return (Map.empty (module Ident))
-            | _ -> Rewriter.return (Map.empty (module Ident))
-          else if QualIdent.(orig_name = Predefs.lib_set_ra_mod_qual_ident) then
-            begin match given_expr with
-            | App (DataConstr constructor, [ elements ], _)
-              when String.equal (Ident.name (QualIdent.unqualify constructor)) "set" ->
-                let actual =
-                  Expr.mk_app ~typ:(Expr.to_type elements)
-                    (Expr.DataDestr
-                       (QualIdent.append ra_name (Ident.make Loc.dummy "value" 0)))
-                    [ concrete_expr ]
-                in
-                core_witness_comp ~resource_fallback exists actual elements true
-            | _ -> Rewriter.return (Map.empty (module Ident))
-            end
-          else if Predefs.is_lib_frac_mod orig_name then
-            match given_expr with
-            | App (DataConstr constr_ident, exprs, _) -> (
-                if
-                  not
-                    Ident.(
-                      QualIdent.unqualify constr_ident
-                      = Predefs.lib_frac_chunk_constr_ident)
-                then Rewriter.return (Map.empty (module Ident))
-                else
-                  (* The value must match exactly; the available fraction is only a
-                 fallback. Traverse values in both passes for nested resource choices. *)
-                  match exprs with
-                  | [ value; fraction ] ->
-                      let project destructor typ =
-                        Expr.mk_app ~typ
-                          (Expr.DataDestr (QualIdent.append ra_name destructor))
-                          [ concrete_expr ]
-                      in
-                      let* values =
-                        core_witness_comp ~resource_fallback exists
-                          (project Predefs.lib_frac_chunk_destr1_ident
-                             (Expr.to_type value))
-                          value true
-                      in
-                      if not resource_fallback then Rewriter.return values
-                      else
-                        let+ fractions =
-                          core_witness_comp ~resource_fallback exists
-                            (project Predefs.lib_frac_chunk_destr2_ident
-                               (Expr.to_type fraction))
-                            fraction true
-                        in
-                        Map.merge values fractions ~f:(fun ~key:_ -> function
-                          | `Both (value, _) | `Left value -> Some value
-                          | `Right fraction -> Some fraction)
-                  | _ -> Rewriter.return (Map.empty (module Ident)))
-            | _ -> Rewriter.return (Map.empty (module Ident))
-          else if QualIdent.(orig_name = Predefs.lib_agree_mod_qual_ident) then
-            match given_expr with
-            | App (DataConstr constr_ident, exprs, _) ->
-                if
-                  Ident.(
-                    QualIdent.unqualify constr_ident = Predefs.lib_agree_constr_ident)
-                then
-                  let agree_chunk =
-                    Expr.mk_app
-                      ~typ:(Expr.to_type (List.hd_exn exprs))
-                      (Expr.DataDestr
-                         (QualIdent.append ra_name Predefs.lib_agree_destr1_ident))
-                      [ concrete_expr ]
-                  in
-                  core_witness_comp ~resource_fallback exists agree_chunk
-                    (List.hd_exn exprs) true
-                else Rewriter.return (Map.empty (module Ident))
-            | _ -> Rewriter.return (Map.empty (module Ident))
-          else Rewriter.return (Map.empty (module Ident))
-      | true -> (
-          match given_expr with
-          | App (((Plus | Minus) as operator), [ left; right ], attr)
-            when Type.is_num (Expr.to_type concrete_expr) && Type.is_num attr.expr_type ->
-              let invert target other operator first second =
-                let target_vars = Expr.local_vars target in
-                let other_vars = Expr.local_vars other in
-                (* Invert only targets that occur on one side of this operation. *)
-                let vars =
-                  List.filter exists ~f:(fun var ->
-                      Set.mem target_vars var.var_name
-                      && not (Set.mem other_vars var.var_name))
-                in
-                let typ = Type.join (Expr.to_type first) (Expr.to_type second) in
-                if List.is_empty vars || not (Type.subtype_of typ (Expr.to_type target))
-                then Rewriter.return (Map.empty (module Ident))
-                else
-                  let inverse =
-                    Expr.mk_app ~loc:attr.expr_loc ~typ operator [ first; second ]
-                  in
-                  core_witness_comp ~resource_fallback vars inverse target true
-              in
-              let* left_witnesses =
-                match operator with
-                | Plus -> invert left right Minus concrete_expr right
-                | _ -> invert left right Plus concrete_expr right
-              in
-              let* right_witnesses =
-                match operator with
-                | Plus -> invert right left Minus concrete_expr left
-                | _ -> invert right left Minus left concrete_expr
-              in
-              Rewriter.return
-                (Map.merge left_witnesses right_witnesses ~f:(fun ~key:_ -> function
-                  | `Both (left, _) | `Left left -> Some left
-                  | `Right right -> Some right))
-          | App (Uminus, [ operand ], attr)
-            when Type.is_num (Expr.to_type concrete_expr)
-                 && Type.subtype_of (Expr.to_type concrete_expr) (Expr.to_type operand) ->
-              core_witness_comp ~resource_fallback exists
-                (Expr.mk_app ~loc:attr.expr_loc ~typ:(Expr.to_type concrete_expr) Uminus
-                   [ concrete_expr ])
-                operand true
-          | App (Var ident, [], _) ->
-              if
-                List.exists exists ~f:(fun var_decl ->
-                    QualIdent.(QualIdent.from_ident var_decl.var_name = ident))
-              then
-                Rewriter.return
-                  (Map.singleton (module Ident) (QualIdent.unqualify ident) concrete_expr)
-              else Rewriter.return (Map.empty (module Ident))
-          | App (Var singleton, [ pattern ], _)
-            when resource_fallback
-                 && String.equal
-                      (Ident.name (QualIdent.unqualify singleton))
-                      (Expr.enumeration_name "{" ~singleton:true)
-                 && Type.is_set (Expr.to_type concrete_expr)
-                 && List.exists exists ~f:(fun vd ->
-                     Set.mem (Expr.local_vars pattern) vd.var_name) ->
-              let* original, _, _ = Rewriter.find singleton in
-              if QualIdent.(pop original = Predefs.lib_sets_mod_qual_ident) then
-                let* chosen = singleton_choice exists concrete_expr pattern in
-                begin match chosen with
-                | None -> Rewriter.return (Map.empty (module Ident))
-                | Some chosen ->
-                    core_witness_comp ~resource_fallback exists chosen pattern true
-                end
-              else Rewriter.return (Map.empty (module Ident))
-          | App (Enumeration "{", [ pattern ], _)
-            when resource_fallback
-                 && Type.is_set (Expr.to_type concrete_expr)
-                 && List.exists exists ~f:(fun vd ->
-                     Set.mem (Expr.local_vars pattern) vd.var_name) ->
-              let* chosen = singleton_choice exists concrete_expr pattern in
-              begin match chosen with
-              | None -> Rewriter.return (Map.empty (module Ident))
-              | Some chosen ->
-                  core_witness_comp ~resource_fallback exists chosen pattern true
-              end
-          | App (Tuple, exprs, _) ->
-              let* concrete_type =
-                !Rewriter.expand_type_expr_ref (Expr.to_type concrete_expr)
-              in
-              let concrete_expr = Expr.set_type concrete_expr concrete_type in
-              let indexed_exprs = List.mapi exprs ~f:(fun i expr -> (expr, i)) in
-
-              let* witness_map =
-                Rewriter.List.fold_left indexed_exprs
-                  ~init:(Map.empty (module Ident))
-                  ~f:(fun witness_map (expr, index) ->
-                    let* new_witness_map =
-                      core_witness_comp ~resource_fallback exists
-                        (if Int.(List.length indexed_exprs = 1) then concrete_expr
-                         else Expr.mk_tuple_lookup concrete_expr index)
-                        expr true
-                    in
-
-                    let witness_map =
-                      Map.merge witness_map new_witness_map ~f:(fun ~key:_ -> function
-                        | `Both (w1, w2) -> Some w1
-                        | `Left w1 -> Some w1
-                        | `Right w2 -> Some w2)
-                    in
-
-                    Rewriter.return witness_map)
-              in
-
-              Rewriter.return witness_map
-          | App (DataConstr qual_iden, exprs, _) ->
-              let* destrs = ProgUtils.get_data_destrs_from_constr qual_iden in
-
-              let* destrs =
-                Rewriter.List.map destrs ~f:(fun destr ->
-                    let+ destr_ret_type =
-                      let* destr_symbol = Rewriter.find_and_reify destr in
-                      match destr_symbol with
-                      | DestrDef destr -> Rewriter.return destr.destr_return_type
-                      | _ ->
-                          Error.internal_error (Expr.to_loc given_expr)
-                            "expected a destructor definition"
-                    in
-
-                    (destr, destr_ret_type))
-              in
-
-              let destr_concrete_exprs_and_sub_exprs =
-                List.map2_exn destrs exprs ~f:(fun (destr, ret_typ) expr ->
-                    ( Expr.mk_app ~typ:ret_typ (Expr.DataDestr destr) [ concrete_expr ],
-                      expr ))
-              in
-
-              let* witness_map =
-                Rewriter.List.fold_left destr_concrete_exprs_and_sub_exprs
-                  ~init:(Map.empty (module Ident))
-                  ~f:(fun witness_map (destr_concrete_expr, sub_expr) ->
-                    let* new_witness_map =
-                      core_witness_comp ~resource_fallback exists destr_concrete_expr
-                        sub_expr true
-                    in
-
-                    let witness_map =
-                      Map.merge witness_map new_witness_map ~f:(fun ~key:_ -> function
-                        | `Both (w1, w2) -> Some w1
-                        | `Left w1 -> Some w1
-                        | `Right w2 -> Some w2)
-                    in
-
-                    Rewriter.return witness_map)
-              in
-              Rewriter.return witness_map
-          | _ -> Rewriter.return (Map.empty (module Ident))))
-
-and comprehension_witnesses ?(resource_fallback = false) (exists : var_decl list)
+and comprehension_witnesses ~resource_fallback (exists : var_decl list)
     (concrete_expr : expr) (key : var_decl) (body : expr) : expr ident_map Rewriter.t =
   let open Rewriter.Syntax in
+  let* map_type = !Rewriter.expand_type_expr_ref (Expr.to_type concrete_expr) in
+  let concrete_expr = Expr.set_type concrete_expr map_type in
   let loc = Expr.to_loc body in
   let is_key = function
     | Expr.App (Var x, [], _) -> QualIdent.equal x (QualIdent.from_ident key.var_name)
@@ -1152,7 +946,7 @@ and comprehension_witnesses ?(resource_fallback = false) (exists : var_decl list
         Expr.alpha_renaming pattern
           (Map.singleton (module QualIdent) (QualIdent.from_ident key.var_name) i)
       in
-      core_witness_comp ~resource_fallback exists (entry_at i) pattern false
+      match_fragment ~resource_fallback exists (entry_at i) pattern
   | App (Ite, [ _; pattern; _ ], _) ->
       Rewriter.List.fold_left exists
         ~init:(Map.empty (module Ident))
@@ -1165,9 +959,9 @@ and comprehension_witnesses ?(resource_fallback = false) (exists : var_decl list
               if not changed then Rewriter.return witnesses
               else
                 let* inner =
-                  core_witness_comp ~resource_fallback [ entry ]
+                  match_fragment ~resource_fallback [ entry ]
                     (entry_at (Expr.from_var_decl key))
-                    replaced false
+                    replaced
                 in
                 begin match Map.find inner entry.var_name with
                 | Some witness
@@ -1224,87 +1018,91 @@ module Origin = struct
   include Comparator.Make (T)
 end
 
-type held = {
+type resource = {
   atom : expr;
   guards : expr list;
   quantified : var_decl list;
   inner : expr list;
-  held_loc : Loc.t;
-  origin : Origin.t;
+  bound : var_decl list;
+  inner_bound : var_decl list;
 }
-(** A resource inhaled at [held_loc], by a precondition, a call or an unfold, if [guards]
-    hold: for all values of the variables [quantified], [atom] where [inner] holds.
-    Entries with the same [origin] name the same resource, such as through a copied
-    variable. *)
+(** A resource of an assertion: if [guards] hold, [atom] for all values of the variables
+    [quantified], if any, where [inner] holds. [bound] are the existentials outside the
+    quantifier that these mention, and [inner_bound] those inside it. *)
 
-(** [h] as one expression, to compare resources up to the names of their variables. *)
-let held_form (h : held) =
-  if List.is_empty h.quantified then h.atom
+type held = { resource : resource; held_loc : Loc.t; origin : Origin.t }
+(** A resource without existentials inhaled at [held_loc], by a precondition, a call or an
+    unfold. Entries with the same [origin] name the same resource, such as through a
+    copied variable. *)
+
+let has_existentials (r : resource) =
+  not (List.is_empty r.bound && List.is_empty r.inner_bound)
+
+let resource_exprs (r : resource) = (r.atom :: r.guards) @ r.inner
+
+let map_resource (r : resource) ~f =
+  { r with atom = f r.atom; guards = List.map r.guards ~f; inner = List.map r.inner ~f }
+
+let map_held (h : held) ~f = { h with resource = map_resource h.resource ~f }
+
+(** [r] without its guards as one expression, to compare resources up to the names of
+    their variables. *)
+let resource_form (r : resource) =
+  if List.is_empty r.quantified then r.atom
   else
-    let loc = Expr.to_loc h.atom in
-    Expr.mk_binder ~loc Forall h.quantified
-      (Expr.mk_impl ~loc (Expr.mk_and ~loc h.inner) h.atom)
+    let loc = Expr.to_loc r.atom in
+    Expr.mk_binder ~loc Forall r.quantified
+      (Expr.mk_impl ~loc (Expr.mk_and ~loc r.inner) r.atom)
 
 let is_resource (expr : expr) =
   Type.equal (Expr.to_type expr |> Type.set_ghost false) Type.perm
 
-(** The resources of [expr] outside universal quantifiers, with the conditions under which
-    [expr] contains them, and the existentials [bound] around them that they or the
-    conditions mention. *)
-let rec resource_atoms ?(bound = []) ?(guards = []) (expr : expr) :
-    (expr * expr list * var_decl list) list =
-  match expr with
-  | Binder (Exists, vds, _, e, _) -> resource_atoms ~bound:(vds @ bound) ~guards e
-  | Binder _ -> []
-  | App ((Var _ | Own | AUPredCommit _), _ :: _, _) when is_resource expr ->
-      let mentioned =
-        Set.union_list (module Ident) (List.map (expr :: guards) ~f:Expr.local_vars)
-      in
-      [ (expr, guards, List.filter bound ~f:(fun vd -> Set.mem mentioned vd.var_name)) ]
-  | App (Ite, [ c; a; b ], _) ->
-      resource_atoms ~bound ~guards:(c :: guards) a
-      @ resource_atoms ~bound ~guards:(Expr.mk_not c :: guards) b
-  | App (Impl, [ c; a ], _) -> resource_atoms ~bound ~guards:(c :: guards) a
-  | App (_, es, _) -> List.concat_map es ~f:(resource_atoms ~bound ~guards)
-
-type quantified_atom = {
-  q_vars : var_decl list;  (** The variables of the quantifier. *)
-  q_guards : expr list;  (** The conditions outside it. *)
-  q_atom : expr;
-  q_inner : expr list;  (** The conditions inside it. *)
-  q_inner_bound : var_decl list;  (** The existentials inside it that these mention. *)
-  q_bound : var_decl list;  (** The existentials around it that these mention. *)
-}
-
-(** The predicate instances of [expr] under one universal quantifier. Field resources
-    under one are left to the witnesses computed entry by entry, from the heap. *)
-let rec quantified_atoms ?(bound = []) ?(guards = []) (expr : expr) : quantified_atom list
-    =
-  match expr with
-  | Binder (Exists, vds, _, e, _) -> quantified_atoms ~bound:(vds @ bound) ~guards e
-  | Binder (Forall, qvs, _, e, _) ->
-      List.filter_map (resource_atoms e) ~f:(fun (atom, inner, inner_bound) ->
-          let open Option.Let_syntax in
-          let%map () = match atom with App (Var _, _, _) -> Some () | _ -> None in
-          let mentioned =
-            Set.union_list
-              (module Ident)
-              (List.map ((atom :: inner) @ guards) ~f:Expr.local_vars)
-          in
-          {
-            q_vars = qvs;
-            q_guards = guards;
-            q_atom = atom;
-            q_inner = inner;
-            q_inner_bound = inner_bound;
-            q_bound = List.filter bound ~f:(fun vd -> Set.mem mentioned vd.var_name);
-          })
-  | Binder _ -> []
-  | App (Ite, [ c; a; b ], _) ->
-      quantified_atoms ~bound ~guards:(c :: guards) a
-      @ quantified_atoms ~bound ~guards:(Expr.mk_not c :: guards) b
-  | App (Impl, [ c; a ], _) -> quantified_atoms ~bound ~guards:(c :: guards) a
-  | App (_, es, _) -> List.concat_map es ~f:(quantified_atoms ~bound ~guards)
+(** The resources of [expr] under at most one universal quantifier. Of those under one,
+    only predicate instances: field resources are left to the witnesses computed entry by
+    entry, from the heap. *)
+let resources (expr : expr) : resource list =
+  let rec collect (context : resource) (expr : expr) =
+    let plain = List.is_empty context.quantified in
+    let under guard =
+      if plain then { context with guards = guard :: context.guards }
+      else { context with inner = guard :: context.inner }
+    in
+    match expr with
+    | Binder (Exists, vds, _, e, _) ->
+        collect
+          (if plain then { context with bound = vds @ context.bound }
+           else { context with inner_bound = vds @ context.inner_bound })
+          e
+    | Binder (Forall, vds, _, e, _) when plain ->
+        collect { context with quantified = vds } e
+    | Binder _ -> []
+    | App (constr, _ :: _, _)
+      when is_resource expr
+           &&
+           match constr with
+           | Var _ -> true
+           | Own | AUPredCommit _ -> plain
+           | _ -> false ->
+        let r = { context with atom = expr } in
+        let mentioned =
+          Set.union_list (module Ident) (List.map (resource_exprs r) ~f:Expr.local_vars)
+        in
+        let mentioned = List.filter ~f:(fun vd -> Set.mem mentioned vd.Type.var_name) in
+        [ { r with bound = mentioned r.bound; inner_bound = mentioned r.inner_bound } ]
+    | App (Ite, [ c; a; b ], _) -> collect (under c) a @ collect (under (Expr.mk_not c)) b
+    | App (Impl, [ c; a ], _) -> collect (under c) a
+    | App (_, es, _) -> List.concat_map es ~f:(collect context)
+  in
+  collect
+    {
+      atom = expr;
+      guards = [];
+      quantified = [];
+      inner = [];
+      bound = [];
+      inner_bound = [];
+    }
+    expr
 
 (** Whether [value] stays the value of what it names: it reads no resource, which may have
     changed since, and has no binders, such as comprehensions, whose copies the encoding
@@ -1331,36 +1129,20 @@ let track_held (stmt : Stmt.t) (held : held list) : held list =
   match stmt.stmt_desc with
   | Basic (Spec (Cut _, _)) -> []
   | Basic (Spec (Inhale, spec)) ->
-      let atoms = resource_atoms spec.spec_form in
-      let origin atom i = (stmt.stmt_loc, Expr.to_loc atom, i) in
-      List.filter_mapi atoms ~f:(fun i (atom, guards, bound) ->
-          Option.some_if (List.is_empty bound)
-            {
-              atom;
-              guards;
-              quantified = [];
-              inner = [];
-              held_loc = stmt.stmt_loc;
-              origin = origin atom i;
-            })
-      @ List.filter_mapi (quantified_atoms spec.spec_form) ~f:(fun i q ->
+      List.filter_mapi (resources spec.spec_form) ~f:(fun i resource ->
           Option.some_if
-            (List.is_empty q.q_bound && List.is_empty q.q_inner_bound)
+            (not (has_existentials resource))
             {
-              atom = q.q_atom;
-              guards = q.q_guards;
-              quantified = q.q_vars;
-              inner = q.q_inner;
+              resource;
               held_loc = stmt.stmt_loc;
-              origin = origin q.q_atom (List.length atoms + i);
+              origin = (stmt.stmt_loc, Expr.to_loc resource.atom, i);
             })
       @ held
   | _ ->
       let assigned = StructuredFlow.assigned_vars stmt in
       let mentions_any vars h =
-        List.exists
-          ((h.atom :: h.guards) @ h.inner)
-          ~f:(fun e -> List.exists vars ~f:(Set.mem (Expr.local_vars e)))
+        List.exists (resource_exprs h.resource) ~f:(fun e ->
+            List.exists vars ~f:(Set.mem (Expr.local_vars e)))
       in
       let copies =
         match stmt.stmt_desc with
@@ -1384,12 +1166,7 @@ let track_held (stmt : Stmt.t) (held : held list) : held list =
         List.filter_map held ~f:(fun h ->
             Option.some_if
               (mentions_any (List.map (Map.keys copies) ~f:QualIdent.unqualify) h)
-              {
-                h with
-                atom = Expr.alpha_renaming h.atom copies;
-                guards = List.map h.guards ~f:(fun g -> Expr.alpha_renaming g copies);
-                inner = List.map h.inner ~f:(fun g -> Expr.alpha_renaming g copies);
-              })
+              (map_held h ~f:(fun e -> Expr.alpha_renaming e copies)))
       in
       copied @ List.filter held ~f:(fun h -> not (mentions_any assigned h))
 
@@ -1397,15 +1174,15 @@ let track_held (stmt : Stmt.t) (held : held list) : held list =
     of each arm, guarded by its condition, or, without a condition, those of both. *)
 let join_held (test : expr option) (a : held list) (b : held list) : held list =
   let same h h' =
-    Expr.alpha_equal (held_form h) (held_form h')
-    && List.equal Expr.alpha_equal h.guards h'.guards
+    Expr.alpha_equal (resource_form h.resource) (resource_form h'.resource)
+    && List.equal Expr.alpha_equal h.resource.guards h'.resource.guards
   in
   let common = List.filter a ~f:(fun h -> List.exists b ~f:(same h)) in
   let only arm other guard =
     List.filter_map arm ~f:(fun h ->
         Option.some_if
           (not (List.exists other ~f:(same h)))
-          { h with guards = guard :: h.guards })
+          { h with resource = { h.resource with guards = guard :: h.resource.guards } })
   in
   match test with
   | None -> common
@@ -1449,21 +1226,10 @@ let held_witnesses ~expand ~printers (atom : expr) (vds : var_decl list) (held :
     same arguments of the latest instance of the same predicate that is held, as its
     guards say, and whose other arguments are equal to the resource's. *)
 let held_fallbacks ~expand ~printers (held : held list) (expr : expr) : fallback list =
-  let plain, quantified =
-    List.partition_tf held ~f:(fun h -> List.is_empty h.quantified)
-  in
-  let candidates =
-    List.concat_map (resource_atoms expr) ~f:(fun (atom, _, vds) ->
-        if List.is_empty vds then []
-        else
-          List.filter_map plain ~f:(fun h ->
-              Option.map (held_witnesses ~expand ~printers atom vds h.atom)
-                ~f:(fun (binds, conds) -> (binds, h.guards @ conds, h.held_loc))))
-  in
-  (* A resource under a quantifier, from one held under a quantifier over the same types:
-     its variables renamed to the resource's, where no value depends on them. *)
-  let quantified_candidate (q : quantified_atom) (h : held) =
-    match List.zip h.quantified q.q_vars with
+  (* From a resource held under a quantifier over the same types: its variables renamed to
+     those of [r], where no value depends on them. *)
+  let candidate (r : resource) (h : held) =
+    match List.zip h.resource.quantified r.quantified with
     | Unequal_lengths -> None
     | Ok pairs ->
         let same_types =
@@ -1478,21 +1244,20 @@ let held_fallbacks ~expand ~printers (held : held list) (expr : expr) : fallback
                 ~key:(QualIdent.from_ident v.var_name)
                 ~data:(Expr.from_var_decl w))
         in
-        let names = List.map q.q_vars ~f:(fun vd -> vd.var_name) in
+        let names = List.map r.quantified ~f:(fun vd -> vd.var_name) in
         let independent e = not (List.exists names ~f:(Set.mem (Expr.local_vars e))) in
         Option.bind (Option.some_if same_types ()) ~f:(fun () ->
-            held_witnesses ~expand ~printers q.q_atom q.q_bound
-              (Expr.alpha_renaming h.atom renaming))
+            held_witnesses ~expand ~printers r.atom r.bound
+              (Expr.alpha_renaming h.resource.atom renaming))
         |> Option.bind ~f:(fun (binds, conds) ->
             Option.some_if
               (List.for_all conds ~f:independent
               && List.for_all binds ~f:(fun (_, value) -> independent value))
-              (binds, h.guards @ conds, h.held_loc))
+              (binds, h.resource.guards @ conds, h.held_loc))
   in
-  let quantified_candidates =
-    List.concat_map (quantified_atoms expr) ~f:(fun q ->
-        if List.is_empty q.q_bound then []
-        else List.filter_map quantified ~f:(quantified_candidate q))
+  let candidates =
+    List.concat_map ~f:(fun r ->
+        if List.is_empty r.bound then [] else List.filter_map held ~f:(candidate r))
   in
   (* Per existential, the latest unconditional candidate, which is held, or else its
      candidate values, the latest first. *)
@@ -1530,10 +1295,15 @@ let held_fallbacks ~expand ~printers (held : held list) (expr : expr) : fallback
             :: fallbacks)
   in
   (* Instances held without a quantifier take precedence. *)
-  let plain = fallbacks candidates in
+  let plain, quantified =
+    List.partition_tf (resources expr) ~f:(fun r -> List.is_empty r.quantified)
+  in
+  let plain = fallbacks (candidates plain) in
   plain
-  @ List.filter (fallbacks quantified_candidates) ~f:(fun f ->
-      not (List.exists plain ~f:(fun p -> Ident.equal p.existential f.existential)))
+  @ List.filter
+      (fallbacks (candidates quantified))
+      ~f:(fun f ->
+        not (List.exists plain ~f:(fun p -> Ident.equal p.existential f.existential)))
 
 (** The variables of [expr] outside the implicit arguments of predicate instances, which
     the heap encoding fixes. *)
@@ -1572,7 +1342,7 @@ let rename_existentials_apart ~(held : held list) (expr : expr) : expr Rewriter.
   let open Rewriter.Syntax in
   let avoid =
     List.concat_map held ~f:(fun h ->
-        List.map ((h.atom :: h.guards) @ h.inner) ~f:Expr.local_vars)
+        List.map (resource_exprs h.resource) ~f:Expr.local_vars)
     |> Set.union_list (module Ident)
   in
   let rename_decl (vd : var_decl) =
@@ -1684,24 +1454,7 @@ let rec rewrite_one ~follows_assert ~held (stmt : Stmt.t) : Stmt.t Rewriter.t =
                 ~f:(fun ~key ~data:(_, value) map ->
                   Map.set map ~key:(QualIdent.from_ident key) ~data:value)
             in
-            let rec substitute (expr : expr) =
-              match expr with
-              | Binder (Exists, vds, trgs, e, attr) -> begin
-                  let e = Expr.alpha_renaming (substitute e) values in
-                  match
-                    List.filter vds ~f:(fun vd -> not (Map.mem matched vd.var_name))
-                  with
-                  | [] -> e
-                  | vds -> Binder (Exists, vds, trgs, e, attr)
-                end
-              | Binder (b, vds, trgs, e, attr) -> Binder (b, vds, trgs, substitute e, attr)
-              | App (And, es, attr) ->
-                  Expr.mk_and ~loc:attr.expr_loc (List.map es ~f:substitute)
-              | App (Or, es, attr) ->
-                  Expr.mk_or ~loc:attr.expr_loc (List.map es ~f:substitute)
-              | App (c, es, attr) -> App (c, List.map es ~f:substitute, attr)
-            in
-            substitute exhale_expr
+            Expr.supply_witnesses values exhale_expr
       in
       let fallbacks = fallbacks @ held_fallbacks ~expand ~printers held exhale_expr in
       let* elimination = eliminate_existentials ~fallbacks exhale_expr in
@@ -1814,23 +1567,24 @@ let exclusive ~normalize (h : held) (h' : held) : bool =
     | Some [ l ], Some [ l' ] -> Expr.alpha_equal l l'
     | _ -> false
   in
-  List.exists h.guards ~f:(fun g -> List.exists h'.guards ~f:(negates g))
+  List.exists h.resource.guards ~f:(fun g ->
+      List.exists h'.resource.guards ~f:(negates g))
 
 (** The resources [held] where [test] holds: without the guards it implies, and without
     the resources whose guards it contradicts. *)
 let narrow_held ~normalize (test : expr) (held : held list) : held list =
   let test = normalize test in
   let contradicts h =
-    Option.is_none (normalize_conditions (test :: List.map h.guards ~f:normalize))
+    Option.is_none
+      (normalize_conditions (test :: List.map h.resource.guards ~f:normalize))
   in
   let held = drop_origins held (List.filter held ~f:contradicts) in
   List.map held ~f:(fun h ->
-      {
-        h with
-        guards =
-          List.filter h.guards ~f:(fun g ->
-              not (conditions_imply [ test ] [ normalize g ]));
-      })
+      let guards =
+        List.filter h.resource.guards ~f:(fun g ->
+            not (conditions_imply [ test ] [ normalize g ]))
+      in
+      { h with resource = { h.resource with guards } })
 
 (** [held] without one instance of each resource that [stmt] exhales unconditionally,
     named with the values in [pinned]. An instance exhaled under an existential ends the
@@ -1840,19 +1594,22 @@ let consume_held ~expand ~printers ~normalize pinned (stmt : Stmt.t) (held : hel
   match stmt.stmt_desc with
   | Basic (Spec (Exhale, spec)) ->
       let named = named_by pinned in
-      (* The entry the exhaled [form] names. *)
-      let consume (entries : held list) (form : expr) held =
-        let forms = List.map entries ~f:(fun h -> (h, named (held_form h))) in
-        List.find forms ~f:(fun (_, f) -> Expr.alpha_equal f form)
-        |> Option.value_map ~default:held ~f:(fun (h, _) -> drop_origins held [ h ])
+      let consume (r : resource) held =
+        let form = named (resource_form r) in
+        List.find held ~f:(fun h ->
+            Expr.alpha_equal (named (resource_form h.resource)) form)
+        |> Option.value_map ~default:held ~f:(fun h -> drop_origins held [ h ])
       in
-      let consume_bound atom bound held =
-        let atom = named atom in
+      let consume_bound (r : resource) held =
+        let atom = named r.atom in
         let candidates =
           List.filter held ~f:(fun h ->
-              List.is_empty h.quantified && same_constructor atom h.atom
+              List.is_empty h.resource.quantified
+              && same_constructor atom h.resource.atom
               &&
-              match held_witnesses ~expand ~printers atom bound (named h.atom) with
+              match
+                held_witnesses ~expand ~printers atom r.bound (named h.resource.atom)
+              with
               | Some (_, conds) -> List.is_empty conds
               | None -> false)
         in
@@ -1871,36 +1628,11 @@ let consume_held ~expand ~printers ~normalize pinned (stmt : Stmt.t) (held : hel
         in
         if at_most_one resources then drop_origins held candidates else held
       in
-      List.fold (resource_atoms spec.spec_form) ~init:held
-        ~f:(fun held (atom, guards, bound) ->
-          if not (List.is_empty guards) then held
-          else if not (List.is_empty bound) then consume_bound atom bound held
-          else
-            consume
-              (List.filter held ~f:(fun h -> List.is_empty h.quantified))
-              (named atom) held)
-      |> fun held ->
-      List.fold (quantified_atoms spec.spec_form) ~init:held ~f:(fun held q ->
-          if
-            not
-              (List.is_empty q.q_guards && List.is_empty q.q_bound
-             && List.is_empty q.q_inner_bound)
-          then held
-          else
-            let form =
-              held_form
-                {
-                  atom = q.q_atom;
-                  guards = [];
-                  quantified = q.q_vars;
-                  inner = q.q_inner;
-                  held_loc = stmt.stmt_loc;
-                  origin = (stmt.stmt_loc, stmt.stmt_loc, -1);
-                }
-            in
-            consume
-              (List.filter held ~f:(fun h -> not (List.is_empty h.quantified)))
-              (named form) held)
+      List.fold (resources spec.spec_form) ~init:held ~f:(fun held r ->
+          if not (List.is_empty r.guards) then held
+          else if not (has_existentials r) then consume r held
+          else if List.is_empty r.quantified then consume_bound r held
+          else held)
   | _ -> held
 
 (** [pinned] without the values that [stmt] changes, and with those it pins. *)
@@ -1923,16 +1655,7 @@ let rewrite_stmt (stmt : Stmt.t) : Stmt.t Rewriter.t =
   let* normalize = current_test_normalizer in
   let basic state stmt =
     (* Held instances named by the values binds pinned, such as a call's arguments. *)
-    let held =
-      List.map state.held ~f:(fun h ->
-          let named = named_by state.pinned in
-          {
-            h with
-            atom = named h.atom;
-            guards = List.map h.guards ~f:named;
-            inner = List.map h.inner ~f:named;
-          })
-    in
+    let held = List.map state.held ~f:(map_held ~f:(named_by state.pinned)) in
     let+ stmt', pins =
       match stmt.Stmt.stmt_desc with
       | Basic (Bind bind_desc) -> rewrite_bind ~held stmt bind_desc
