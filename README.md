@@ -200,7 +200,7 @@ Run `raven --help` for the full, authoritative option list. A few of the most co
 - `--only=NAME` — verify only one member, module or interface, such as `M.p`, or one named assertion, such as `M.p.a` for `assert a: ...` in `M.p`.
 - `--nostdlib` — skip loading the standard library.
 - `--stats` — output only program stats (concrete/ghost instruction steps, number of specification formulae) instead of verifying.
-- `--strict` — warn about anything assumed rather than checked: missing `decreases` clauses, explicit `free`, and `atomic { ... }` blocks.
+- `--strict` — warn about anything assumed rather than checked: missing `decreases` clauses, `assume` and `inhale`, explicit `free`, and `atomic { ... }` blocks.
 
 ## Scientific Background
 

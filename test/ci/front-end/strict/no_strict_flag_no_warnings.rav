@@ -8,3 +8,9 @@ func fac(n: Int)
 {
   n > 0 ? n * fac(n-1) : 1
 }
+
+lemma trusted(x: Int)
+  ensures x == 0
+{
+  assume x == 0;
+}

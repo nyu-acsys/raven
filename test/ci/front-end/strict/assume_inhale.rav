@@ -1,0 +1,75 @@
+field f: Int
+
+proc assumes(x: Ref, implicit ghost v: Int)
+  requires own(x.f, v)
+  ensures own(x.f, v) && v > 0
+{
+  assume v > 0;
+}
+
+proc inhales(x: Ref)
+  ensures own(x.f, 0)
+{
+  inhale own(x.f, 0);
+}
+
+// Statements in loops, conditionals and proof blocks count, once each.
+lemma nested(n: Int)
+  ensures n == 0
+{
+  if (n != 0) {
+    assert n == 0 with {
+      assume false;
+    }
+  }
+}
+
+proc loops(n: Int)
+{
+  var i: Int := 0;
+  while (i < n)
+    invariant i >= 0
+  {
+    assume i != 5;
+    i := i + 1;
+  }
+}
+
+// A functor counts once, however often it is instantiated.
+interface Elem {
+  rep type T
+}
+
+module Wrap[E: Elem] {
+  lemma same(x: E.T, y: E.T)
+    ensures x == y
+  {
+    assume x == y;
+  }
+}
+
+module IntElem : Elem {
+  rep type T = Int
+}
+
+module BoolElem : Elem {
+  rep type T = Bool
+}
+
+module WI = Wrap[IntElem]
+module WB = Wrap[BoolElem]
+
+lemma use()
+{
+  WI.same(1, 2);
+  WB.same(true, false);
+}
+
+// What Raven assumes in its own encoding of a checked proof does not count.
+lemma no_warnings(ghost v: Int)
+  requires v > 0
+{
+  assert forall y: Int :: y > v ==> y > 0 with {
+    assert v > 0;
+  }
+}

@@ -1,0 +1,8 @@
+// An included file's bodies are not verified, so their `assume`s are not reported here.
+include "assume_included.rav"
+
+lemma use()
+  ensures false
+{
+  trusted();
+}

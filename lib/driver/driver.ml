@@ -136,6 +136,42 @@ let rec warn_free_usage ~diagnostics (md : Ast.Module.t) =
         | _ -> ())
     | Ast.Module.Import _ -> ())
 
+(** Under `--strict`, warns about every [assume] and [inhale] in the bodies of [md] to be
+    verified. Must run before type checking: extensions and elaboration generate such
+    statements of their own. *)
+let warn_assumptions ~(ext_hooks : Ast.Rewriter.ext_hooks) ~diagnostics
+    (md : Ast.Module.t) =
+  let open Ast in
+  let rec check_stmt (stmt : Stmt.t) =
+    match stmt.stmt_desc with
+    | Basic (Spec (((Assume | Inhale) as kind), _)) ->
+        Diagnostics.warning diagnostics stmt.stmt_loc
+          (Printf.sprintf
+             "the assertion of this `%s` statement will be assumed for verification \
+              purposes, not checked"
+             (Stmt.spec_kind_to_string kind))
+    | Basic _ -> ()
+    | Block { block_body; _ } -> List.iter block_body ~f:check_stmt
+    | Loop { loop_prebody; loop_postbody; _ } ->
+        check_stmt loop_prebody;
+        check_stmt loop_postbody
+    | Cond { cond_then; cond_else; _ } ->
+        check_stmt cond_then;
+        check_stmt cond_else
+    | StmtExt stmt_ext ->
+        let _, stmts = ext_hooks.stmt_ext_contents stmt_ext in
+        List.iter stmts ~f:check_stmt
+  in
+  let rec check_module (md : Module.t) =
+    List.iter md.mod_def ~f:(function
+      | SymbolDef (ModDef md) -> check_module md
+      | SymbolDef (CallDef { call_decl; call_def = ProcDef { proc_body = Some body } })
+        when not (is_free call_decl.call_decl_status) ->
+          check_stmt body
+      | SymbolDef _ | Import _ -> ())
+  in
+  check_module md
+
 (** The limit on the errors a run reports, [None] for none. Without `--max-errors`, it is
     20, but `--lsp-mode` has none, since an editor can show every error. *)
 let max_errors_of config =
@@ -661,6 +697,7 @@ let check_program ?on_typed ?on_scheduled ?on_progress ?select_member ?library_s
       in
       { md with mod_def = List.map prelude ~f:import @ md.mod_def }
   in
+  if config.strict then warn_assumptions ~ext_hooks ~diagnostics md;
   let tbl, prog_typed = type_cu ~ext_hooks ~diagnostics config tbl md in
   if not (config.typecheck_only || Diagnostics.has_errors diagnostics) then
     Option.iter on_typed ~f:(fun on_typed -> on_typed ());

@@ -18,6 +18,7 @@ All notable changes to this project will be documented in this file.
 - Implicit ghost results that a procedure never assigns are witnessed from its postcondition, like omitted ones.
 - A module can define `==` on its type, which must be the solver's equality and then encodes `==` on that type.
 - Holding an iterated separating conjunction whose instances cannot share a location, such as full permissions, proves its index injective.
+- `--strict` now also warns about `assume` and `inhale` statements.
 
 ### Changed
 

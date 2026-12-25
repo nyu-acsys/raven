@@ -187,9 +187,10 @@ let extension_mode =
 let strict =
   let doc =
     "Warn about anything the verifier assumes rather than checks: recursive \
-     lemmas/functions and loops in lemmas missing `decreases` clauses, explicit user use \
-     of `free`, and `atomic { ... }` blocks, whose bodies are taken to be a single \
-     machine step on trust. Library sources are excluded."
+     lemmas/functions and loops in lemmas missing `decreases` clauses, `assume` and \
+     `inhale` statements, explicit user use of `free`, and `atomic { ... }` blocks, \
+     whose bodies are taken to be a single machine step on trust. Library sources are \
+     excluded."
   in
   Arg.(value & flag & info [ "strict" ] ~doc)
 

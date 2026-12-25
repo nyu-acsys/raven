@@ -94,9 +94,10 @@ prefix, you won't waste time hunting for a logic bug in code that just has a typ
 ## Strict mode: reviewing assumptions {#sec:strict-mode}
 
 Some verification results depend on assumptions that Raven does not check. **Strict mode**
-reports three kinds, introduced in later chapters:
+reports four kinds, introduced in later chapters:
 
 - Explicit `free` declarations, whose contracts are taken as given.
+- `assume` and `inhale` statements, whose assertions are taken as given.
 - Termination of recursive functions and lemmas without a `decreases` clause.
 - Physical atomicity of `atomic { ... }` blocks and `atomic proc` bodies, which are assumed
   to execute as a single machine step.
