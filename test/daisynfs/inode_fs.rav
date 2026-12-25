@@ -42,8 +42,6 @@ module InodeFs[O: InodeContent] {
   import J.id
   import BCells.vl
   import BCells.hv
-  import BCells.hb
-  import BCells.hu
   import BCells.h0
   import BClient.G
   import BClient.rel
@@ -77,9 +75,8 @@ module InodeFs[O: InodeContent] {
   // The views of the inodes: half of each opened one, of those in o.
   inline pred views(h: Ref, o: Set[Int], mm: Map[Int, Int], g1: Map[Int, G]) {
     forall a: Int :: {vl(h, a)} is_inode_obj(a) ==>
-      own(vl(h, a).hv, inode_of(a, mm[a]), a in o ? 0.5 : 1.0) &&
-      own(vl(h, a).hb, g1[a].tb, a in o ? 0.5 : 1.0) &&
-      own(vl(h, a).hu, g1[a].tset, a in o ? 0.5 : 1.0)
+      own(vl(h, a).hv, mk_v(inode_of(a, mm[a]), g1[a].tb, g1[a].tset),
+          a in o ? 0.5 : 1.0)
   }
 
   // What the transaction t found at the inode object a.
@@ -117,9 +114,7 @@ module InodeFs[O: InodeContent] {
   // The open inode ino of the transaction with views h: its value iv in the journal, and
   // the contents bm of the blocks us it owns.
   pred held(h: Ref, ino: Int, iv: Inode, bm: Map[Int, Seq[Int]], us: Set[Int]) {
-    ino_ok(ino) &&
-    own(vl(h, inode_id(ino)).hv, iv, 0.5) && own(vl(h, inode_id(ino)).hb, bm, 0.5) &&
-    own(vl(h, inode_id(ino)).hu, us, 0.5)
+    ino_ok(ino) && own(vl(h, inode_id(ino)).hv, mk_v(iv, bm, us), 0.5)
   }
 
   // The closed inode ino, which the transaction with views h holds: its valid value iv
@@ -235,9 +230,7 @@ module InodeFs[O: InodeContent] {
       if (!(a in t.s)) {
         BClient.acquire(c, a, t1.mc[a], t1.mg[a]);
         c2 := BClient.lock(c, a, t1.mc[a], t1.mg[a]);
-        vl(h, a).hv := inode_of(a, t1.mm[a]);
-        vl(h, a).hb := c2.g1[a].tb;
-        vl(h, a).hu := c2.g1[a].tset;
+        vl(h, a).hv := found_at(t1, a);
         vl(h, a).h0 := found_at(t1, a);
         fold found(h, ino, found_at(t1, a));
       }
@@ -321,7 +314,7 @@ module InodeFs[O: InodeContent] {
     t1 := J.write(tx, inode_addr(ino), buf, Inodes.enc(iv), e.l, e.sh, e.b, t);
     {!
       BClient.write_obj(c, a, t1.mm[a]);
-      vl(h, a).hv := inode_of(a, t1.mm[a]);
+      vl(h, a).hv := mk_v(iv, bm, us);
     !}
     assert v_ok(a, t1.mm[a]) with {
       reveal v_ok;
@@ -331,23 +324,23 @@ module InodeFs[O: InodeContent] {
     fold txn(tx, e, h, o)[t := t1, c := BClient.wr_obj(c, a, t1.mm[a])];
   }
 
-  // finishInodeReadonly: closes the open inode ino, whose value is the journal's.
-  lemma finish_inode_readonly(ghost ino: Int, implicit ghost tx: Ref,
-                              implicit ghost e: Env, implicit ghost h: Ref,
-                              implicit ghost o: Set[Int], implicit ghost iv: Inode,
-                              implicit ghost bm: Map[Int, Seq[Int]],
-                              implicit ghost us: Set[Int])
-    requires txn(tx, e, h, o) && held(h, ino, iv, bm, us)
-    requires Inodes.inode_valid(iv) && tree_ok(iv, bm, us) && O.ok(iv, bm)
-    ensures txn(tx, e, h, o) && closed(h, ino, iv, bm, us)
+  // The state of the transaction, which was c, after it locked the object k
+  // from t to t1, unless it held k already.
+  lemma touch(c: St, k: Int, t: TS, t1: TS)
+    returns (ghost c2: St)
+    requires rel(c) && c.s == t.s && c.mc == t.mc && c.mm == t.mm && c.mg == t.mg
+    requires J.locked_at(k, t, t1) && BClient.facts(t1.s, t1.mc, t1.mg)
+    ensures rel(c2) && c2 == (k in t.s ? c : BClient.lock(c, k, t1.mc[k], t1.mg[k]))
+    ensures !is_inode_obj(k) ==>
+      (forall a: Int :: {ino_in(t1.s, a)} ino_in(t1.s, a) ==> ino_in(t.s, a))
+    ensures is_inode_obj(k) && !(k in t.s) ==>
+      tree_at(k, t1.mc[k], t1.mg[k].tb, t1.mg[k].tset)
   {
-    ghost val a: Int := inode_id(ino);
-    unfold held(h, ino, iv, bm, us);
-    unfold txn(tx, e, h, o)[ghost val t := t, ghost val c := c];
-    reveal v_ok;
-    fold txn(tx, e, h, o)[t := t, c := c];
-    fold held(h, ino, iv, bm, us);
-    fold closed(h, ino, iv, bm, us);
+    c2 := c;
+    if (!(k in t.s)) {
+      BClient.acquire(c, k, t1.mc[k], t1.mg[k]);
+      c2 := BClient.lock(c, k, t1.mc[k], t1.mg[k]);
+    }
   }
 
   // allocateTo: a clear block for the open inode ino, which it then owns, with the
@@ -376,16 +369,8 @@ module InodeFs[O: InodeContent] {
       ghost var t1: TS;
       bit_in_data(bn);
       used, t1 := J.read_bit(tx, data_bit_addr(bn), e.l, e.sh, e.b, t, e.w);
-      ghost var c2: St := c;
-      {!
-        if (!(k in t.s)) {
-          BClient.acquire(c, k, t1.mc[k], t1.mg[k]);
-          c2 := BClient.lock(c, k, t1.mc[k], t1.mg[k]);
-        }
-      !}
-      assert forall a2: Int :: {ino_in(t1.s, a2)} ino_in(t1.s, a2) ==> ino_in(t.s, a2)
-        with {
-      }
+      ghost var c2: St;
+      c2 := touch(c, k, t, t1);
       if (used) {
         fold txn(tx, e, h, o)[t := t1, c := c2];
         fold held(h, ino, iv, bm, us);
@@ -397,8 +382,7 @@ module InodeFs[O: InodeContent] {
         ghost val c3: St := BClient.set_bit(c2, a, bn);
         {!
           BClient.alloc(c2, a, bn);
-          vl(h, a).hb := c3.g1[a].tb;
-          vl(h, a).hu := c3.g1[a].tset;
+          vl(h, a).hv := mk_v(iv, c3.g1[a].tb, c3.g1[a].tset);
         !}
         d := c2.g1[k].fd;
         ok := true;
@@ -427,18 +411,12 @@ module InodeFs[O: InodeContent] {
     ghost var t1: TS;
     bit_in_data(bn);
     t1 := J.write_bit(tx, data_bit_addr(bn), false, e.l, e.sh, e.b, t);
-    ghost var c2: St := c;
+    ghost var c2: St;
     {!
-      if (!(k in t.s)) {
-        BClient.acquire(c, k, t1.mc[k], t1.mg[k]);
-        c2 := BClient.lock(c, k, t1.mc[k], t1.mg[k]);
-      }
+      c2 := touch(c, k, t, t1);
       BClient.release(c2, a, bn);
-      vl(h, a).hu := us -- {bn};
+      vl(h, a).hv := mk_v(iv, bm, us -- {bn});
     !}
-    assert forall a2: Int :: {ino_in(t1.s, a2)} ino_in(t1.s, a2) ==> ino_in(t.s, a2)
-      with {
-    }
     fold txn(tx, e, h, o)[t := t1, c := BClient.clr_bit(c2, a, bn)];
     fold held(h, ino, iv, bm, us -- {bn});
     val mx: Int := get_max(fs, e.j, e.a, e.max);
@@ -469,18 +447,12 @@ module InodeFs[O: InodeContent] {
       FsState.inode_obj(ino);
       unfold txn(tx, e, h, o)[ghost val t := t, ghost val c := c];
       ghost var t1: TS;
-      ghost var c2: St := c;
+      ghost var c2: St;
       bs, t1 := J.read(tx, data_blk(bn), 4096 * 8, e.l, e.sh, e.b, t, e.w);
       {!
-        if (!(k in t.s)) {
-          BClient.acquire(c, k, t1.mc[k], t1.mg[k]);
-          c2 := BClient.lock(c, k, t1.mc[k], t1.mg[k]);
-        }
+        c2 := touch(c, k, t, t1);
         BClient.cur_dat(c2, a, bn);
       !}
-      assert forall a2: Int :: {ino_in(t1.s, a2)} ino_in(t1.s, a2) ==> ino_in(t.s, a2)
-        with {
-      }
       fold txn(tx, e, h, o)[t := t1, c := c2];
       fold held(h, ino, iv, bm, us);
     }
@@ -504,18 +476,12 @@ module InodeFs[O: InodeContent] {
     unfold txn(tx, e, h, o)[ghost val t := t, ghost val c := c];
     ghost var t1: TS;
     t1 := J.write(tx, data_blk(bn), blk, d, e.l, e.sh, e.b, t);
-    ghost var c2: St := c;
+    ghost var c2: St;
     {!
-      if (!(k in t.s)) {
-        BClient.acquire(c, k, t1.mc[k], t1.mg[k]);
-        c2 := BClient.lock(c, k, t1.mc[k], t1.mg[k]);
-      }
+      c2 := touch(c, k, t, t1);
       BClient.write_dat(c2, a, bn, t1.mm[k]);
-      vl(h, a).hb := bm[bn := d];
+      vl(h, a).hv := mk_v(iv, bm[bn := d], us);
     !}
-    assert forall a2: Int :: {ino_in(t1.s, a2)} ino_in(t1.s, a2) ==> ino_in(t.s, a2)
-      with {
-    }
     fold txn(tx, e, h, o)[t := t1, c := BClient.wr_dat(c2, a, bn, t1.mm[k])];
     fold held(h, ino, iv, bm[bn := d], us);
   }
@@ -644,35 +610,6 @@ module InodeFs[O: InodeContent] {
     FsTree.zero_tree(bm);
   }
 
-  // The values of the objects of a zero disk.
-  lemma zero_objs()
-    ensures forall a: Int :: {inode_of(a, 0)}
-      is_inode_obj(a) ==> inode_of(a, 0) == Inodes.inode_zero
-    ensures forall a: Int, bm: Map[Int, Seq[Int]] :: {tree_at(a, 0, bm, {})}
-      is_inode_obj(a) ==> tree_at(a, 0, bm, {})
-    ensures forall a: Int :: {FsState.ObjBytes.obj_bytes(0, a)}
-      FsState.is_data_obj(a) ==> FsState.ObjBytes.obj_bytes(0, a) == FsTree.zero_block()
-  {
-    assert forall a: Int :: {FsState.ObjBytes.obj_bytes(0, a)}
-      FsState.is_data_obj(a) ==> FsState.ObjBytes.obj_bytes(0, a) == FsTree.zero_block()
-      with {
-      if (FsState.is_data_obj(a)) {
-        datablk_inbounds(FsState.data_bn(a));
-        FsState.ObjBytes.obj_bytes_0(a);
-      }
-    }
-    assert forall a: Int :: {inode_of(a, 0)}
-      is_inode_obj(a) ==> inode_of(a, 0) == Inodes.inode_zero
-      with {
-      if (is_inode_obj(a)) { zero_inode(a, { b: Int :: [] }); }
-    }
-    assert forall a: Int, bm: Map[Int, Seq[Int]] :: {tree_at(a, 0, bm, {})}
-      is_inode_obj(a) ==> tree_at(a, 0, bm, {})
-      with {
-      if (is_inode_obj(a)) { zero_inode(a, bm); }
-    }
-  }
-
   // The object a of a disk of zeros, with its part of the durable ghost state.
   durable pred zero_part(a: Int) {
     J.T.Jrnl.dpt(a, 0) &&
@@ -690,12 +627,16 @@ module InodeFs[O: InodeContent] {
   {
     unfold zero_part(a);
     ghost val g: BClient.G := FsState.mk_g({ b: Int :: [] }, {}, FsTree.zero_block());
-    zero_objs();
     FsState.sup_apart();
     FsState.objs_apart(a);
     fold BClient.ex(a, 0);
-    if (is_inode_obj(a)) { fold BClient.d_ino(a, {}, g.tb); }
+    if (is_inode_obj(a)) {
+      zero_inode(a, g.tb);
+      fold BClient.d_ino(a, {}, g.tb);
+    }
     if (FsState.is_data_obj(a)) {
+      datablk_inbounds(FsState.data_bn(a));
+      FsState.ObjBytes.obj_bytes_0(a);
       fold BClient.d_dat(FsState.data_bn(a), FsTree.zero_block());
     }
     if (FsState.is_bit_obj(a)) {
@@ -999,14 +940,7 @@ module InodeFs[O: InodeContent] {
       bit_in_data(bn);
       var used: Bool;
       used, t1 := J.read_bit(tx, data_bit_addr(bn), e.l, e.sh, e.b, t, e.w);
-      {!
-        assert forall k2: Int :: {ino_in(t1.s, k2)}
-          ino_in(t1.s, k2) ==> ino_in(t.s, k2);
-        if (!(k in t.s)) {
-          BClient.acquire(c, k, t1.mc[k], t1.mg[k]);
-          c := BClient.lock(c, k, t1.mc[k], t1.mg[k]);
-        }
-      !}
+      c := touch(c, k, t, t1);
       t := t1;
       if (used) {
         A.mark_used(a, bn, max / 8);

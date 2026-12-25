@@ -480,14 +480,13 @@ module IndFs[O: InodeContent] {
   }
 
   // finishInodeReadonly: closes the opened inode ino, which is written back.
-  lemma finish_inode_readonly(ghost ino: Int, implicit ghost tx: Ref,
-      implicit ghost e: F.Env, implicit ghost h: Ref, implicit ghost o: Set[Int],
+  lemma finish_inode_readonly(ghost ino: Int, implicit ghost h: Ref,
       implicit ghost st: View)
-    requires F.txn(tx, e, h, o) && inode(h, ino, st) && st.w && O.ok(st.iv, st.bm)
-    ensures F.txn(tx, e, h, o) && closed(h, ino, st)
+    requires inode(h, ino, st) && st.w && O.ok(st.iv, st.bm)
+    ensures closed(h, ino, st)
   {
     unfold pinode(h, ino, st, 0);
-    F.finish_inode_readonly(ino);
+    fold F.closed(h, ino, st.iv, st.bm, st.us);
     fold closed(h, ino, st);
   }
 

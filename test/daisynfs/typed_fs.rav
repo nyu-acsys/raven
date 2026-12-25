@@ -208,7 +208,7 @@ module TypedFs[O: FileContent] {
       o := o ++ {inode_id(ino)};
       v := v[ino := FsHist.mk_v(iv, bm, us)];
       val ty0: InodeType := MemInodes.ty(i);
-      F.finish_inode_readonly(ino, tx, e, h, o, iv, bm, us);
+      fold F.closed(h, ino, iv, bm, us);
       if (ty0 != invalid_type) {
         A.mark_used(a, ino, nr_inodes / 8);
       }
@@ -257,12 +257,10 @@ module TypedFs[O: FileContent] {
   }
 
   // finishInodeReadonly: closes the opened inode ino, which is unchanged.
-  lemma finish_inode_readonly(ghost ino: Int, ghost i: Ref, implicit ghost tx: Ref,
-      implicit ghost e: F.Env, implicit ghost h: Ref, implicit ghost o: Set[Int],
+  lemma finish_inode_readonly(ghost ino: Int, ghost i: Ref, implicit ghost h: Ref,
       implicit ghost st: View)
-    requires F.txn(tx, e, h, o) && valid_ino(h, ino, i, st) && st.w
-    requires O.ok(ty(st), file_data(st))
-    ensures F.txn(tx, e, h, o) && closed(h, ino, st)
+    requires valid_ino(h, ino, i, st) && st.w && O.ok(ty(st), file_data(st))
+    ensures closed(h, ino, st)
   {
     ByteFs.finish_inode_readonly(ino);
   }

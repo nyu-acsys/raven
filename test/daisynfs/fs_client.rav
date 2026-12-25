@@ -503,17 +503,14 @@ module BCells {
 
   // A transaction's view of an inode object, shared with whoever has it open: its value,
   // and the contents of the blocks it owns.
-  ghost field hv: Inodes.Inode
-  ghost field hb: Map[Int, Seq[Int]]
-  ghost field hu: Set[Int]
+  ghost field hv: FsHist.V
   // What it found when it first opened the inode object, shared likewise.
   ghost field h0: FsHist.V
 
   // A transaction's fresh views.
   free proc new_views() returns (h: Ref)
     ensures forall b: Int :: {vl(h, b)}
-      own(vl(h, b).hv, FsState.inode_of(b, 0), 1.0) &&
-      own(vl(h, b).hb, { q: Int :: [] }, 1.0) && own(vl(h, b).hu, {}, 1.0) &&
+      own(vl(h, b).hv, FsHist.mk_v(FsState.inode_of(b, 0), { q: Int :: [] }, {}), 1.0) &&
       own(vl(h, b).h0, FsHist.mk_v(FsState.inode_of(0, 0), { q: Int :: [] }, {}), 1.0)
 }
 
