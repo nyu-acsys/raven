@@ -491,9 +491,19 @@ and compatible_unchecked ~checked ~prepared ~owner ~loc environment ~actual_path
             | Bounded _ | Defined _ -> true
             | Abstract -> false)
       in
-      (* Without renaming, the canonical forms of the declarations are shared. *)
+      (* Functions have no namespace effects; nominal typing matches their overloads. *)
+      let promised_callables =
+        List.filter expected.callables ~f:(fun (_, promised) ->
+            match promised.NamespaceContract.kind with
+            | Callable.Func -> false
+            | Proc | Lemma | Pred | Invariant -> true)
+      in
       let* context, budget =
-        if List.is_empty transformations then
+        if List.is_empty expected.separation && List.is_empty promised_callables then
+          (* Nothing is checked in them. *)
+          Rewriter.return (prepared.Entailment.context, prepared.context)
+        else if List.is_empty transformations then
+          (* Without renaming, the canonical forms of the declarations are shared. *)
           let* context = Entailment.extend prepared actual.namespaces in
           let+ budget = Entailment.extend ~overrides (Entailment.prepared context) [] in
           (context, budget)
@@ -525,65 +535,56 @@ and compatible_unchecked ~checked ~prepared ~owner ~loc environment ~actual_path
         }
       in
       let* () =
-        Rewriter.List.iter expected.callables ~f:(fun (name, promised) ->
-            (* Functions have no namespace effects; nominal typing matches their overloads. *)
-            match promised.NamespaceContract.kind with
-            | Callable.Func -> Rewriter.return ()
-            | Proc | Lemma | Pred | Invariant ->
-                let provided = matching_callable actual.callables name promised.kind in
-                begin match provided with
-                | None -> signature_error loc "a callable summary is missing"
-                | Some provided ->
-                    let promised = align_callable provided promised in
-                    let definition =
-                      List.find expected.namespaces ~f:(fun declaration ->
-                          QualIdent.equal declaration.name
-                            (QualIdent.append actual_path name))
-                    in
-                    (* An abstract resource promises nothing; a bounded one promises its
+        Rewriter.List.iter promised_callables ~f:(fun (name, promised) ->
+            let provided = matching_callable actual.callables name promised.kind in
+            begin match provided with
+            | None -> signature_error loc "a callable summary is missing"
+            | Some provided ->
+                let promised = align_callable provided promised in
+                let definition =
+                  List.find expected.namespaces ~f:(fun declaration ->
+                      QualIdent.equal declaration.name (QualIdent.append actual_path name))
+                in
+                (* An abstract resource promises nothing; a bounded one promises its
                        bound, which its implementation must not resolve. *)
-                    let abstract_resource, allowed_mask =
-                      match definition with
-                      | Some { definition = Abstract; _ } -> (true, promised.requires)
-                      | Some { definition = Bounded bound; formals; _ } ->
-                          ( false,
-                            NamespaceEquations.instantiate formals
-                              (List.map provided.formals ~f:Expr.from_var_decl)
-                              bound )
-                      | Some { definition = Defined _; _ } | None ->
-                          (false, promised.requires)
-                    in
-                    let* required =
-                      Entailment.normalize_mask ~rename context provided.requires
-                    in
-                    let* allowed =
-                      Entailment.normalize_mask ~rename budget allowed_mask
-                    in
-                    let* grants_ok =
-                      grants_cover ~rename context ~assumptions:environment.assumptions
-                        provided promised
-                    in
-                    if
-                      (not abstract_resource)
-                      && not (Entailment.covered_regions context ~by:allowed required)
-                    then
-                      signature_error loc
-                        begin match promised.kind with
-                        | Pred | Invariant ->
-                            "the invariants " ^ Ident.to_string name
-                            ^ " depends on exceed its depends clause"
-                        | Proc | Lemma | Func ->
-                            "the required mask of " ^ Ident.to_string name
-                            ^ " exceeds the promised mask"
-                        end
-                    else if not grants_ok then
-                      signature_error loc
-                        ("the granted mask of " ^ Ident.to_string name
-                       ^ " is weaker than promised")
-                    else
-                      require_all ~rename ~context ~owner ~loc environment
-                        provided.separation
-                end)
+                let abstract_resource, allowed_mask =
+                  match definition with
+                  | Some { definition = Abstract; _ } -> (true, promised.requires)
+                  | Some { definition = Bounded bound; formals; _ } ->
+                      ( false,
+                        NamespaceEquations.instantiate formals
+                          (List.map provided.formals ~f:Expr.from_var_decl)
+                          bound )
+                  | Some { definition = Defined _; _ } | None -> (false, promised.requires)
+                in
+                let* required =
+                  Entailment.normalize_mask ~rename context provided.requires
+                in
+                let* allowed = Entailment.normalize_mask ~rename budget allowed_mask in
+                let* grants_ok =
+                  grants_cover ~rename context ~assumptions:environment.assumptions
+                    provided promised
+                in
+                if
+                  (not abstract_resource)
+                  && not (Entailment.covered_regions context ~by:allowed required)
+                then
+                  signature_error loc
+                    begin match promised.kind with
+                    | Pred | Invariant ->
+                        "the invariants " ^ Ident.to_string name
+                        ^ " depends on exceed its depends clause"
+                    | Proc | Lemma | Func ->
+                        "the required mask of " ^ Ident.to_string name
+                        ^ " exceeds the promised mask"
+                    end
+                else if not grants_ok then
+                  signature_error loc
+                    ("the granted mask of " ^ Ident.to_string name
+                   ^ " is weaker than promised")
+                else
+                  require_all ~rename ~context ~owner ~loc environment provided.separation
+            end)
       in
       Rewriter.List.iter expected.modules ~f:(fun (name, promised) ->
           match List.Assoc.find actual.modules name ~equal:Ident.equal with
