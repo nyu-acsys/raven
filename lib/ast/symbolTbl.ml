@@ -128,6 +128,15 @@ type change = Previous : 'a IdentHashtbl.t * Ident.t * 'a option -> change
 (* The changes to scopes since the outermost open recovery point, latest first. *)
 type journal = { mutable undo : change list; mutable open_points : int }
 
+(* Results of a function on names that depends only on the table, valid for the generation
+   and maps they were computed with. *)
+type name_cache = {
+  mutable cached_generation : int;
+  mutable cached_symbols : Module.symbol QualIdentMap.t;
+  mutable cached_sealed : sealed_view QualIdentMap.t;
+  cached_names : QualIdent.t QualIdentHashtbl.t;
+}
+
 type t = {
   (* Root scope *)
   tbl_root : scope;
@@ -142,6 +151,9 @@ type t = {
   tbl_generation : int ref;
   (* Names probed in callable scopes, tagged with their cache generation. *)
   tbl_local_reads : int IdentHashtbl.t;
+  (* The implementations of names, and those with aliased module instances replaced. *)
+  tbl_implementations : name_cache;
+  tbl_physical_implementations : name_cache;
   (* The fully qualified names of the members that failed to type-check. *)
   tbl_poisoned : QualIdentSet.t;
   (* The scopes are mutable, so a recovery point undoes their changes from this. *)
@@ -216,6 +228,14 @@ let create_scope qual_ident is_abstract is_local =
     scope_named_imports = Hashtbl.create (module Ident);
   }
 
+let create_name_cache () =
+  {
+    cached_generation = 0;
+    cached_symbols = Map.empty (module QualIdent);
+    cached_sealed = Map.empty (module QualIdent);
+    cached_names = Hashtbl.create (module QualIdent);
+  }
+
 let create () =
   let root_id = QualIdent.from_ident (Ident.make Loc.dummy "$Root" 0) in
   let root_scope = create_scope root_id false false in
@@ -227,11 +247,31 @@ let create () =
     tbl_sealed = Map.empty (module QualIdent);
     tbl_generation = ref 0;
     tbl_local_reads = Hashtbl.create (module Ident);
+    tbl_implementations = create_name_cache ();
+    tbl_physical_implementations = create_name_cache ();
     tbl_poisoned = Set.empty (module QualIdent);
     tbl_journal = { undo = []; open_points = 0 };
   }
 
 let invalidate_caches tbl = Int.incr tbl.tbl_generation
+
+(** [f name], remembered in [cache], one of [tbl]'s, until [tbl] changes. The result of
+    [f] may depend only on [name] and [tbl], not on its current scope. *)
+let cached_name cache name ~f tbl =
+  let generation = !(tbl.tbl_generation) in
+  if
+    not
+      (Int.equal cache.cached_generation generation
+      && phys_equal cache.cached_symbols tbl.tbl_symbols
+      && phys_equal cache.cached_sealed tbl.tbl_sealed)
+  then begin
+    Hashtbl.clear cache.cached_names;
+    cache.cached_generation <- generation;
+    cache.cached_symbols <- tbl.tbl_symbols;
+    cache.cached_sealed <- tbl.tbl_sealed
+  end;
+  Hashtbl.find_or_add cache.cached_names name ~default:(fun () -> f name)
+  |> QualIdent.set_loc (QualIdent.to_loc name)
 
 (** Marks the member with the fully qualified name [qual_ident] as failed. *)
 let poison qual_ident tbl =
@@ -290,6 +330,8 @@ let copy tbl =
     tbl_path = List.map tbl.tbl_path ~f:copied;
     tbl_generation = ref !(tbl.tbl_generation);
     tbl_local_reads = Hashtbl.copy tbl.tbl_local_reads;
+    tbl_implementations = create_name_cache ();
+    tbl_physical_implementations = create_name_cache ();
     tbl_journal = { undo = []; open_points = 0 };
   }
 

@@ -56,21 +56,26 @@ let project_instances ?(physical = false) table name =
           QualIdent.requalify witness name
       | Some (_, _, _, _) | None -> name)
 
+(** The name that [name] has in the implementations of the modules on its path. *)
+let implementation_name ~physical table name =
+  let cache =
+    if physical then table.SymbolTbl.tbl_physical_implementations
+    else table.tbl_implementations
+  in
+  SymbolTbl.cached_name cache name table ~f:(fun name ->
+      let name = project_instances ~physical table name in
+      match
+        SymbolTbl.resolve_and_find ~implementation:true ~read_only:true name
+          (SymbolTbl.goto name table)
+      with
+      | None -> name
+      | Some (_, resolved, _, _) -> resolved)
+
 let canonical_name ?(rename = Fn.id) ?(physical = false) name =
   let open Rewriter.Syntax in
   let rec fixed seen name =
-    let renamed = rename name in
     let* table = Rewriter.get_table in
-    let renamed = project_instances ~physical table renamed in
-    let resolved =
-      match
-        SymbolTbl.resolve_and_find ~implementation:true ~read_only:true renamed
-          (SymbolTbl.goto renamed table)
-      with
-      | None -> renamed
-      | Some (_, resolved, _, _) -> resolved
-    in
-    let next = rename resolved in
+    let next = rename (implementation_name ~physical table (rename name)) in
     if QualIdent.equal next name || Set.mem seen next then Rewriter.return next
     else fixed (Set.add seen name) next
   in
