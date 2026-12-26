@@ -267,6 +267,7 @@ let generate_inv_function ~loc (universal_quants : universal_quants) (conds : co
           ("inverse_func_valid$" ^ Ident.to_string inv_fn_ident)
       in
 
+      let* trigger_guard = expand_guard (Expr.mk_and ~loc conds) in
       let preconds, postconds =
         (* The left inverses, for locations and for keys (see above). *)
         let ret_var_decls =
@@ -329,7 +330,10 @@ let generate_inv_function ~loc (universal_quants : universal_quants) (conds : co
           in
           Expr.mk_binder Forall ~loc
             (ret_var_decls @ env_local_var_decls)
-            ~trigs:(triggers_with_guard ret_var_decls ~guard inv_l)
+            ~trigs:
+              (triggers_with_guard ret_var_decls
+                 ~guard:(Expr.alpha_renaming trigger_guard ret_renam_map)
+                 inv_l)
             (Expr.mk_impl ~loc
                (Expr.mk_app ~loc ~typ:Type.bool (Var inj_fn_qual_ident) env_exprs)
                (Expr.mk_eq ~loc
@@ -1444,6 +1448,8 @@ module QuantifiedTransfer = struct
      applies at its keys there: other holders of a key are then excluded. *)
   let forward_triggers ?(at_guard = false) ~loc (universal_quants : universal_quants)
       conds vars inverse key env =
+    let open Rewriter.Syntax in
+    let+ trigger_guard = expand_guard (Expr.mk_and conds) in
     match inverse with
     | App (Var inverse, _, _) ->
         let at =
@@ -1469,13 +1475,13 @@ module QuantifiedTransfer = struct
         let guard_terms =
           if at_guard then
             List.dedup_and_sort ~compare:Expr.compare
-              (QuantifiedIndex.covering_terms vars (Expr.mk_and conds))
+              (QuantifiedIndex.covering_terms vars trigger_guard)
           else []
         in
         (* Triggers of nested quantifiers may miss the outer variables. *)
         let trigs =
           List.concat_map universal_quants.triggers
-            ~f:(complete_trigger vars ~guard:(Expr.mk_and conds))
+            ~f:(complete_trigger vars ~guard:trigger_guard)
         in
         (if List.is_empty trigs then []
          else List.map (List.concat universal_quants.triggers) ~f:(fact trigs))
@@ -1666,11 +1672,11 @@ module QuantifiedTransfer = struct
           get_or_generate_inv_function ~loc universal_quants conds atom.key
             ~arg_expr:key_at ~spec_source ~conjunct_idx
         in
-        let+ injectivity =
+        let* injectivity =
           Rewriter.Option.map inj ~f:(fun inj ->
               injectivity_checks ~loc kind universal_quants conds atom r ~element_type inj)
         in
-        let forward =
+        let+ forward =
           forward_triggers
             ~at_guard:(match kind with Inhale -> true | Exhale -> false)
             ~loc universal_quants conds vars inverse atom.key env

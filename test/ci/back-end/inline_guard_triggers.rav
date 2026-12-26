@@ -1,0 +1,21 @@
+// Facts about iterated separating conjunctions are triggered by terms of their guards.
+// An inline function in a guard is expanded by the solver, so it cannot be such a term.
+
+field f: Int
+
+inline func in_range(i: Int) returns (r: Bool) { -100 <= i && i < 100 }
+
+pred cells(m: Map[Int, Ref], n: Int) {
+  (forall i: Int, j: Int ::
+    0 <= i && i < n && 0 <= j && j < n && m[i] == m[j] ==> i == j)
+    && (forall i: Int :: 0 <= i && i < n && in_range(i) ==> own(m[i].f, 0))
+}
+
+proc read(m: Map[Int, Ref], n: Int, k: Int) returns (r: Int)
+  requires cells(m, n) && 0 <= k && k < n && in_range(k)
+  ensures cells(m, n) && r == 0
+{
+  unfold cells(m, n);
+  r := m[k].f;
+  fold cells(m, n);
+}

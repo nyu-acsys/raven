@@ -119,11 +119,22 @@ let triggers_for vars term =
       [ [ term ] ]
   | _ -> []
 
+(** [guard] with its inline functions expanded, as the solver matches it: their
+    applications cannot be triggers, unlike terms of their bodies. *)
+let expand_guard guard : expr Rewriter.t =
+  let open Rewriter.Syntax in
+  let+ expanded, _ =
+    TypingMonad.run_typing
+      (ExprTyping.expand_inline_functions (Set.empty (module QualIdent)) guard)
+  in
+  expanded
+
 (** The smallest subterms of [e] that can be triggers and mention all [vars]. *)
 let rec covering_terms vars e =
   match e with
   | App (_, args, _) ->
       begin match List.concat_map args ~f:(covering_terms vars) with
+      | [] when Option.is_some (ExprTyping.invalid_pattern e) -> []
       | [] -> List.concat (triggers_for vars e)
       | inner -> inner
       end
