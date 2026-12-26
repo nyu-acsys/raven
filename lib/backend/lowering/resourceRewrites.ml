@@ -134,7 +134,7 @@ let lower_bind (stmt : Stmt.t) (bind_desc : Stmt.bind_desc) : lowered_bind Rewri
 let rec skolemize_inhale_expr (universal_quants : universal_quants)
     (subst : expr qual_ident_map) (expr : expr) : expr Rewriter.t =
   let open Rewriter.Syntax in
-  (* Inhales use arbitrary variables/maps; WitnessComputation constrains exhale functions. *)
+  (* Inhales use arbitrary variables/maps; WitnessComputation defines those of exhales. *)
   let generate_skolem_function_inhale (universal_quants : universal_quants)
       (var_decl : var_decl) : expr Rewriter.t =
     let univ_quants_list = universal_quants.univ_vars in
