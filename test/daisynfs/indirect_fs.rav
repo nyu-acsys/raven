@@ -1085,7 +1085,7 @@ module IndFs[O: InodeContent] {
           off <= n && n < end ==> dat(st, idx_from_flat(n)) == zero_block()
           with {
           if (off <= n && n < end) {
-            from_flat_valid(n);
+            from_flat_siblings(off, n);
           }
         }
       }

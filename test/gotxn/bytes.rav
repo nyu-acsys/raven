@@ -9,7 +9,7 @@ module Bytes {
   field bytes: Seq[Int]
 
   // n copies of b: C.repeat.
-  func repeat(b: Int, n: Int) returns (s: Seq[Int])
+  opaque func repeat(b: Int, n: Int) returns (s: Seq[Int])
     ensures Seq.length(s) == (n <= 0 ? 0 : n)
     ensures forall i: Int :: {s[i]} 0 <= i && i < n ==> s[i] == b
     decreases n

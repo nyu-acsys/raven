@@ -89,6 +89,16 @@ module IndirectPos {
   {
   }
 
+  // The addresses whose data indices have the same parent as n0's, the first of them.
+  lemma from_flat_siblings(n0: Int, n: Int)
+    requires 0 <= n0 && n0 <= n && n < n0 + 512 && n0 < config_total
+    requires idx_from_flat(n0).off.ilevel > 0 && idx_from_flat(n0).off.j % 512 == 0
+    ensures n < config_total && idx_valid(idx_from_flat(n)) && is_data(idx_from_flat(n))
+    ensures idx_from_flat(n).k == idx_from_flat(n0).k
+    ensures off_parent(idx_from_flat(n).off) == off_parent(idx_from_flat(n0).off)
+  {
+  }
+
   lemma from_to_flat_id(n: Int)
     requires 0 <= n && n < config_total
     ensures flat(idx_from_flat(n)) == n

@@ -174,7 +174,7 @@ module MemDirEntries {
     unfold mem_dirents(ds, t, h, n, st, s)[ghost val c := c, ghost val i := i];
     enc_len(s);
     val c1: Ref := ds.file;
-    val b: Ref := FileCursor.advance_to(c1, tx, k / 64 * 4096);
+    val b: Ref := FileCursor.advance_to(c1, tx, blk_off(k));
     ghost val x: Seq[Int] := b.Bytes.bytes;
     ent_in_block(s, k, x);
     ino := IntEncoding.uint64_get(b, k % 64 * dirent_sz + path_len);
@@ -196,7 +196,7 @@ module MemDirEntries {
     unfold mem_dirents(ds, t, h, n, st, s)[ghost val c := c, ghost val i := i];
     enc_len(s);
     val c1: Ref := ds.file;
-    val b: Ref := FileCursor.advance_to(c1, tx, k / 64 * 4096);
+    val b: Ref := FileCursor.advance_to(c1, tx, blk_off(k));
     ghost val x: Seq[Int] := b.Bytes.bytes;
     ent_in_block(s, k, x);
     name := Bytes.new_bytes(path_len);
@@ -420,7 +420,7 @@ module MemDirEntries {
     enc_len(s);
     enc_ent_ok(e);
     val c1: Ref := ds.file;
-    val b: Ref := FileCursor.advance_to(c1, tx, k / 64 * 4096);
+    val b: Ref := FileCursor.advance_to(c1, tx, blk_off(k));
     ghost val x: Seq[Int] := b.Bytes.bytes;
     ent_in_block(s, k, x);
     val padded: Ref := Paths.padded_pathc(bs);
@@ -453,7 +453,7 @@ module MemDirEntries {
     FsKinds.super_size();
     enc_ent_ok(e);
     val c1: Ref := ds.file;
-    val b: Ref := FileCursor.advance_to(c1, tx, k / 64 * 4096);
+    val b: Ref := FileCursor.advance_to(c1, tx, blk_off(k));
     ghost val x: Seq[Int] := b.Bytes.bytes;
     ent_in_block(s, k, x);
     IntEncoding.uint64_put(0, k % 64 * dirent_sz + path_len, b);
