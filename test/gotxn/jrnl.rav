@@ -686,6 +686,24 @@ module JrnlRes[K: KindSchema] : WalClient {
     { o: Int :: 0 <= pa[o] && pa[o] < d && dp[pa[o]].t <= c ? dp[pa[o]].t : fm[o] }
   }
 
+  // Going from the deposits below d - 1 to those below d changes the objects of d - 1;
+  // o is any object.
+  lemma crash_next(c: Int, d: Int, jvm: Map[Int, Int], jfm: Map[Int, Int],
+                   pa: Map[Int, Int], dp: Map[Int, Dep], pq: Set[Int], o: Int)
+    requires 0 < d
+    requires d - 1 in pq && in_dep(o, dp[d - 1]) ==> pa[o] == d - 1
+    requires pa[o] != -1 ==> pa[o] in pq && in_dep(o, dp[pa[o]])
+    ensures d - 1 in pq && dp[d - 1].t <= c ==>
+      (in_dep(o, dp[d - 1]) && 0 <= dp[d - 1].xi[o] ? dp[d - 1].m1[o] :
+       crash_vals(c, d - 1, jvm, pa, dp)[o]) == crash_vals(c, d, jvm, pa, dp)[o] &&
+      (in_dep(o, dp[d - 1]) && 0 <= dp[d - 1].xi[o] ? dp[d - 1].t :
+       crash_froms(c, d - 1, jfm, pa, dp)[o]) == crash_froms(c, d, jfm, pa, dp)[o]
+    ensures !(d - 1 in pq && dp[d - 1].t <= c) ==>
+      crash_vals(c, d - 1, jvm, pa, dp)[o] == crash_vals(c, d, jvm, pa, dp)[o] &&
+      crash_froms(c, d - 1, jfm, pa, dp)[o] == crash_froms(c, d, jfm, pa, dp)[o]
+  {
+  }
+
   lemma settle_upto(c: Int, sn: Int, jvm: Map[Int, Int], jfm: Map[Int, Int],
                     pa: Map[Int, Int], dp: Map[Int, Dep], pq: Set[Int], d: Int)
     requires 0 <= d
@@ -713,13 +731,17 @@ module JrnlRes[K: KindSchema] : WalClient {
           (in_dep(o, r) && 0 <= r.xi[o] ? r.m1[o] : vm[o]) == crash_vals(c, d, jvm, pa, dp)[o] &&
           (in_dep(o, r) && 0 <= r.xi[o] ? r.t : fm[o]) == crash_froms(c, d, jfm, pa, dp)[o]
         with {
-          assert obj(o) && pa[o] != -1 ==> pa[o] in pq && in_dep(o, dp[pa[o]]);
+          if (obj(o)) {
+            crash_next(c, d, jvm, jfm, pa, dp, pq, o);
+          }
         }
       } else {
         assert forall o: Int :: {loc(o)} obj(o) ==>
           vm[o] == crash_vals(c, d, jvm, pa, dp)[o] && fm[o] == crash_froms(c, d, jfm, pa, dp)[o]
         with {
-          assert obj(o) && pa[o] != -1 ==> pa[o] in pq && in_dep(o, dp[pa[o]]);
+          if (obj(o)) {
+            crash_next(c, d, jvm, jfm, pa, dp, pq, o);
+          }
         }
       }
     }
