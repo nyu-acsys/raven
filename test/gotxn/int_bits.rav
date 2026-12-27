@@ -37,6 +37,28 @@ module IntBits {
     }
   }
 
+  lemma pow_le(a: Int, b: Int)
+    requires 0 <= a && a <= b
+    ensures pow(a) <= pow(b)
+  {
+    pow_add(a, b - a);
+    mul_le(1, pow(b - a), pow(a));
+  }
+
+  lemma pow_64()
+    ensures pow(64) == 18446744073709551616
+  {
+    pow_zero();
+    pow_step(1);
+    pow_step(2);
+    pow_step(3);
+    pow_step(4);
+    pow_add(4, 4);
+    pow_add(8, 8);
+    pow_add(16, 16);
+    pow_add(32, 32);
+  }
+
   // Division is determined by quotient and remainder.
   lemma div_unique(x: Int, d: Int, q: Int, r: Int)
     requires 0 < d && 0 <= r && r < d && x == d * q + r
@@ -101,6 +123,35 @@ module IntBits {
   {
     put_shift(b, off, k, v);
     div_unique(put(b, off, k, v) / pow(off), pow(k), b / pow(off) / pow(k), v);
+  }
+
+  // Replacing bits within the first n keeps b within them.
+  lemma put_lt(b: Int, off: Int, k: Int, v: Int, n: Int)
+    requires 0 <= off && 0 <= k && off + k <= n && 0 <= b && b < pow(n)
+    requires 0 <= v && v < pow(k)
+    ensures 0 <= put(b, off, k, v) && put(b, off, k, v) < pow(n)
+  {
+    val p: Int := pow(off);
+    val q: Int := pow(k);
+    val m: Int := pow(n - off - k);
+    val h: Int := b / p / q;
+    pow_add(off, k);
+    pow_add(off + k, n - off - k);
+    assert pow(n) == p * q * m;
+    div_div(b, p, q);
+    assert b == p * q * h + b % (p * q);
+    assert 0 <= h;
+    if (m <= h) {
+      mul_le(m, h, p * q);
+    }
+    mul_le(h + 1, m, q);
+    assert q * h + v + 1 <= q * m;
+    mul_le(q * h + v + 1, q * m, p);
+    val x: Int := put(b, off, k, v);
+    put_shift(b, off, k, v);
+    assert x == p * (q * h + v) + x % p;
+    mul_le(0, q * h, 1);
+    mul_le(0, q * h + v, p);
   }
 
   // The bits after those replaced.

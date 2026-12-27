@@ -55,11 +55,12 @@ module Wal {
 
   // crashes wal_crash()
   proc write(v0: Int, v1: Int, implicit ghost s0: Int, implicit ghost s1: Int)
-    requires wal()
+    requires wal() && is_block(v0) && is_block(v1)
     ensures wal()
     atomic requires contents(s0, s1)
     atomic ensures contents(v0, v1)
   {
+    u64_block(1);
     Disk.write(log0, v0);
     assert wal_crash();
     Disk.write(log1, v1);
@@ -108,6 +109,8 @@ module Wal {
     requires wal() && contents(1, 2)
     ensures wal() && contents(3, 4)
   {
+    u64_block(3);
+    u64_block(4);
     write(3, 4);
   }
 

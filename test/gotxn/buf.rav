@@ -27,7 +27,7 @@ interface BlockObjects {
 
   func blkof(o: Int) returns (b: Int)
 
-  // A valid object: in a valid block, at a multiple of the block's kind.
+  // A valid object: in a valid block, at a multiple of the block's kind, and within it.
   func obj(o: Int) returns (r: Bool)
 
   // Object o's value in the block value b.
@@ -45,13 +45,14 @@ interface BlockObjects {
   auto lemma obj_kind()
     ensures forall o: Int :: {kind(blkof(o))} obj(o) ==> 1 <= kind(blkof(o)) && kind(blkof(o)) <= nbits
 
-  // A valid block of a kind has an object at each multiple of the kind.
+  // A valid block of a kind has an object at each multiple of the kind that leaves room
+  // for it.
   auto lemma obj_flat()
     ensures forall blkno: Int, off: Int :: {obj(flat(blkno, off))}
       0 <= off && off < nbits ==>
         obj(flat(blkno, off)) ==
           (WalSpec.valid(blkno) && 1 <= kind(blkno) && kind(blkno) <= nbits &&
-           off % kind(blkno) == 0)
+           off % kind(blkno) == 0 && off + kind(blkno) <= nbits)
 
   auto lemma blk_flat()
     ensures forall blkno: Int, off: Int :: {flat(blkno, off)}
@@ -77,6 +78,16 @@ interface BlockObjects {
     ensures forall b: Int, o: Int, v: Int :: {put(b, o, v)}
       obj(o) && kind(blkof(o)) == nbits && fits(v, o) ==> put(b, o, v) == v
 
+  // Installing an object keeps the size of the block.
+  auto lemma put_block()
+    ensures forall b: Int, o: Int, v: Int :: {Disk.is_block(put(b, o, v))}
+      obj(o) && fits(v, o) && Disk.is_block(b) ==> Disk.is_block(put(b, o, v))
+
+  // An object of a whole block has the values of a block.
+  auto lemma whole_fits()
+    ensures forall o: Int, v: Int :: {fits(v, o)}
+      obj(o) && kind(blkof(o)) == nbits && fits(v, o) ==> Disk.is_block(v)
+
   // A bit object is 0 or 1.
   auto lemma bit_fits()
     ensures forall v: Int, o: Int :: {fits(v, o)}
@@ -97,7 +108,7 @@ module Objs[K: KindSchema] : BlockObjects {
 
   opaque func obj(o: Int) returns (r: Bool) {
     WalSpec.valid(o / nbits) && 1 <= kind(o / nbits) && kind(o / nbits) <= nbits &&
-    o % nbits % kind(o / nbits) == 0
+    o % nbits % kind(o / nbits) == 0 && o % nbits + kind(o / nbits) <= nbits
   }
 
   opaque func get(b: Int, o: Int) returns (v: Int) {
@@ -222,6 +233,35 @@ module Objs[K: KindSchema] : BlockObjects {
 
   auto lemma put_whole() {
     reveal put;
+    reveal blkof;
+  }
+
+  lemma put_fits(b: Int, o: Int, v: Int)
+    requires obj(o) && fits(v, o) && Disk.is_block(b)
+    ensures Disk.is_block(put(b, o, v))
+  {
+    reveal obj;
+    reveal put;
+    reveal fits;
+    val k: Int := kind(o / nbits);
+    IntBits.div_unique(v, IntBits.pow(k), 0, v);
+    if (k != nbits) {
+      IntBits.put_lt(b, o % nbits, k, v, nbits);
+    }
+  }
+
+  auto lemma put_block() {
+    assert forall b: Int, o: Int, v: Int :: {Disk.is_block(put(b, o, v))}
+      obj(o) && fits(v, o) && Disk.is_block(b) ==> Disk.is_block(put(b, o, v))
+    with {
+      if (obj(o) && fits(v, o) && Disk.is_block(b)) {
+        put_fits(b, o, v);
+      }
+    }
+  }
+
+  auto lemma whole_fits() {
+    reveal fits;
     reveal blkof;
   }
 

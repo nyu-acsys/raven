@@ -294,7 +294,7 @@ module WalLog[C: WalClient] {
   field mutable: Int where is_u64
   field need_flush: Bool
   field ma: Map[Int, Int] where are_u64
-  field mv: Map[Int, Int]
+  field mv: Map[Int, Int] where are_blocks
   field apos: Map[Int, Int]
   field disk_end: Int
   field shutdown: Bool
@@ -535,12 +535,14 @@ module WalLog[C: WalClient] {
                  ap: Map[Int, Int], k: Int, xa: Map[Int, Int], xv: Map[Int, Int])
     returns (me1: Int, ma1: Map[Int, Int], mv1: Map[Int, Int], ap1: Map[Int, Int],
              ghost xi: Map[Int, Int])
-    requires 0 <= ms && ms <= mu && mu <= me && 0 <= k && are_u64(ma)
+    requires 0 <= ms && ms <= mu && mu <= me && 0 <= k && are_u64(ma) && are_blocks(mv)
     requires forall i: Int :: {xa[i]} 0 <= i && i < k ==> valid(xa[i])
+    requires forall i: Int :: {xv[i]} 0 <= i && i < k ==> is_block(xv[i])
     requires latest(ap, ms, me, ma)
     requires forall a: Int :: {ap[a]} ap[a] == -1 || ms <= ap[a]
     requires forall p: Int :: {ma[p]} mu <= p && p < me ==> ap[ma[p]] == p
-    ensures me <= me1 && me1 <= me + k && last_ix(k, xa, xi) && are_u64(ma1)
+    ensures me <= me1 && me1 <= me + k && last_ix(k, xa, xi)
+    ensures are_u64(ma1) && are_blocks(mv1)
     ensures latest(ap1, ms, me1, ma1)
     ensures forall a: Int :: {ap1[a]} ap1[a] == -1 || ms <= ap1[a]
     ensures forall p: Int :: {ma1[p]} mu <= p && p < me1 ==> ap1[ma1[p]] == p
@@ -559,7 +561,7 @@ module WalLog[C: WalClient] {
     var j: Int := 0;
     while (j < k)
       invariant 0 <= j && j <= k && me <= me1 && me1 <= me + j && last_ix(j, xa, xi)
-      invariant are_u64(ma1)
+      invariant are_u64(ma1) && are_blocks(mv1)
       invariant latest(ap, ms, me, ma)
       invariant latest(ap1, ms, me1, ma1)
       invariant forall a: Int :: {ap1[a]} ap1[a] == -1 || ms <= ap1[a]
@@ -776,6 +778,7 @@ module WalLog[C: WalClient] {
     returns (pos: Int, ok: Bool, ghost tid: Int, ghost d: Int)
     requires is_wal(w) && 0 <= k && C.append_pre(w, x, k, xa, xv)
     requires forall i: Int :: {xa[i]} 0 <= i && i < k ==> valid(xa[i])
+    requires forall i: Int :: {xv[i]} 0 <= i && i < k ==> is_block(xv[i])
     ensures ok
       ? txn_pos(w, tid, pos) && 0 <= d && own(w.ctoks, Keys.set({d})) &&
         C.append_post(w, x, tid, pos, d)
@@ -944,7 +947,7 @@ module WalLog[C: WalClient] {
   proc read_mem(w: Ref, a: Int, ghost x: C.A)
     returns (v: Int, ok: Bool)
     requires is_wal(w) && valid(a) && C.read_pre(w, x, a)
-    ensures C.read_post(w, x, a, v, ok)
+    ensures C.read_post(w, x, a, v, ok) && is_block(v)
     crashes C.read_crash(w, x, a)
     crashes with { C.read_pre_crash(w, x, a); }
   {
@@ -992,7 +995,7 @@ module WalLog[C: WalClient] {
   proc read_installed(w: Ref, a: Int, ghost x: C.A)
     returns (v: Int)
     requires is_wal(w) && valid(a) && C.installed_pre(w, x, a)
-    ensures C.installed_post(w, x, a, v)
+    ensures C.installed_post(w, x, a, v) && is_block(v)
     crashes C.installed_crash(w, x, a)
     crashes with { C.installed_pre_crash(w, x, a); }
   {
@@ -1092,7 +1095,8 @@ module WalLog[C: WalClient] {
     own(w.lde, de, 0.5) && own(w.lgst, lg(true, cm, de, mu, ma, mv), 0.5) &&
     own(w.circ, c, 0.2) && Circ.circ_inv(c) && Circ.start_lb(c, ms) &&
     (cm ? Circ.end_is(c, mu) && Circ.end_lb(c, mu) : Circ.end_is(c, de)) &&
-    de < mu && mu <= ms + logsz && is_u64(mu) && are_u64(ma)
+    de < mu && mu <= ms + logsz && is_u64(mu) && are_u64(ma) &&
+    are_blocks(mv)
   }
 
   // The logger's flushIfNeeded: ends the commit group if a flush is due.
@@ -1244,6 +1248,7 @@ module WalLog[C: WalClient] {
     own(w.istart, adv ? ie : ms, 0.5) && Circ.start_is(c, adv ? ie : ms) &&
     own(w.igst, ins(true, adv, ms, iq, ie, itx, ilp, ia, iv), 0.5) &&
     own(w.circ, c, 0.2) && Circ.circ_inv(c) && Circ.end_lb(c, ie) && ms <= iq && iq <= ie &&
+    are_blocks(iv) &&
     (adv ==> Circ.start_lb(c, ie))
   }
 

@@ -64,7 +64,7 @@ module Mirrored {
   import Locks.is_lockmap
 
   proc write(shards: Map[Int, Ref], a: Int, v: Int, implicit ghost s: Int)
-    requires is_lockmap(shards) && covered(a)
+    requires is_lockmap(shards) && covered(a) && is_block(v)
     atomic requires cell(a, s)
     atomic ensures cell(a, v)
   {

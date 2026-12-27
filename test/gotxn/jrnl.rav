@@ -989,7 +989,8 @@ module Obj[K: KindSchema] {
   proc read_pinned(w: Ref, b: Int, ghost pd: Map[Int, Int], ghost pf: Map[Int, Int])
     returns (r: Int)
     requires JWal.is_wal(w) && valid(b) && own(w.cpin, pin(pd, pf), 0.5)
-    ensures r == pd[b] && (exists pf1: Map[Int, Int] :: own(w.cpin, pin(pd, pf1), 0.5))
+    ensures r == pd[b] && is_block(r)
+    ensures exists pf1: Map[Int, Int] :: own(w.cpin, pin(pd, pf1), 0.5)
   {
     fold JrnlRes.read_pre(w, JrnlRes.bx(pd, pf, 0), b);
     var ok: Bool;
@@ -1027,6 +1028,7 @@ module Obj[K: KindSchema] {
                       pd: Map[Int, Int]) {
     0 <= bk &&
     (forall m: Int :: {bxa[m]} 0 <= m && m < bk ==> bxi[bxa[m]] == m && valid(bxa[m])) &&
+    (forall m: Int :: {bxv[m]} 0 <= m && m < bk ==> is_block(bxv[m])) &&
     (forall o: Int :: {in_txn(o, i, axa, axi)}
        in_txn(o, i, axa, axi) ==> in_txn(blkof(o), bk, bxa, bxi)) &&
     (forall m: Int, o: Int :: {get(bxv[m], o)}

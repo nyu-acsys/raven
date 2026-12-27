@@ -1,12 +1,32 @@
 // The disk model: synchronous, with physically atomic block reads and writes.
 
+include "int_bits.rav"
+
 module Disk {
   module C = Library.Cells[()]
 
   // One durable location per address.
   inline func loc(a: Int) returns (r: Ref) { C.loc((), a) }
 
-  durable field blk: Int
+  // The values of a block, 4096 bytes read as a natural.
+  func is_block(v: Int) returns (r: Bool) {
+    0 <= v && v < IntBits.pow(32768)
+  }
+
+  func are_blocks(m: Map[Int, Int]) returns (r: Bool) {
+    forall i: Int :: {m[i]} is_block(m[i])
+  }
+
+  // A uint64 followed by zeros.
+  lemma u64_block(x: Int)
+    requires 0 <= x && x < 18446744073709551616
+    ensures is_block(x)
+  {
+    IntBits.pow_64();
+    IntBits.pow_le(64, 32768);
+  }
+
+  durable field blk: Int where is_block
 
   // A disk of zeros. A block's value 0 stands for 4096 zero bytes.
   inline pred zeros() {
@@ -23,7 +43,7 @@ module Disk {
 
   // Physically atomic block writes: the disk model's assumption.
   atomic proc write(a: Int, v: Int)
-    requires exists w: Int :: own(loc(a).blk, w)
+    requires is_block(v) && (exists w: Int :: own(loc(a).blk, w))
     ensures own(loc(a).blk, v)
   {
     loc(a).blk := v;

@@ -20,7 +20,7 @@ module Toy {
   // The slot: 0 free, 3 claimed by a committer, 1 registered, 4 taken by the logger,
   // 2 durable. The committer keeps a quarter of gx and half of tok until it is done.
   field st: Int
-  field staged: Int
+  field staged: Int where is_block
   ghost field gx: Int
   ghost field gd: Bool
   ghost field tok: AtomicToken<commit_wait>
@@ -47,7 +47,7 @@ module Toy {
   }
 
   proc commit_wait(w: Ref, x: Int, implicit ghost v: Int)
-    requires log_inv(w)
+    requires log_inv(w) && is_block(x)
     atomic requires val_is(v)
     atomic ensures val_is(x)
   {
@@ -124,7 +124,7 @@ module Toy {
 
   // The client: its value is the old or the new one at a crash.
   proc client(w: Ref, x: Int, v: Int)
-    requires log_inv(w) && val_is(v)
+    requires log_inv(w) && val_is(v) && is_block(x)
     ensures val_is(x)
     crashes exists u: Int :: val_is(u) && (u == v || u == x)
   {
@@ -151,7 +151,7 @@ module J {
   }
 
   proc commit(w: Ref, x: Int, implicit ghost v: Int)
-    requires Toy.log_inv(w) && j_inv(w) && jval(v)
+    requires Toy.log_inv(w) && j_inv(w) && jval(v) && is_block(x)
     ensures jval(x)
     crashes exists u: Int :: jval(u) && (u == v || u == x)
   {

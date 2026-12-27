@@ -59,7 +59,7 @@ module Locked {
 
   // crashes true
   proc locked_write(l: Ref, v0: Int, v1: Int, implicit ghost s0: Int, implicit ghost s1: Int)
-    requires lock_inv(l)
+    requires lock_inv(l) && Disk.is_block(v0) && Disk.is_block(v1)
     ensures lock_inv(l)
     atomic requires contents(s0, s1)
     atomic ensures contents(v0, v1)

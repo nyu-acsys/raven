@@ -12,11 +12,10 @@
 // handle: the logger's and installer's tokens and their monotone counters, which recovery
 // allocates afresh.
 //
-// The end and the addresses are uint64s, 64 bits each in the header block. Not modeled:
-// the size of a block.
+// The end and the addresses are uint64s, 64 bits each in the header block; the start's
+// block is the start itself, a uint64 followed by zeros.
 
 include "disk.rav"
-include "int_bits.rav"
 
 module Circ {
   import Disk._
@@ -66,18 +65,29 @@ module Circ {
     { i: Int :: IntBits.get(b, 64 * (i + 1), 64) }
   }
 
-  lemma pow_64()
-    ensures IntBits.pow(64) == 18446744073709551616
+  lemma words_lt(e: Int, da: Map[Int, Int], n: Int)
+    requires 0 <= n && is_u64(e) && are_u64(da)
+    ensures 0 <= hdr1_words(e, da, n) && hdr1_words(e, da, n) < IntBits.pow(64 * (n + 1))
+    decreases n
   {
-    IntBits.pow_zero();
-    IntBits.pow_step(1);
-    IntBits.pow_step(2);
-    IntBits.pow_step(3);
-    IntBits.pow_step(4);
-    IntBits.pow_add(4, 4);
-    IntBits.pow_add(8, 8);
-    IntBits.pow_add(16, 16);
-    IntBits.pow_add(32, 32);
+    IntBits.pow_64();
+    reveal hdr1_words;
+    if (n == 0) {
+      IntBits.put_lt(0, 0, 64, e, 64);
+    } else {
+      words_lt(e, da, n - 1);
+      IntBits.pow_le(64 * n, 64 * (n + 1));
+      IntBits.put_lt(hdr1_words(e, da, n - 1), 64 * n, 64, da[n - 1], 64 * (n + 1));
+    }
+  }
+
+  // The header fits in a block.
+  lemma hdr1_block(e: Int, da: Map[Int, Int])
+    requires is_u64(e) && are_u64(da)
+    ensures is_block(hdr1_enc(e, da))
+  {
+    reveal hdr1_enc;
+    words_lt(e, da, logsz);
   }
 
   lemma words_dec(e: Int, da: Map[Int, Int], n: Int, i: Int)
@@ -85,7 +95,7 @@ module Circ {
     ensures IntBits.get(hdr1_words(e, da, n), 64 * i, 64) == (i == 0 ? e : da[i - 1])
     decreases n
   {
-    pow_64();
+    IntBits.pow_64();
     reveal hdr1_words;
     if (n == 0) {
       IntBits.get_put_same(0, 0, 64, e);
@@ -124,7 +134,7 @@ module Circ {
   {
     reveal hdr1_end;
     reveal hdr1_addrs;
-    pow_64();
+    IntBits.pow_64();
   }
 
   // The end in a header of zero bytes.
@@ -262,7 +272,7 @@ module Circ {
               implicit ghost as: Map[Int, Int], implicit ghost vs: Map[Int, Int])
     requires circ_inv(c) && end_is(c, e) && start_lb(c, s0)
     requires 0 <= n && e + n <= s0 + logsz
-    requires is_u64(e + n) && are_u64(xa)
+    requires is_u64(e + n) && are_u64(xa) && are_blocks(xv)
     ensures end_is(c, e + n)
     atomic requires circ_state(s, e1, as, vs)
     atomic ensures circ_state(s, e1 + n, ext(as, e1, n, xa), ext(vs, e1, n, xv))
@@ -300,6 +310,7 @@ module Circ {
     val d: Map[Int, Int] := c.daddrs;
     val b: Int := hdr1_enc(e + n, d);
     hdr1_dec(e + n, d);
+    hdr1_block(e + n, d);
     unfold circ_inv(c);
     ghost var s2: Int;
     ghost var e2: Int;
@@ -329,7 +340,9 @@ module Circ {
     atomic ensures circ_state(ns, e, as, vs)
   {
     ghost val phi := bindAU();
-    unfold circ_inv(c);
+    unfold circ_inv(c)[ghost val b := b];
+    hdr1_u64(b);
+    u64_block(ns);
     ghost var s2: Int;
     ghost var e2: Int;
     ghost var as2: Map[Int, Int];
@@ -375,7 +388,7 @@ module Circ {
       start_lb(c, s)
     ensures circ_state(s, e, as, vs)
     ensures s1 == s && e1 == e && s <= e && e <= s + logsz
-    ensures is_u64(e1) && are_u64(xa)
+    ensures is_u64(e1) && are_u64(xa) && are_blocks(xv)
     ensures forall p: Int :: s <= p && p < e ==> xa[p] == as[p] && xv[p] == vs[p]
     crashes circ_crash() && circ_state(s, e, as, vs)
   {
@@ -390,9 +403,11 @@ module Circ {
     r1 :| val_slots(r1);
     unfold val_slots(r1);
     xa := { q: Int :: 0 };
+    xv := { q: Int :: 0 };
     var p: Int := s1;
     while (p < e1)
       invariant s1 <= p && p <= e1 && are_u64(da) && are_u64(xa)
+      invariant are_blocks(xv)
       invariant forall i: Int :: 0 <= i && i < logsz ==> own(loc(lstart + i).blk, r1[i])
       invariant forall q: Int :: s1 <= q && q < p ==> xa[q] == da[slot(q)] && xv[q] == r1[slot(q)]
       crashes val_slots(r1)
