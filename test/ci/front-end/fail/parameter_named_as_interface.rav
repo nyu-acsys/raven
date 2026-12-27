@@ -1,0 +1,15 @@
+interface K {
+  func c() returns (r: Int)
+}
+
+module Good : K {
+  func c() returns (r: Int) { 1 }
+}
+
+module Bad {
+  func c() returns (r: Int) { 0 }
+}
+
+module Pair[K: K, L: K] { }
+
+module P = Pair[Good, Bad]

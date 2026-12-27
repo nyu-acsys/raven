@@ -90,11 +90,16 @@
     ("does not implement interface Echo[Int]").
 
 18 nov, 2026:
-- [ ] Investigate a symbol-resolution cache result that differs from an uncached
+- [x] Investigate a symbol-resolution cache result that differs from an uncached
     lookup in `test/ci/front-end/merge_inherited_members.rav`: `K`, both an
     interface and a functor parameter (`module P[K: K]`), resolves differently
     when looked up through `scope_cache`. The test passes; check whether the cache
     can return a stale result here and whether some other program observes it.
+    It did: adding a symbol cached lookups made before the symbol was in scope. This
+    hid that a parameter's interface was resolved to a parameter of the same name.
+- [ ] Resolve the interface of a nested module of the same name outside the module:
+    `module M { module Lib : Lib { type T = Int } }` with a top-level `interface Lib`
+    fails with "Type T was already defined in interface M.Lib".
 
 10 nov, 2026:
 - [x] Handle explicit quantifier triggers that become invalid after expanding inline

@@ -1,0 +1,66 @@
+// A module parameter does not hide the interface of the same name in the module's header.
+
+interface K {
+  func c() returns (r: Int)
+}
+
+module One : K {
+  func c() returns (r: Int) { 1 }
+}
+
+module Two : K {
+  func c() returns (r: Int) { 2 }
+}
+
+interface J[K: K] {
+  func d() returns (r: Int) { K.c() }
+}
+
+module Empty[K: K] : J[K] { }
+
+module EmptyOne = Empty[One]
+
+lemma inherited()
+  ensures EmptyOne.d() == 1
+{ }
+
+module Next[K: K] : K {
+  func c() returns (r: Int) { K.c() + 1 }
+}
+
+module NextOne = Next[One]
+module NextNextOne = Next[NextOne]
+
+lemma applied_twice()
+  ensures NextNextOne.c() == 3
+{ }
+
+module Pair[K: K, L: K] {
+  func sum() returns (r: Int) { K.c() + 10 * L.c() }
+}
+
+module OneTwo = Pair[One, Two]
+
+lemma distinct_arguments()
+  ensures OneTwo.sum() == 21
+{ }
+
+module Outer {
+  interface I {
+    func e() returns (r: Int)
+  }
+}
+
+module Implementation : Outer.I {
+  func e() returns (r: Int) { 4 }
+}
+
+module Qualified[Outer: Outer.I] {
+  func f() returns (r: Int) { Outer.e() }
+}
+
+module QualifiedInstance = Qualified[Implementation]
+
+lemma qualified()
+  ensures QualifiedInstance.f() == 4
+{ }

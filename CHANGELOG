@@ -69,6 +69,7 @@ All notable changes to this project will be documented in this file.
 - Nested iterated separating conjunctions whose outer quantifier has no trigger no longer emit solver warnings about incomplete patterns.
 - Negating a name that starts with `in`, as in `!index`, no longer fails to parse as `!in`.
 - Existentials standing for a whole `Agree` or `Frac` value, as in `exists a: A :: own(x.f, a)`, no longer fail to type-check.
+- A module parameter can have the name of its interface, as in `module F[K: K]`.
 
 ## [1.8.0] - 2026-12-12
 

@@ -2784,6 +2784,14 @@ let resolve name : (QualIdent.t, 'a) t_ext =
         QualIdent.pr qual_ident);*)
   qual_ident
 
+(** Like [resolve_and_find], but looks [name] up outside the current module. *)
+let resolve_and_find_outside name : (QualIdent.t * Symbol.t, 'a) t_ext =
+ fun s ->
+  let _, resolved =
+    resolve_and_find name { s with state_table = SymbolTbl.exit s.state_table }
+  in
+  (s, resolved)
+
 let resolve_opt name : (QualIdent.t option, 'a) t_ext =
   let open Syntax in
   let+ result = resolve_and_find_opt name in

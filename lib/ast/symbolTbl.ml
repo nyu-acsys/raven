@@ -1224,19 +1224,6 @@ let add_symbol ?(scope : scope option = None) ~diagnostics symbol tbl =
       else scope
     in
 
-    (* A new local can affect cached resolutions only if its name was probed. *)
-    let preserves_cache =
-      match symbol with
-      | VarDef _ when appropriate_scope.scope_is_local ->
-          not
-            (Option.value_map
-               (Hashtbl.find tbl.tbl_local_reads symbol_ident)
-               ~default:false
-               ~f:(Int.equal !(tbl.tbl_generation)))
-      | _ -> false
-    in
-    if not preserves_cache then invalidate_caches tbl;
-
     let symbol_qual_ident = fully_qualify symbol_ident appropriate_scope tbl in
     (*Logs.debug (fun m ->
         m "SymbolTbl.add_symbol: symbol_qual_ident: %a" QualIdent.pr
@@ -1621,7 +1608,21 @@ let add_symbol ?(scope : scope option = None) ~diagnostics symbol tbl =
             tbl
         | _ -> tbl)
   in
-  add symbol tbl
+  (* A new local can affect cached resolutions only if its name was probed. *)
+  let preserves_cache =
+    match symbol with
+    | Module.VarDef _ when (Option.value scope ~default:tbl.tbl_curr).scope_is_local ->
+        not
+          (Option.value_map
+             (Hashtbl.find tbl.tbl_local_reads (Symbol.to_name symbol))
+             ~default:false
+             ~f:(Int.equal !(tbl.tbl_generation)))
+    | _ -> false
+  in
+  let added = add symbol tbl in
+  (* Afterwards, since [add] caches lookups that the new entry may change. *)
+  if not preserves_cache then invalidate_caches tbl;
+  added
 
 (** Update [symbol] in the current scope of [tbl]. Assumes that [symbol] is already
     present in this scope. Cached resolutions retain identities, not definitions. *)
