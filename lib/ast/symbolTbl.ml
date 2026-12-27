@@ -416,6 +416,12 @@ let rec resolve_candidates ?(canonical_aliases = false)
   (* Whether the resolution looks into a local scope, whose reads a cached result must
      have recorded (see [tbl_local_reads]). *)
   let local = ref false in
+  (* Behind its seal, only an instance is known by its own name, for its arguments. *)
+  let is_opaque_view name =
+    match Map.find tbl.tbl_sealed name with
+    | Some view -> (not implementation) || not (List.is_empty view.sealed_args)
+    | None -> false
+  in
   let rec go_forward symbolic inst_scopes scope subst ids =
     (* Logs.debug (fun m -> m "SymbolTbl.resolve.go_forward: scope: %a;\n tbl.tbl_path: %a;\n  ids1: [%a];\n entries: [%a]" 
       QualIdent.pr (get_scope_id scope) 
@@ -460,7 +466,7 @@ let rec resolve_candidates ?(canonical_aliases = false)
                       {
                         target;
                         substitution = [];
-                        is_alias = false;
+                        is_alias = canonical_aliases;
                         is_abstract = false;
                         permits_members = true;
                       }
@@ -520,9 +526,14 @@ let rec resolve_candidates ?(canonical_aliases = false)
                                (preserve_abstract_owners || has_unit_bindings subst_subst)
                           )
                        && (not is_abstract)
-                       && not (Map.mem tbl.tbl_sealed (fully_qualify first_id scope tbl))
-                  ->
-                    subst_subst
+                       && not (is_opaque_view (fully_qualify first_id scope tbl)) ->
+                    if implementation then
+                      (* Instances of its members are now reached through the target. *)
+                      let source = fully_qualify first_id scope tbl in
+                      let target = QualIdent.to_list target_qual_ident in
+                      List.map subst_subst ~f:(fun (member, instance) ->
+                          (QualIdent.requalify [ (source, target) ] member, instance))
+                    else subst_subst
                 | _ ->
                     ( target_qual_ident,
                       fully_qualify first_id scope tbl |> QualIdent.to_list )
@@ -1050,9 +1061,10 @@ let same_import_kind left right =
   | _ -> String.equal (Symbol.kind left) (Symbol.kind right)
 
 (** The symbol that [target] denotes, through aliases. *)
-let identity ?(preserve_abstract_owners = false) target tbl =
+let identity ?(preserve_abstract_owners = false) ?(implementation = false) target tbl =
   match
-    resolve_candidates ~canonical_aliases:true ~preserve_abstract_owners target tbl
+    resolve_candidates ~canonical_aliases:true ~preserve_abstract_owners ~implementation
+      target tbl
   with
   | Some [ (_, identity, _) ] -> identity
   | _ -> target

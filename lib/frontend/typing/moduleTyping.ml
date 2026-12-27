@@ -764,7 +764,8 @@ let rec check ?(pretyped = false) (m : Module.t) : Module.t t =
     let is_interface_member name =
       Map.mem symbols_to_check name || Set.mem inherited name
     in
-    Interfaces.check_renamed_fields ~is_interface_member ~mod_qual_ident mod_def
+    Interfaces.check_renamed_fields ~is_interface_member
+      ~is_inherited_module:(Set.mem inherited) ~mod_qual_ident mod_def
   in
 
   (* Rules that depend on the whole module. *)

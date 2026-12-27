@@ -66,3 +66,87 @@ module Renames[X: FieldOf, Y: FieldOf] : Two {
 module Own : Two {
   field a = b
 }
+
+// Nor may it make one the same as a field in a module of its interface.
+interface Nested {
+  field a: Int
+
+  module Inner {
+    field x: Int
+  }
+
+  module Cell[A: Library.Type] {
+    field v: Int
+  }
+
+  proc make() {
+    val e: Ref := new(a: 1, Inner.x: 2);
+  }
+}
+
+module RenamedToNested : Nested {
+  field a = Inner.x
+}
+
+module RenamedToInstance : Nested {
+  module C = Cell[Int]
+
+  field a = C.v
+}
+
+// A sealed module may rename a field, and offer a lemma that relies on it.
+interface Hiding {
+  field a: Int
+
+  lemma absurd(e: Ref)
+    requires own(e.a, 1) && own(e.Global.h, 2)
+    ensures false
+}
+
+module Hidden :> Hiding {
+  field a = Global.h
+
+  lemma absurd(e: Ref)
+    requires own(e.a, 1) && own(e.Global.h, 2)
+    ensures false
+  {}
+}
+
+module HiddenClient {
+  proc make()
+    ensures false
+  {
+    val e: Ref := new(Hidden.a: 1, Global.h: 2);
+    Hidden.absurd(e);
+  }
+}
+
+// So may a functor in a sealed module, for each of its arguments.
+interface CellOf[A: Library.Type] {
+  field v: Int
+}
+
+interface HasCells {
+  module Cells : CellOf
+}
+
+module IntCell[A: Library.Type] {
+  field f: Int
+}
+
+module HiddenCells :> HasCells {
+  module Cells[A: Library.Type] : CellOf {
+    module Inner = IntCell[A]
+
+    field v = Inner.f
+  }
+}
+
+module HiddenCellsClient {
+  module OfInt = HiddenCells.Cells[Int]
+  module Direct = IntCell[Int]
+
+  proc make() {
+    val e: Ref := new(OfInt.v: 1, Direct.f: 2);
+  }
+}

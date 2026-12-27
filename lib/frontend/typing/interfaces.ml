@@ -1181,9 +1181,11 @@ let inherit_member ~(m : Module.t) ~parent_status ~parent_is_interface parent_id
   | symbol -> annotate_error_msg symbol
 
 (** Checks that the module [mod_qual_ident] with members [mod_def] does not make two
-    fields of its interfaces, named by [is_interface_member], the same: code that knows
+    fields of its interfaces, named by [is_interface_member], the same, nor one of them
+    and a field in an inherited module, named by [is_inherited_module]: code that knows
     only the interfaces relies on their being different. *)
-let check_renamed_fields ~is_interface_member ~mod_qual_ident mod_def =
+let check_renamed_fields ~is_interface_member ~is_inherited_module ~mod_qual_ident mod_def
+    =
   let open Rewriter.Syntax in
   let field_def = function
     | Module.SymbolDef (FieldDef field) when is_interface_member field.field_name ->
@@ -1204,6 +1206,12 @@ let check_renamed_fields ~is_interface_member ~mod_qual_ident mod_def =
           (field, (Option.value field.field_alias ~default:name, field_type)))
     in
     let+ table = Rewriter.get_table in
+    List.iter fields ~f:(fun (field, (named, _)) ->
+        if
+          Option.is_some field.Module.field_alias
+          && FieldAliasing.may_be_nested table ~scope:mod_qual_ident
+               ~is_member:is_inherited_module named
+        then renamed_to_nested_field_error field.field_loc field.field_name);
     let check_against earlier ((field, named) as current) =
       List.iter (List.rev earlier) ~f:(fun (other, other_named) ->
           match FieldAliasing.relate table other_named named with

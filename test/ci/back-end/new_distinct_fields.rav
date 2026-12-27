@@ -73,3 +73,57 @@ module Client[X: Pair] {
     e := new(X.a: 1, X.b: 2);
   }
 }
+
+// So are those of the concrete modules in an interface.
+interface Nested {
+  field a: Int
+
+  module Tag1 : Library.Type {
+    rep type T = Int
+  }
+
+  module Tag2 : Library.Type {
+    rep type T = Int
+  }
+
+  module Cell[A: Library.Type] {
+    field v: Int
+  }
+}
+
+module NestedClient[X: Nested] {
+  module C1 = X.Cell[X.Tag1]
+  module C2 = X.Cell[X.Tag2]
+
+  proc make()
+    returns (e: Ref)
+    ensures own(e.X.a, 1) && own(e.C1.v, 2) && own(e.C2.v, 3)
+  {
+    e := new(X.a: 1, C1.v: 2, C2.v: 3);
+  }
+}
+
+// The fields that a sealed module declares are its own.
+interface CellOf[A: Library.Type] {
+  field v: Int
+}
+
+interface HasCells {
+  module Cells : CellOf
+}
+
+module Sealed :> HasCells {
+  module Cells[A: Library.Type] : CellOf {}
+}
+
+module SealedClient {
+  module Cell1 = Sealed.Cells[Int]
+  module Cell2 = Sealed.Cells[Bool]
+
+  proc make()
+    returns (e: Ref)
+    ensures own(e.Cell1.v, 1) && own(e.Cell2.v, 2) && own(e.AtInt.f, 3)
+  {
+    e := new(Cell1.v: 1, Cell2.v: 2, AtInt.f: 3);
+  }
+}

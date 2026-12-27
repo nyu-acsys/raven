@@ -43,6 +43,16 @@ let rec distinct_types table (left : Type.t) (right : Type.t) =
   | Map, Map | FinSet, FinSet | Prod, Prod -> distinct_args ()
   | _ -> true
 
+(** The name of the module or field that [name] denotes, also behind seals: a sealed
+    module can rename a field, and offer lemmas that rely on it. *)
+let canonical table name =
+  SymbolTbl.identity ~preserve_abstract_owners:true ~implementation:true name table
+
+(** The functor that [name] is an instance of, with its arguments. *)
+let origin table name =
+  SymbolTbl.application_origin name table
+  |> Option.map ~f:(fun (functor_, args) -> (canonical table functor_, args))
+
 let rec prefixes name =
   if QualIdent.is_qualified name then
     let parent = QualIdent.pop name in
@@ -59,7 +69,8 @@ type owner =
   | Interface of QualIdent.t
       (** In this interface, whose implementations can rename its fields. *)
 
-let owner table name =
+(* The members of an instance belong to whatever its functor does. *)
+let rec owner table name =
   let owner_at name =
     match SymbolTbl.module_binding name table with
     | Some ({ mod_inst_def = None; _ }, _) -> Some (Chosen name)
@@ -73,24 +84,47 @@ let owner table name =
         | _ -> None
         end
   in
-  List.find_map (name :: prefixes name) ~f:owner_at |> Option.value ~default:Declared
+  let rec go = function
+    | [] -> Declared
+    | name :: enclosing ->
+        begin match origin table name with
+        | Some (functor_, _) -> owner table functor_
+        | None ->
+            begin match owner_at name with Some owner -> owner | None -> go enclosing
+            end
+        end
+  in
+  go (name :: prefixes name)
 
 let is_generated name =
   let name = Ident.name (QualIdent.unqualify name) in
   List.exists [ ProgUtils.tp_mod_ident_prefix; ProgUtils.field_mod_ident_prefix ]
     ~f:(fun prefix -> String.is_prefix name ~prefix)
 
+(* An instance made in a functor, whose arguments in the functor's own instances are not
+   known. *)
+let is_unknown_instance table name =
+  String.is_prefix
+    (Ident.name (QualIdent.unqualify name))
+    ~prefix:ProgUtils.inst_mod_ident_prefix
+  && Option.is_none (origin table name)
+
 (** Whether the modules [left] and [right] differ in every instance. *)
 let rec distinct_modules table left right =
-  let canonical name = SymbolTbl.identity ~preserve_abstract_owners:true name table in
-  let left = canonical left and right = canonical right in
-  let is_abstract name =
-    match owner table name with Chosen _ -> true | Declared | Interface _ -> false
+  let left = canonical table left and right = canonical table right in
+  let may_be_equal =
+    match (owner table left, owner table right) with
+    (* An implementation cannot replace the concrete modules in its interface. *)
+    | Chosen left, Chosen right -> not (QualIdent.equal left right)
+    | Chosen _, _ | _, Chosen _ -> true
+    | (Declared | Interface _), (Declared | Interface _) -> false
   in
-  let origin name = SymbolTbl.application_origin name table in
-  (not (QualIdent.equal left right || is_abstract left || is_abstract right))
+  (not
+     (QualIdent.equal left right || may_be_equal
+     || is_unknown_instance table left
+     || is_unknown_instance table right))
   &&
-  match (origin left, origin right) with
+  match (origin table left, origin table right) with
   | Some (left, left_args), Some (right, right_args) ->
       if QualIdent.equal left right then
         match
@@ -134,6 +168,7 @@ let declared_within table scope name =
     || QualIdent.is_qualified name
        && (not (is_generated name))
        && Option.is_none (SymbolTbl.module_binding name table)
+       && Option.is_none (origin table name)
        && go (QualIdent.pop name)
   in
   go name
@@ -141,10 +176,10 @@ let declared_within table scope name =
 type relation = Same | Possibly_same | Distinct
 
 (** How the fields [left] and [right] relate, given with their expanded types. The fields
-    of one module are distinct, see [Interfaces.check_renamed_fields]. *)
+    of one module, and those of the concrete modules in it, are distinct, see
+    [Interfaces.check_renamed_fields]. *)
 let relate table (left, left_type) (right, right_type) =
-  let canonical name = SymbolTbl.identity ~preserve_abstract_owners:true name table in
-  let left = canonical left and right = canonical right in
+  let left = canonical table left and right = canonical table right in
   let module_of field =
     if QualIdent.is_qualified field then Some (QualIdent.pop field) else None
   in
@@ -163,7 +198,12 @@ let relate table (left, left_type) (right, right_type) =
         QualIdent.is_qualified parameter && is_within (QualIdent.pop parameter) right
     | Declared, Chosen parameter ->
         QualIdent.is_qualified parameter && is_within (QualIdent.pop parameter) left
-    | (Chosen _ | Interface _), _ | Declared, Interface _ -> false
+    | Chosen left_owner, Chosen right_owner | Interface left_owner, Interface right_owner
+      ->
+        QualIdent.equal left_owner right_owner && distinct_declarations table left right
+    | Chosen _, Interface _ | Interface _, (Declared | Chosen _) | Declared, Interface _
+      ->
+        false
   in
   if QualIdent.equal left right then Same
   else if
@@ -172,6 +212,30 @@ let relate table (left, left_type) (right, right_type) =
     || distinct_owners ()
   then Distinct
   else Possibly_same
+
+(** Whether the field [name] is, or may be chosen to be, one in a member of the module
+    [scope] that satisfies [is_member]. *)
+let may_be_nested table ~scope ~is_member name =
+  let name = canonical table name in
+  let rec is_nested name =
+    match origin table name with
+    | Some (functor_, _) -> is_nested functor_
+    | None ->
+        QualIdent.is_qualified name
+        &&
+        let parent = QualIdent.pop name in
+        if QualIdent.equal parent scope then is_member (QualIdent.unqualify name)
+        else is_nested parent
+  in
+  QualIdent.is_qualified name
+  &&
+  let module_ = QualIdent.pop name in
+  is_nested module_
+  ||
+  match owner table module_ with
+  (* An implementation can choose an abstract member, but not a parameter. *)
+  | Chosen chosen -> Option.is_some (SymbolTbl.module_binding chosen table)
+  | Declared | Interface _ -> false
 
 (** The first two of [fields] that may be the same, in order, with how they relate. *)
 let find_overlap table fields =

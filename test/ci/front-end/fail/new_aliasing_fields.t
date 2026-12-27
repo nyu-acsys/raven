@@ -27,4 +27,20 @@
   67 |   field a = b
          ^^^^^^^^^^^
   Type Error: Field a may be the same field as b, but different fields of an interface must stay different.
+  [Error] File "./new_aliasing_fields.rav", line 88, columns 2-19:
+  88 |   field a = Inner.x
+         ^^^^^^^^^^^^^^^^^
+  Type Error: Field a may be the same field as one in a module of the interface, but different fields of an interface must stay different.
+  [Error] File "./new_aliasing_fields.rav", line 94, columns 2-15:
+  94 |   field a = C.v
+         ^^^^^^^^^^^^^
+  Type Error: Field a may be the same field as one in a module of the interface, but different fields of an interface must stay different.
+  [Error] File "./new_aliasing_fields.rav", line 119, columns 42-43:
+  119 |     val e: Ref := new(Hidden.a: 1, Global.h: 2);
+                                                  ^
+  Type Error: Field Global.h is initialized twice in this `new`.
+  [Error] File "./new_aliasing_fields.rav", line 150, columns 41-42:
+  150 |     val e: Ref := new(OfInt.v: 1, Direct.f: 2);
+                                                 ^
+  Type Error: Field IntCell[Int].f may be the same field as HiddenCells.Cells[Int].v, which this `new` also initializes.
   [1]

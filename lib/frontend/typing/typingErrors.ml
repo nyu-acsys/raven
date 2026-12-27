@@ -270,6 +270,13 @@ let renamed_fields_error loc field other =
          interface must stay different"
        field other)
 
+let renamed_to_nested_field_error loc field =
+  Error.type_error loc
+    (Printf.sprintf
+       !"Field %{Ident} may be the same field as one in a module of the interface, but \
+         different fields of an interface must stay different"
+       field)
+
 let expected_field_identifier_error loc = Error.type_error loc "Expected field identifier"
 
 let field_identifier_mismatch_error loc kind field =
