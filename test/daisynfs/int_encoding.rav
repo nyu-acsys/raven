@@ -2,7 +2,7 @@
 // implemented by dafny_go/encoding, the marshaling of uint64 sequences (Marshal), and
 // byte slice helpers (ByteHelpers).
 //
-// Assumed, as in DaisyNFS: the encoding functions and their laws.
+// DaisyNFS assumes the encoding functions and their laws; here they are defined and proved.
 
 include "../gotxn/jrnl_spec.rav"
 
@@ -24,49 +24,159 @@ module IntEncoding {
   val u64_bytes: Int = 8
   val u32_bytes: Int = 4
 
-  free func le_enc64(x: Int) returns (bs: Seq[Int])
-  free func le_dec64(bs: Seq[Int]) returns (x: Int)
+  // The four bytes of x % 2^32, the lowest first.
+  opaque func le_enc32(x: Int) returns (bs: Seq[Int])
+  {
+    [x % 256, x / 256 % 256, x / 65536 % 256, x / 16777216 % 256]
+  }
 
-  free auto lemma le_enc64_bytes()
+  // The digits are reduced so that the result is a uint32 for any bs.
+  opaque func le_dec32(bs: Seq[Int]) returns (x: Int)
+  {
+    bs[0] % 256 + 256 * (bs[1] % 256) + 65536 * (bs[2] % 256) + 16777216 * (bs[3] % 256)
+  }
+
+  auto lemma le_enc32_bytes()
+    ensures forall x: Int :: {le_enc32(x)}
+      Seq.length(le_enc32(x)) == u32_bytes && is_bytes(le_enc32(x))
+  {
+    reveal le_enc32;
+  }
+
+  auto lemma le_dec32_u32()
+    ensures forall bs: Seq[Int] :: {le_dec32(bs)} is_u32(le_dec32(bs))
+  {
+    reveal le_dec32;
+  }
+
+  auto lemma lemma_le_enc_dec32()
+    ensures forall x: Int :: {le_dec32(le_enc32(x))}
+      is_u32(x) ==> le_dec32(le_enc32(x)) == x
+  {
+    reveal le_enc32;
+    reveal le_dec32;
+  }
+
+  // The digits of a number to the base 256.
+  lemma digits32(a: Int, b: Int, c: Int, d: Int)
+    requires 0 <= a && a < 256 && 0 <= b && b < 256
+    requires 0 <= c && c < 256 && 0 <= d && d < 256
+    ensures (a + 256 * b + 65536 * c + 16777216 * d) % 256 == a
+    ensures (a + 256 * b + 65536 * c + 16777216 * d) / 256 % 256 == b
+    ensures (a + 256 * b + 65536 * c + 16777216 * d) / 65536 % 256 == c
+    ensures (a + 256 * b + 65536 * c + 16777216 * d) / 16777216 % 256 == d
+  {
+    val x: Int := a + 256 * b + 65536 * c + 16777216 * d;
+    assert x / 256 == b + 256 * c + 65536 * d;
+    assert x / 65536 == c + 256 * d;
+    assert x / 16777216 == d;
+  }
+
+  // The value of four bytes.
+  lemma dec32_bytes(bs: Seq[Int])
+    requires Seq.length(bs) == u32_bytes && is_bytes(bs)
+    ensures le_dec32(bs) == bs[0] + 256 * bs[1] + 65536 * bs[2] + 16777216 * bs[3]
+  {
+    reveal le_dec32;
+  }
+
+  lemma lemma_le_dec_enc32(bs: Seq[Int])
+    requires Seq.length(bs) == u32_bytes && is_bytes(bs)
+    ensures le_enc32(le_dec32(bs)) == bs
+  {
+    dec32_bytes(bs);
+    digits32(bs[0], bs[1], bs[2], bs[3]);
+    val x: Int := le_dec32(bs);
+    assert x % 256 == bs[0] && x / 256 % 256 == bs[1];
+    assert x / 65536 % 256 == bs[2] && x / 16777216 % 256 == bs[3];
+    reveal le_enc32;
+    assert le_enc32(x) == [bs[0], bs[1], bs[2], bs[3]];
+  }
+
+  lemma lemma_enc_32_0()
+    ensures le_enc32(0) == repeat(0, 4)
+  {
+    reveal le_enc32;
+  }
+
+  // The lower half of x, then the upper half.
+  opaque func le_enc64(x: Int) returns (bs: Seq[Int])
+  {
+    le_enc32(x % 4294967296) ++ le_enc32(x / 4294967296)
+  }
+
+  opaque func le_dec64(bs: Seq[Int]) returns (x: Int)
+  {
+    le_dec32(bs[..4]) + 4294967296 * le_dec32(bs[4..])
+  }
+
+  auto lemma le_enc64_bytes()
     ensures forall x: Int :: {le_enc64(x)}
       Seq.length(le_enc64(x)) == u64_bytes && is_bytes(le_enc64(x))
+  {
+    reveal le_enc64;
+  }
 
-  free auto lemma le_dec64_u64()
+  auto lemma le_dec64_u64()
     ensures forall bs: Seq[Int] :: {le_dec64(bs)} is_u64(le_dec64(bs))
+  {
+    reveal le_dec64;
+  }
 
-  free auto lemma lemma_le_enc_dec64()
+  lemma enc_dec64(x: Int)
+    requires is_u64(x)
+    ensures le_dec64(le_enc64(x)) == x
+  {
+    reveal le_enc64;
+    reveal le_dec64;
+    assert le_enc64(x)[..4] == le_enc32(x % 4294967296);
+    assert le_enc64(x)[4..] == le_enc32(x / 4294967296);
+  }
+
+  auto lemma lemma_le_enc_dec64()
     ensures forall x: Int :: {le_dec64(le_enc64(x))}
       is_u64(x) ==> le_dec64(le_enc64(x)) == x
+  {
+    assert forall x: Int :: {le_dec64(le_enc64(x))}
+      is_u64(x) ==> le_dec64(le_enc64(x)) == x
+    with {
+      if (is_u64(x)) { enc_dec64(x); }
+    }
+  }
 
-  free auto lemma lemma_le_dec_enc64()
+  lemma dec_enc64(bs: Seq[Int])
+    requires Seq.length(bs) == u64_bytes && is_bytes(bs)
+    ensures le_enc64(le_dec64(bs)) == bs
+  {
+    reveal le_enc64;
+    reveal le_dec64;
+    lemma_le_dec_enc32(bs[..4]);
+    lemma_le_dec_enc32(bs[4..]);
+  }
+
+  auto lemma lemma_le_dec_enc64()
     ensures forall bs: Seq[Int] :: {le_enc64(le_dec64(bs))}
       Seq.length(bs) == u64_bytes && is_bytes(bs) ==> le_enc64(le_dec64(bs)) == bs
+  {
+    assert forall bs: Seq[Int] :: {le_enc64(le_dec64(bs))}
+      Seq.length(bs) == u64_bytes && is_bytes(bs) ==> le_enc64(le_dec64(bs)) == bs
+    with {
+      if (Seq.length(bs) == u64_bytes && is_bytes(bs)) { dec_enc64(bs); }
+    }
+  }
 
-  free lemma lemma_enc_0()
+  lemma lemma_enc_0()
     ensures le_enc64(0) == repeat(0, 8)
+  {
+    reveal le_enc64;
+    lemma_enc_32_0();
+  }
 
   lemma lemma_dec_0()
     ensures le_dec64(repeat(0, 8)) == 0
   {
     lemma_enc_0();
   }
-
-  free func le_enc32(x: Int) returns (bs: Seq[Int])
-  free func le_dec32(bs: Seq[Int]) returns (x: Int)
-
-  free auto lemma le_enc32_bytes()
-    ensures forall x: Int :: {le_enc32(x)}
-      Seq.length(le_enc32(x)) == u32_bytes && is_bytes(le_enc32(x))
-
-  free auto lemma le_dec32_u32()
-    ensures forall bs: Seq[Int] :: {le_dec32(bs)} is_u32(le_dec32(bs))
-
-  free auto lemma lemma_le_enc_dec32()
-    ensures forall x: Int :: {le_dec32(le_enc32(x))}
-      is_u32(x) ==> le_dec32(le_enc32(x)) == x
-
-  free lemma lemma_enc_32_0()
-    ensures le_enc32(0) == repeat(0, 4)
 
   // bs[off:] with x's encoding at its start.
   proc uint64_put(x: Int, off: Int, bs: Ref, implicit ghost d: Seq[Int])

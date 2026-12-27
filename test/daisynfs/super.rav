@@ -93,9 +93,13 @@ module FsKinds : KindSchema {
     ensures Seq.length(sb_enc(sb)) == 4096
   {}
 
-  // Dafny's expect: a runtime check that stops the program if it fails.
-  free proc expect(c: Bool)
+  // Dafny's expect: a runtime check that stops the program if it fails, here by looping
+  // forever.
+  proc expect(c: Bool)
     ensures c
+  {
+    while (!c) {}
+  }
 
   // A block value; the components of a valid superblock are 64-bit.
   proc sb_encode(sb: SuperBlock)
