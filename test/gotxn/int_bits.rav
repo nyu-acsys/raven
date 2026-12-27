@@ -1,0 +1,139 @@
+// Naturals read as bit-strings, the lowest bit first, by powers of two.
+
+module IntBits {
+  // 2^n, for 0 <= n.
+  opaque func pow(n: Int) returns (r: Int)
+    ensures 1 <= r
+    decreases n
+  {
+    n <= 0 ? 1 : 2 * pow(n - 1)
+  }
+
+  lemma pow_zero()
+    ensures pow(0) == 1
+  {
+    reveal pow;
+  }
+
+  lemma pow_step(n: Int)
+    requires 0 < n
+    ensures pow(n) == 2 * pow(n - 1)
+  {
+    reveal pow;
+  }
+
+  lemma pow_add(a: Int, b: Int)
+    requires 0 <= a && 0 <= b
+    ensures pow(a + b) == pow(a) * pow(b)
+    decreases b
+  {
+    if (b == 0) {
+      pow_zero();
+    } else {
+      pow_add(a, b - 1);
+      pow_step(b);
+      pow_step(a + b);
+      assert pow(a + b) == 2 * (pow(a) * pow(b - 1));
+    }
+  }
+
+  // Division is determined by quotient and remainder.
+  lemma div_unique(x: Int, d: Int, q: Int, r: Int)
+    requires 0 < d && 0 <= r && r < d && x == d * q + r
+    ensures x / d == q && x % d == r
+  {}
+
+  lemma mul_le(a: Int, b: Int, c: Int)
+    requires a <= b && 0 <= c
+    ensures a * c <= b * c
+  {}
+
+  lemma div_div(x: Int, a: Int, b: Int)
+    requires 0 < a && 0 < b
+    ensures x / (a * b) == x / a / b
+  {
+    val q: Int := x / a;
+    val r: Int := x % a;
+    val q1: Int := q / b;
+    val r1: Int := q % b;
+    assert x == a * q + r;
+    assert q == b * q1 + r1;
+    mul_le(r1, b - 1, a);
+    assert 0 <= a * r1 + r && a * r1 + r < a * b;
+    assert x == (a * b) * q1 + (a * r1 + r);
+    div_unique(x, a * b, q1, a * r1 + r);
+  }
+
+  lemma div_pow(x: Int, a: Int, b: Int)
+    requires 0 <= a && 0 <= b
+    ensures x / pow(a + b) == x / pow(a) / pow(b)
+  {
+    pow_add(a, b);
+    div_div(x, pow(a), pow(b));
+  }
+
+  // The k bits of b from off on.
+  func get(b: Int, off: Int, k: Int) returns (v: Int) {
+    b / pow(off) % pow(k)
+  }
+
+  // b with the k bits from off on replaced by v's.
+  func put(b: Int, off: Int, k: Int, v: Int) returns (r: Int) {
+    b + (v - get(b, off, k)) * pow(off)
+  }
+
+  // put changes the k lowest digits of b / 2^off only.
+  lemma put_shift(b: Int, off: Int, k: Int, v: Int)
+    ensures put(b, off, k, v) / pow(off) == pow(k) * (b / pow(off) / pow(k)) + v
+  {
+    val p: Int := pow(off);
+    val q: Int := b / p;
+    val r: Int := b % p;
+    val g: Int := get(b, off, k);
+    assert b == p * q + r;
+    assert put(b, off, k, v) == p * (q + v - g) + r;
+    div_unique(put(b, off, k, v), p, q + v - g, r);
+  }
+
+  lemma get_put_same(b: Int, off: Int, k: Int, v: Int)
+    requires 0 <= v && v < pow(k)
+    ensures get(put(b, off, k, v), off, k) == v
+  {
+    put_shift(b, off, k, v);
+    div_unique(put(b, off, k, v) / pow(off), pow(k), b / pow(off) / pow(k), v);
+  }
+
+  // The bits after those replaced.
+  lemma get_put_above(b: Int, off: Int, k: Int, v: Int, off2: Int)
+    requires 0 <= off && 1 <= k && off + k <= off2 && 0 <= v && v < pow(k)
+    ensures get(put(b, off, k, v), off2, k) == get(b, off2, k)
+  {
+    val b1: Int := put(b, off, k, v);
+    put_shift(b, off, k, v);
+    div_unique(b1 / pow(off), pow(k), b / pow(off) / pow(k), v);
+    div_pow(b, off, k);
+    div_pow(b1, off, k);
+    assert b1 / pow(off + k) == b / pow(off + k);
+    div_pow(b, off + k, off2 - off - k);
+    div_pow(b1, off + k, off2 - off - k);
+    assert b1 / pow(off2) == b / pow(off2);
+  }
+
+  // The bits before those replaced.
+  lemma get_put_below(b: Int, off: Int, k: Int, v: Int, off2: Int)
+    requires 0 <= off2 && 1 <= k && off2 + k <= off
+    ensures get(put(b, off, k, v), off2, k) == get(b, off2, k)
+  {
+    val m: Int := pow(off - off2 - k);
+    pow_add(off2, k);
+    pow_add(off2 + k, off - off2 - k);
+    val b1: Int := put(b, off, k, v);
+    val p: Int := pow(off2);
+    val c: Int := (v - get(b, off, k)) * m;
+    assert pow(off) == p * pow(k) * m;
+    assert b1 == b + p * (pow(k) * c);
+    val q: Int := b / p;
+    div_unique(b1, p, q + pow(k) * c, b % p);
+    div_unique(q + pow(k) * c, pow(k), q / pow(k) + c, q % pow(k));
+  }
+}

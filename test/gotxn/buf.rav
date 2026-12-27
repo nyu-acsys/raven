@@ -5,6 +5,7 @@
 // over the schema, which the file system's layout fixes.
 
 include "wal_log.rav"
+include "int_bits.rav"
 
 // A kind schema: the object size of each block, in bits.
 interface KindSchema {
@@ -82,34 +83,152 @@ interface BlockObjects {
       obj(o) && kind(blkof(o)) == 1 ==> fits(v, o) == (v == 0 || v == 1)
 }
 
-// The objects of Ints read as bit-strings, assumed: an Int b is the bits of a natural
-// number n(b) under a bijection with n(0) = 0, get(b, o) the kind's bits of n(b) from o's
-// offset, and put replaces them. The laws hold of that reading, for the kinds of the
-// schema K.
+// The objects of Ints read as bit-strings: get takes the kind's bits from o's offset on,
+// and put replaces them, for the kinds of the schema K.
 module Objs[K: KindSchema] : BlockObjects {
 
   func kind(b: Int) returns (sz: Int) {
     K.kind(b)
   }
 
-  free func blkof(o: Int) returns (b: Int)
+  opaque func blkof(o: Int) returns (b: Int) {
+    o / nbits
+  }
 
-  free func obj(o: Int) returns (r: Bool)
+  opaque func obj(o: Int) returns (r: Bool) {
+    WalSpec.valid(o / nbits) && 1 <= kind(o / nbits) && kind(o / nbits) <= nbits &&
+    o % nbits % kind(o / nbits) == 0
+  }
 
-  free func get(b: Int, o: Int) returns (v: Int)
+  opaque func get(b: Int, o: Int) returns (v: Int) {
+    IntBits.get(b, o % nbits, kind(o / nbits))
+  }
 
-  free func put(b: Int, o: Int, v: Int) returns (r: Int)
+  // Of v only the kind's bits, which are all of a value that fits. An object of a whole
+  // block replaces all of b, also what b has beyond a block's bits.
+  opaque func put(b: Int, o: Int, v: Int) returns (r: Int) {
+    kind(o / nbits) == nbits
+      ? v
+      : IntBits.put(b, o % nbits, kind(o / nbits), v % IntBits.pow(kind(o / nbits)))
+  }
 
-  free func fits(v: Int, o: Int) returns (r: Bool)
+  opaque func fits(v: Int, o: Int) returns (r: Bool) {
+    0 <= v && v < IntBits.pow(kind(o / nbits))
+  }
 
-  free auto lemma obj_blk()
-  free auto lemma obj_kind()
-  free auto lemma obj_flat()
-  free auto lemma blk_flat()
-  free auto lemma get_fits()
-  free auto lemma get_put_same()
-  free auto lemma get_put_other()
-  free auto lemma get_zero()
-  free auto lemma put_whole()
-  free auto lemma bit_fits()
+  auto lemma obj_blk() {
+    reveal obj;
+    reveal blkof;
+  }
+
+  auto lemma obj_kind() {
+    reveal obj;
+    reveal blkof;
+  }
+
+  auto lemma obj_flat() {
+    reveal obj;
+  }
+
+  auto lemma blk_flat() {
+    reveal blkof;
+  }
+
+  auto lemma get_fits() {
+    reveal get;
+    reveal fits;
+  }
+
+  lemma put_same(b: Int, o: Int, v: Int)
+    requires obj(o) && fits(v, o)
+    ensures get(put(b, o, v), o) == v
+  {
+    reveal obj;
+    reveal get;
+    reveal put;
+    reveal fits;
+    val k: Int := kind(o / nbits);
+    val off: Int := o % nbits;
+    IntBits.div_unique(v, IntBits.pow(k), 0, v);
+    assert v % IntBits.pow(k) == v;
+    if (k == nbits) {
+      IntBits.pow_zero();
+      assert off == 0;
+      assert get(v, o) == v;
+    } else {
+      IntBits.get_put_same(b, off, k, v);
+      assert get(put(b, o, v), o) == IntBits.get(IntBits.put(b, off, k, v), off, k);
+    }
+  }
+
+  auto lemma get_put_same() {
+    assert forall b: Int, o: Int, v: Int :: {get(put(b, o, v), o)}
+      obj(o) && fits(v, o) ==> get(put(b, o, v), o) == v
+    with {
+      if (obj(o) && fits(v, o)) {
+        put_same(b, o, v);
+      }
+    }
+  }
+
+  // Different multiples of k are at least k apart.
+  lemma apart(x: Int, y: Int, k: Int)
+    requires 1 <= k && x % k == 0 && y % k == 0 && x < y
+    ensures x + k <= y
+  {
+    val a: Int := x / k;
+    val b: Int := y / k;
+    assert x == k * a && y == k * b;
+    if (b <= a) {
+      IntBits.mul_le(b, a, k);
+    } else {
+      IntBits.mul_le(a + 1, b, k);
+    }
+  }
+
+  lemma put_other(b: Int, o: Int, v: Int, p: Int)
+    requires obj(o) && obj(p) && o != p && blkof(o) == blkof(p)
+    ensures get(put(b, o, v), p) == get(b, p)
+  {
+    reveal obj;
+    reveal blkof;
+    reveal get;
+    reveal put;
+    val k: Int := kind(o / nbits);
+    val w: Int := v % IntBits.pow(k);
+    if (o % nbits < p % nbits) {
+      apart(o % nbits, p % nbits, k);
+      IntBits.get_put_above(b, o % nbits, k, w, p % nbits);
+    } else {
+      apart(p % nbits, o % nbits, k);
+      IntBits.get_put_below(b, o % nbits, k, w, p % nbits);
+    }
+  }
+
+  auto lemma get_put_other() {
+    assert forall b: Int, o: Int, v: Int, p: Int :: {get(put(b, o, v), p)}
+      obj(o) && obj(p) && o != p && blkof(o) == blkof(p) ==>
+        get(put(b, o, v), p) == get(b, p)
+    with {
+      if (obj(o) && obj(p) && o != p && blkof(o) == blkof(p)) {
+        put_other(b, o, v, p);
+      }
+    }
+  }
+
+  auto lemma get_zero() {
+    reveal get;
+  }
+
+  auto lemma put_whole() {
+    reveal put;
+    reveal blkof;
+  }
+
+  auto lemma bit_fits() {
+    reveal fits;
+    reveal blkof;
+    IntBits.pow_zero();
+    IntBits.pow_step(1);
+  }
 }

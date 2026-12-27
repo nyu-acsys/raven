@@ -5,15 +5,95 @@
 // from this specification by refinement. A Jrnl's kinds are those of the kind schema K,
 // which DaisyNFS passes to NewJrnl and the file system fixes by its layout.
 //
-// Assumed, besides the models of txn.rav: the bytes of an object's value. Not modeled:
-// DiskSize, and the Allocator, which DaisyNFS assumes without a model.
+// Not modeled: DiskSize, and the Allocator, which DaisyNFS assumes without a model.
 
 include "txn.rav"
 include "bytes.rav"
 
-// The bytes of objects, assumed of Objs' reading: the bytes of value v of object o, of a
-// kind of whole bytes, are its bits in groups of eight, and the value of bytes s is their
-// inverse. In Go, both are one byte slice.
+// Naturals as bytes, the lowest first.
+module IntBytes {
+  import Bytes.is_bytes
+  import Bytes.repeat
+
+  // The n lowest bytes of v.
+  opaque func enc(v: Int, n: Int) returns (s: Seq[Int])
+    ensures Seq.length(s) == (n <= 0 ? 0 : n)
+    ensures is_bytes(s)
+    decreases n
+  {
+    n <= 0 ? [] : [v % 256] ++ enc(v / 256, n - 1)
+  }
+
+  opaque func dec(s: Seq[Int]) returns (v: Int)
+    decreases Seq.length(s)
+  {
+    Seq.length(s) == 0 ? 0 : s[0] + 256 * dec(s[1..])
+  }
+
+  lemma pow_byte(n: Int)
+    requires 0 < n
+    ensures IntBits.pow(8 * n) == 256 * IntBits.pow(8 * (n - 1))
+  {
+    IntBits.pow_step(8 * n);
+    IntBits.pow_step(8 * n - 1);
+    IntBits.pow_step(8 * n - 2);
+    IntBits.pow_step(8 * n - 3);
+    IntBits.pow_step(8 * n - 4);
+    IntBits.pow_step(8 * n - 5);
+    IntBits.pow_step(8 * n - 6);
+    IntBits.pow_step(8 * n - 7);
+  }
+
+  lemma dec_enc(v: Int, n: Int)
+    requires 0 <= n && 0 <= v && v < IntBits.pow(8 * n)
+    ensures dec(enc(v, n)) == v
+    decreases n
+  {
+    reveal enc;
+    reveal dec;
+    if (n == 0) {
+      IntBits.pow_zero();
+    } else {
+      pow_byte(n);
+      dec_enc(v / 256, n - 1);
+      assert enc(v, n)[1..] == enc(v / 256, n - 1);
+    }
+  }
+
+  lemma enc_dec(s: Seq[Int])
+    requires is_bytes(s)
+    ensures 0 <= dec(s) && dec(s) < IntBits.pow(8 * Seq.length(s))
+    ensures enc(dec(s), Seq.length(s)) == s
+    decreases Seq.length(s)
+  {
+    reveal enc;
+    reveal dec;
+    if (Seq.length(s) == 0) {
+      IntBits.pow_zero();
+    } else {
+      pow_byte(Seq.length(s));
+      enc_dec(s[1..]);
+      IntBits.div_unique(dec(s), 256, dec(s[1..]), s[0]);
+      assert s == [s[0]] ++ s[1..];
+    }
+  }
+
+  lemma enc_zero(n: Int)
+    requires 0 <= n
+    ensures enc(0, n) == repeat(0, n)
+    decreases n
+  {
+    reveal enc;
+    if (0 < n) {
+      enc_zero(n - 1);
+      assert enc(0, n) == [0] ++ repeat(0, n - 1);
+    }
+  }
+}
+
+// The bytes of objects: those of value v of object o are its bits in groups of eight,
+// without those left over if its kind is not of whole bytes, and the value of bytes s is
+// their inverse. In Go, both are one byte slice.
 module ObjBytes[K: KindSchema] {
   module Objs = Objs[K]
   import Objs.obj
@@ -21,31 +101,92 @@ module ObjBytes[K: KindSchema] {
   import Objs.blkof
   import Objs.fits
 
-  free func obj_bytes(v: Int, o: Int) returns (s: Seq[Int])
+  opaque func obj_bytes(v: Int, o: Int) returns (s: Seq[Int]) {
+    IntBytes.enc(v, kind(blkof(o)) / 8)
+  }
 
-  free func of_bytes(s: Seq[Int]) returns (v: Int)
+  opaque func of_bytes(s: Seq[Int]) returns (v: Int) {
+    IntBytes.dec(s)
+  }
 
-  free auto lemma obj_bytes_len()
+  auto lemma obj_bytes_len()
     ensures forall v: Int, o: Int :: {obj_bytes(v, o)}
       obj(o) && 8 <= kind(blkof(o)) ==>
-        Seq.length(obj_bytes(v, o)) * 8 == kind(blkof(o)) &&
+        Seq.length(obj_bytes(v, o)) * 8 <= kind(blkof(o)) &&
+        kind(blkof(o)) < Seq.length(obj_bytes(v, o)) * 8 + 8 &&
         (forall i: Int :: {obj_bytes(v, o)[i]}
            0 <= i && i < Seq.length(obj_bytes(v, o)) ==>
              0 <= obj_bytes(v, o)[i] && obj_bytes(v, o)[i] < 256)
+  {
+    reveal obj_bytes;
+  }
 
-  free auto lemma of_obj_bytes()
+  // The values of object o are those of its kind's bits.
+  lemma fits_pow(v: Int, o: Int)
+    ensures fits(v, o) == (0 <= v && v < IntBits.pow(kind(blkof(o))))
+  {
+    reveal Objs.fits;
+    reveal Objs.blkof;
+  }
+
+  lemma of_obj(v: Int, o: Int)
+    requires 8 <= kind(blkof(o)) && kind(blkof(o)) % 8 == 0 && fits(v, o)
+    ensures of_bytes(obj_bytes(v, o)) == v
+  {
+    reveal obj_bytes;
+    reveal of_bytes;
+    fits_pow(v, o);
+    IntBytes.dec_enc(v, kind(blkof(o)) / 8);
+  }
+
+  auto lemma of_obj_bytes()
     ensures forall v: Int, o: Int :: {of_bytes(obj_bytes(v, o))}
-      obj(o) && 8 <= kind(blkof(o)) && fits(v, o) ==> of_bytes(obj_bytes(v, o)) == v
+      obj(o) && 8 <= kind(blkof(o)) && kind(blkof(o)) % 8 == 0 && fits(v, o) ==>
+        of_bytes(obj_bytes(v, o)) == v
+  {
+    assert forall v: Int, o: Int :: {of_bytes(obj_bytes(v, o))}
+      obj(o) && 8 <= kind(blkof(o)) && kind(blkof(o)) % 8 == 0 && fits(v, o) ==>
+        of_bytes(obj_bytes(v, o)) == v
+    with {
+      if (8 <= kind(blkof(o)) && kind(blkof(o)) % 8 == 0 && fits(v, o)) {
+        of_obj(v, o);
+      }
+    }
+  }
 
-  free auto lemma obj_of_bytes()
+  lemma obj_of(s: Seq[Int], o: Int)
+    requires Seq.length(s) * 8 == kind(blkof(o)) && Bytes.is_bytes(s)
+    ensures fits(of_bytes(s), o) && obj_bytes(of_bytes(s), o) == s
+  {
+    reveal obj_bytes;
+    reveal of_bytes;
+    fits_pow(of_bytes(s), o);
+    IntBytes.enc_dec(s);
+  }
+
+  auto lemma obj_of_bytes()
     ensures forall s: Seq[Int], o: Int :: {obj_bytes(of_bytes(s), o)} {fits(of_bytes(s), o)}
       obj(o) && 8 <= kind(blkof(o)) && Seq.length(s) * 8 == kind(blkof(o)) &&
       (forall i: Int :: {s[i]} 0 <= i && i < Seq.length(s) ==> 0 <= s[i] && s[i] < 256) ==>
         fits(of_bytes(s), o) && obj_bytes(of_bytes(s), o) == s
+  {
+    assert forall s: Seq[Int], o: Int :: {obj_bytes(of_bytes(s), o)} {fits(of_bytes(s), o)}
+      Seq.length(s) * 8 == kind(blkof(o)) && Bytes.is_bytes(s) ==>
+        fits(of_bytes(s), o) && obj_bytes(of_bytes(s), o) == s
+    with {
+      if (Seq.length(s) * 8 == kind(blkof(o)) && Bytes.is_bytes(s)) {
+        obj_of(s, o);
+      }
+    }
+  }
 
-  free lemma obj_bytes_0(o: Int)
+  lemma obj_bytes_0(o: Int)
     requires obj(o) && 8 <= kind(blkof(o))
     ensures obj_bytes(0, o) == Bytes.repeat(0, kind(blkof(o)) / 8)
+  {
+    reveal obj_bytes;
+    IntBytes.enc_zero(kind(blkof(o)) / 8);
+  }
 }
 
 // DaisyNFS's Kinds: an object of kind k has 2^k bits, for k = 0 or 3 <= k <= 15.
@@ -433,6 +574,7 @@ module Copy[K: KindSchema] {
     returns (ok: Bool)
     requires is_jrnl(j, l, sh, e, w)
     requires in_data(a) && in_data(b) && in_data(c) && size(a) == size(b) && 8 <= size(a)
+    requires size(a) % 8 == 0
     requires size(c) == 1
   {
     var tx: Ref;
