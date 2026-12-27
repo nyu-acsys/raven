@@ -40,10 +40,11 @@ let verify source =
   Stdlib.Fun.protect
     ~finally:(fun () -> Solver.stop session)
     (fun () ->
-      Backend.SmtPreamble.initialize session ~diagnostics:false;
+      let solver_options = Backend.SmtPreamble.options ~diagnostics:false in
+      Backend.SmtPreamble.initialize session ~options:(solver_options ~bitvectors:false);
       Backend.SmtPreamble.declare_tuple_sorts session
         (Backend.Smt.TupleArities.of_symbols (Map.data tbl.tbl_symbols));
-      let context = Backend.CheckerContext.create ~diagnostics session in
+      let context = Backend.CheckerContext.create ~solver_options ~diagnostics session in
       ignore
         (Driver.backend_check_cu (module B) tbl context processed
           : Backend.CheckerContext.context));

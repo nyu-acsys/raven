@@ -199,7 +199,19 @@ let test_pruned_renew () =
       write_all response_write "sat\n" 0;
       ignore (check_sat session);
       let sent = drain ~writer:query_write query_read in
-      assert (has sent "A" && has sent "B" && has sent "C" && not (has sent "D")))
+      assert (has sent "A" && has sent "B" && has sent "C" && not (has sent "D"));
+      (* A reset gives the solver its options before the commands, new ones if given. *)
+      let option value = [ Smt.SmtLibAst.mk_set_option ":smt.case_split" value ] in
+      let position sent pattern = String.substr_index_exn sent ~pattern in
+      set_options session (option "3");
+      ignore (drain ~writer:query_write query_read);
+      renew session;
+      let sent = drain ~writer:query_write query_read in
+      assert (position sent ":smt.case_split 3" < position sent ".A 0)");
+      renew ~options:(option "1") session;
+      let sent = drain ~writer:query_write query_read in
+      assert (position sent ":smt.case_split 1" < position sent ".A 0)");
+      assert (not (String.is_substring sent ~substring:":smt.case_split 3")))
 
 (* The commands written in a branch's scope are returned, and writing them again puts
    them in the enclosing scope, which a reset then replays. *)

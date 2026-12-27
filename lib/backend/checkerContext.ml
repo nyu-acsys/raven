@@ -22,6 +22,9 @@ type context = {
   literals : LiteralUnfolding.t option;
   opaque_definitions : expr list qual_ident_map;
   revealed : qual_ident list;
+  solver_options : bitvectors:bool -> SmtLibAst.command list;
+      (** For checks that involve bit vectors or not. *)
+  bitvectors : QualIdentSet.t;  (** The obligations that involve bit vectors. *)
   renew_solver : bool;
       (** Whether each procedure is checked in a reset solver, unaffected by the checks
           before. *)
@@ -62,7 +65,8 @@ type context = {
 type 'a t = context -> context * 'a
 
 let create ?focus ?select_member ?(counterexamples = false) ?(renew_solver = true)
-    ?fingerprinting ?cache ?on_scheduled ?on_progress ~diagnostics session =
+    ?fingerprinting ?cache ?on_scheduled ?on_progress ~solver_options ~diagnostics session
+    =
   {
     session;
     literal_rules = LiteralUnfolding.empty;
@@ -70,6 +74,8 @@ let create ?focus ?select_member ?(counterexamples = false) ?(renew_solver = tru
     literals = None;
     opaque_definitions = Map.empty (module QualIdent);
     revealed = [];
+    solver_options;
+    bitvectors = Set.empty (module QualIdent);
     renew_solver;
     path_conditions = [];
     auto_dependencies = Dependencies.Graph.empty;
@@ -102,7 +108,9 @@ let renew_solver qual_name : unit t =
       Option.map (Map.find context.coverage qual_name) ~f:(fun covered q ->
           QualIdent.equal q qual_name || Set.mem covered q)
     in
-    Session.renew ?keep context.session
+    Session.renew ?keep
+      ~options:(context.solver_options ~bitvectors:(Set.mem context.bitvectors qual_name))
+      context.session
   end;
   (context, ())
 

@@ -21,4 +21,5 @@ module Counterexample = Counterexample
 module Dependencies = Dependencies
 module Fingerprints = Fingerprints
 module SmtPreamble = SmtPreamble
+module BitVectors = BitVectors
 module VerificationCache = VerificationCache

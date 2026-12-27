@@ -754,8 +754,16 @@ let check_program ?on_typed ?on_scheduled ?on_progress ?select_member ?library_s
       in
       Stdlib.Fun.protect ~finally:(fun () -> Smt.SmtSolver.stop solver_session)
       @@ fun () ->
-      Backend.SmtPreamble.initialize solver_session ~diagnostics:config.smt_diagnostics
-        ~bitvectors:(Backend.SmtPreamble.declares_bitvectors (Map.data tbl.tbl_symbols));
+      let solver_options =
+        Backend.SmtPreamble.options ~diagnostics:config.smt_diagnostics
+      in
+      (* A solver that all checks share has the options for bit vectors if any symbol
+         involves these. *)
+      let bitvectors =
+        config.shared_solver
+        && Map.exists tbl.tbl_symbols ~f:(Backend.BitVectors.in_symbol ~with_body:true)
+      in
+      Backend.SmtPreamble.initialize solver_session ~options:(solver_options ~bitvectors);
       Backend.SmtPreamble.declare_tuple_sorts solver_session arities;
       let fingerprinting =
         if config.fingerprints || Option.is_some config.cache_dir then
@@ -767,8 +775,9 @@ let check_program ?on_typed ?on_scheduled ?on_progress ?select_member ?library_s
       let cache = Option.map config.cache_dir ~f:Backend.VerificationCache.load in
       let context =
         Backend.CheckerContext.create ?focus ?select_member
-          ~counterexamples:config.counterexamples ~renew_solver:(not config.shared_solver)
-          ?fingerprinting ?cache ?on_scheduled ?on_progress ~diagnostics solver_session
+          ~counterexamples:config.counterexamples ~solver_options
+          ~renew_solver:(not config.shared_solver) ?fingerprinting ?cache ?on_scheduled
+          ?on_progress ~diagnostics solver_session
       in
       let (_ : Backend.CheckerContext.context) =
         backend_check_cu (module B) tbl context processed

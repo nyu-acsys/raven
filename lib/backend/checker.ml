@@ -730,15 +730,15 @@ let check_module ?extra_dependencies ~(check_procedure : procedure_runner)
            QualIdent.compare f1.Fingerprints.obligation f2.obligation))
       ~f:(fun { obligation; fingerprint; _ } ->
         Logs.app (fun m -> m "%s %a" fingerprint QualIdent.pr obligation));
+  let coverage =
+    Fingerprints.coverage ~reify:(reify tbl) ~deps:deps_graph ~auto:auto_graph
+      dependencies
+  in
   let context =
     {
       context with
-      coverage =
-        Map.of_alist_reduce
-          (module QualIdent)
-          (Fingerprints.coverage ~reify:(reify tbl) ~deps:deps_graph ~auto:auto_graph
-             dependencies)
-          ~f:Fn.const;
+      coverage = Map.of_alist_reduce (module QualIdent) coverage ~f:Fn.const;
+      bitvectors = BitVectors.obligations ~reify:(reify tbl) coverage;
       fingerprints =
         Map.of_alist_reduce
           (module QualIdent)

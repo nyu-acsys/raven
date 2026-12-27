@@ -89,11 +89,16 @@ module SmtSession : sig
   (** Writes the commands of [f] as those that declare or axiomatize the symbols [owners].
   *)
 
-  val renew : ?keep:(Ast.QualIdent.t -> bool) -> session -> unit
+  val set_options : session -> SmtLibAst.command list -> unit
+  (** Gives the solver options, before any other command, and again at each reset. *)
+
+  val renew :
+    ?keep:(Ast.QualIdent.t -> bool) -> ?options:SmtLibAst.command list -> session -> unit
   (** Resets the solver and replays the session's scopes and commands, so that what the
       checks before left in the solver's search state does not affect the checks after. Of
       the commands written by [with_owners], only those of a symbol in [keep] are
-      replayed, also when the solver is replaced later. *)
+      replayed, also when the solver is replaced later. [options] replace those the solver
+      had. *)
 
   module ForTesting : sig
     type read_error =

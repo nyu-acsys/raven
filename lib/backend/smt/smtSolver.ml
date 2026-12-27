@@ -43,6 +43,7 @@ module SmtSession = struct
     mutable solver_state : solver_state;
     mutable trail : entry list list;
         (** The commands of each open scope, innermost first, each in reverse order. *)
+    mutable options : command list;  (** What a solver gets first. *)
     mutable owners : Ast.QualIdent.t list;  (** Those of the commands written next. *)
     mutable keeping : bool;
         (** Whether cuts keep the assertions written next: definitions of values. *)
@@ -73,6 +74,7 @@ module SmtSession = struct
       timeout;
       stack_height = 0;
       trail = [ [] ];
+      options = [];
       owners = [];
       keeping = false;
       replays = (fun _ -> true);
@@ -229,6 +231,11 @@ module SmtSession = struct
 
   let write_command session cmd = write_text session (SmtLibAst.command_to_string cmd)
 
+  (** Gives the solver [options], before any other command, and again at each reset. *)
+  let set_options session options =
+    session.options <- options;
+    List.iter options ~f:(write_command session)
+
   let write_entry ~check_only session cmd =
     match cmd with
     | Push _ | Pop _ | CheckSat _ | GetModel _ | GetInfo _ | GetValue _ | GetUnsatCore _
@@ -345,6 +352,7 @@ module SmtSession = struct
     let replayed ({ owners; _ } : entry) =
       List.is_empty owners || List.exists owners ~f:session.replays
     in
+    List.iter session.options ~f:(write_command session);
     List.iteri (List.rev session.trail) ~f:(fun depth level ->
         if depth > 0 then write_text session (command_to_string (mk_push 1));
         List.iter (List.rev level) ~f:(fun entry ->
@@ -405,9 +413,11 @@ module SmtSession = struct
 
   (** Resets the solver and replays the session's scopes and commands, so that what the
       checks before left in the solver's search state does not affect the checks after. Of
-      the commands of symbols, only those of symbols in [keep] are replayed. *)
-  let renew ?keep session =
+      the commands of symbols, only those of symbols in [keep] are replayed. The solver
+      gets [options] instead of those before. *)
+  let renew ?keep ?options session =
     if not session.solver_state.closed then begin
+      Option.iter options ~f:(fun options -> session.options <- options);
       session.behind <- false;
       session.replays <- Option.value keep ~default:(fun _ -> true);
       session.pruned_below <- Option.map keep ~f:(fun _ -> session.stack_height);
