@@ -97,7 +97,7 @@
     can return a stale result here and whether some other program observes it.
     It did: adding a symbol cached lookups made before the symbol was in scope. This
     hid that a parameter's interface was resolved to a parameter of the same name.
-- [ ] Resolve the interface of a nested module of the same name outside the module:
+- [x] Resolve the interface of a nested module of the same name outside the module:
     `module M { module Lib : Lib { type T = Int } }` with a top-level `interface Lib`
     fails with "Type T was already defined in interface M.Lib".
 

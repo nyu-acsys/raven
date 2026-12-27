@@ -1285,19 +1285,6 @@ let merge_defs ~(m : Module.t) ~(mod_qual_ident : qual_ident)
       List.map inherited ~f:(fun parent_symbol -> (parent_ident, parent_symbol)),
       instance_subst )
 
-(** Resolves [interface], which the header of [m], the current module, names, as that of
-    [formal] if given. A formal of [m] is no interface, so it hides none of the same name,
-    but it can have interfaces as members, except in its own declaration. *)
-let resolve_named ?formal (m : Module.t) interface =
-  let first = QualIdent.first_ident interface in
-  let is_named (formal : Module.module_inst) = Ident.equal formal.mod_inst_name first in
-  if
-    Option.exists formal ~f:is_named
-    || QualIdent.is_local interface
-       && List.exists (Module.formals m.mod_decl) ~f:is_named
-  then Rewriter.resolve_and_find_outside interface
-  else Rewriter.resolve_and_find interface
-
 (** The parents of [m]: its return types, the interfaces it implements, its first parent
     and that parent's formals, and its members merged with theirs, with those to check
     against the interfaces and the inherited members, each with its interface. *)
@@ -1313,7 +1300,9 @@ let merge_parents ~(m : Module.t) ~(is_root : bool) ~(mod_qual_ident : qual_iden
     | returns ->
         let+ parent_ancestors =
           Rewriter.List.map returns ~f:(fun (mid, _args) ->
-              let* qual_ident, symbol = resolve_named m mid in
+              let* qual_ident, symbol =
+                Rewriter.resolve_and_find_interface ~in_header:true mid
+              in
               let+ symbol = Rewriter.Symbol.reify symbol in
               match symbol with
               | Module.ModDef interface ->
@@ -1330,7 +1319,9 @@ let merge_parents ~(m : Module.t) ~(is_root : bool) ~(mod_qual_ident : qual_iden
             mm
               !"ModuleTyping.check: module %{Ident}: checking return type %{QualIdent}"
               (Symbol.to_name (ModDef m)) mid);
-        let* qual_interface_ident, interface_symbol = resolve_named m mid in
+        let* qual_interface_ident, interface_symbol =
+          Rewriter.resolve_and_find_interface ~in_header:true mid
+        in
         (* The formals of the parent; an instance has none left. *)
         let formals =
           Rewriter.Symbol.extract interface_symbol ~f:(fun _ _ -> function

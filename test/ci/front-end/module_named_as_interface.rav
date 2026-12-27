@@ -1,0 +1,82 @@
+// The name of a nested module does not hide the interface of the same name in its header.
+
+interface Lib {
+  func c() returns (r: Int)
+}
+
+module Two : Lib {
+  func c() returns (r: Int) { 2 }
+}
+
+module Use[X: Lib] {
+  func d() returns (r: Int) { X.c() }
+}
+
+module Direct {
+  module Lib : Lib {
+    func c() returns (r: Int) { 1 }
+
+    // An enclosing module is not meant either.
+    module Lib : Lib {
+      func c() returns (r: Int) { 5 }
+    }
+  }
+}
+
+module UseDirect = Use[Direct.Lib]
+
+lemma direct()
+  ensures UseDirect.d() == 1 && Direct.Lib.Lib.c() == 5
+{ }
+
+module Functor {
+  module Lib[X: Lib] : Lib {
+    func c() returns (r: Int) { X.c() + 1 }
+  }
+}
+
+module Three = Functor.Lib[Two]
+
+lemma functor_()
+  ensures Three.c() == 3
+{ }
+
+module Extended {
+  interface Lib : Lib {
+    func e() returns (r: Int)
+  }
+
+  module Both : Lib {
+    func c() returns (r: Int) { 1 }
+    func e() returns (r: Int) { 2 }
+  }
+}
+
+interface Abstract {
+  module Lib : Lib
+  func f() returns (r: Int) { Lib.c() }
+}
+
+module Concrete : Abstract {
+  module Lib : Lib = Two
+}
+
+lemma instance()
+  ensures Concrete.f() == 2
+{ }
+
+module Outer {
+  interface I {
+    func c() returns (r: Int)
+  }
+}
+
+module Path {
+  module Outer : Outer.I {
+    func c() returns (r: Int) { 4 }
+  }
+}
+
+lemma path()
+  ensures Path.Outer.c() == 4
+{ }

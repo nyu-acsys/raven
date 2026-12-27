@@ -575,7 +575,8 @@ let rec check ?(pretyped = false) (m : Module.t) : Module.t t =
   let* mod_decl_formals =
     Rewriter.List.map (Module.formals m.mod_decl) ~f:(fun mod_inst ->
         let+ mod_inst_type, _ =
-          Interfaces.resolve_named ~formal:mod_inst m mod_inst.mod_inst_type
+          Rewriter.resolve_and_find_interface ~own:mod_inst.mod_inst_name ~in_header:true
+            mod_inst.mod_inst_type
         in
         { mod_inst with mod_inst_type })
   in
@@ -900,14 +901,12 @@ and check_definition ~pretyped ~declared_aliases (m : Module.t)
         | ModInst mod_inst ->
             (* A functor application `module M : I = F[args]` *)
             (* Get symbol of I *)
-            let is_formal =
-              List.exists (Module.formals m.mod_decl) ~f:(fun formal ->
-                  Ident.equal formal.mod_inst_name mod_inst.mod_inst_name)
-            in
             let* mod_inst_type, _ =
-              if is_formal then
-                Interfaces.resolve_named ~formal:mod_inst m mod_inst.mod_inst_type
-              else Rewriter.resolve_and_find mod_inst.mod_inst_type
+              let* table = Rewriter.get_table in
+              let own = mod_inst.mod_inst_name in
+              Rewriter.resolve_and_find_interface ~own
+                ~in_header:(SymbolTbl.is_formal own table)
+                mod_inst.mod_inst_type
             in
             let* mod_inst_type =
               match mod_inst.mod_inst_def with

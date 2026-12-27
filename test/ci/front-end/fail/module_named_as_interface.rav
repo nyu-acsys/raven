@@ -1,0 +1,13 @@
+interface Lib {
+  func c() returns (r: Int)
+}
+
+module Missing {
+  module Lib : Lib { }
+}
+
+module Itself : Itself { }
+
+module Enclosing {
+  module X : Enclosing { }
+}

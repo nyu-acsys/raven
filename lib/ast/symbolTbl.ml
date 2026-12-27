@@ -809,6 +809,63 @@ let resolve_and_find_exn name (tbl : t) =
       (* Logs.debug (fun m -> m "SymbolTbl.resolve_and_find_exn fail: tbl_symbols: %a" (Util.Print.pr_list_comma QualIdent.pr) (Map.keys (tbl.tbl_symbols))); *)
       unknown_member_error (QualIdent.to_loc name) name tbl)
 
+(** Exit the current scope in [tbl]. *)
+let exit tbl : t =
+  match tbl.tbl_path with
+  | scope :: path -> { tbl with tbl_curr = scope; tbl_path = path }
+  | [] -> failwith "Empty symbol table"
+
+(** The formals of the module whose scope is the current one in [tbl]. *)
+let current_formals tbl =
+  match Map.find tbl.tbl_symbols (get_scope_id tbl.tbl_curr) with
+  | Some (Module.ModDef m) -> Module.formals m.mod_decl
+  | _ -> []
+
+(** Whether the module instance [name] is a formal of the current module in [tbl]. *)
+let is_formal name tbl =
+  List.exists (current_formals tbl) ~f:(fun formal ->
+      Ident.equal formal.Module.mod_inst_name name)
+
+(** The scope of [tbl] from which to resolve the interface [name], if any: the current
+    one, unless its binding of [name] cannot be meant, or else the innermost one whose
+    can. The instance [own] of the current module cannot mean itself. [in_header] of the
+    current module, neither can that module, nor can a name that is not a path mean an
+    enclosing module or a formal, which is no interface. *)
+let interface_scope ?own ~in_header name tbl =
+  let first = QualIdent.first_ident name in
+  let current = get_scope_id tbl.tbl_curr in
+  let enclosing = List.map (tbl.tbl_curr :: tbl.tbl_path) ~f:get_scope_id in
+  let is_hidden scope_tbl =
+    let bound = fully_qualify first scope_tbl.tbl_curr tbl in
+    let is_own =
+      phys_equal scope_tbl.tbl_curr tbl.tbl_curr
+      && Option.exists own ~f:(Ident.equal first)
+    in
+    let is_no_interface =
+      QualIdent.is_local name
+      && (List.mem enclosing bound ~equal:QualIdent.equal || is_formal first scope_tbl)
+    in
+    is_own || (in_header && (QualIdent.equal bound current || is_no_interface))
+  in
+  let rec search ~hidden scope_tbl =
+    let binds = Hashtbl.mem (get_scope_entries scope_tbl.tbl_curr) first in
+    if binds && not (is_hidden scope_tbl) then
+      (* From an outer scope, the members of the functors inside it are inaccessible. *)
+      Some (if hidden then scope_tbl else tbl)
+    else
+      let hidden = hidden || binds in
+      if not (List.is_empty scope_tbl.tbl_path) then search ~hidden (exit scope_tbl)
+      else if hidden then None
+      else Some tbl
+  in
+  search ~hidden:false tbl
+
+(** Like [resolve_and_find_exn] for an interface, from its [interface_scope]. *)
+let resolve_and_find_interface_exn ?own ~in_header name tbl =
+  match interface_scope ?own ~in_header name tbl with
+  | Some scope_tbl -> resolve_and_find_exn name scope_tbl
+  | None -> unknown_member_error (QualIdent.to_loc name) name tbl
+
 let module_binding name tbl =
   let open Option.Syntax in
   match Map.find tbl.tbl_symbols name with
@@ -906,12 +963,6 @@ let enter_exn name tbl : t =
         (Printf.sprintf
            !"Did not find subscope %{Ident} in scope %{QualIdent}"
            name (get_scope_id tbl.tbl_curr)))
-
-(** Exit the current scope in [tbl]. *)
-let exit tbl : t =
-  match tbl.tbl_path with
-  | scope :: path -> { tbl with tbl_curr = scope; tbl_path = path }
-  | [] -> failwith "Empty symbol table"
 
 (** Go to the scope in [tbl] that declares the symbol associated with absolute identifier
     [name] *)
@@ -1402,7 +1453,9 @@ let add_symbol ?(scope : scope option = None) ~diagnostics symbol tbl =
                         | Module.ModDef { mod_decl = { mod_decl_returns; _ }; _ }
                           when mod_inst.mod_inst_is_sealed ->
                             let _, named, _, _ =
-                              resolve_and_find_exn mod_inst.mod_inst_type tbl
+                              resolve_and_find_interface_exn ~own:mod_inst.mod_inst_name
+                                ~in_header:(is_formal mod_inst.mod_inst_name tbl)
+                                mod_inst.mod_inst_type tbl
                             in
                             let found =
                               if QualIdent.equal declaration named then
@@ -1548,7 +1601,9 @@ let add_symbol ?(scope : scope option = None) ~diagnostics symbol tbl =
                            mod_inst_func (List.length formals)))
               | None ->
                   let declaration, mod_inst_type, mod_inst_symbol, subst =
-                    resolve_and_find_exn mod_inst.mod_inst_type tbl
+                    resolve_and_find_interface_exn ~own:mod_inst.mod_inst_name
+                      ~in_header:(is_formal mod_inst.mod_inst_name tbl)
+                      mod_inst.mod_inst_type tbl
                   in
                   let permits_members =
                     match mod_inst_symbol with
