@@ -109,8 +109,8 @@ module IndirectPos {
     requires 0 <= n1 && n1 < config_total && 0 <= n2 && n2 < config_total
     ensures idx_from_flat(n1) == idx_from_flat(n2) ==> n1 == n2
   {
-    from_to_flat_id(n1);
-    from_to_flat_id(n2);
+    from_to_flat_id(n1)
+    from_to_flat_id(n2)
   }
 
   type Pos = data {

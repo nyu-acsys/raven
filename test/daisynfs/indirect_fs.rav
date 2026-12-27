@@ -28,11 +28,11 @@ module BlknoCache {
   proc new_cache() returns (c: Ref, implicit ghost v: Val)
     ensures cache(c, v) && !v.on
   {
-    val x0: IndirectPos.Idx := IndirectPos.mk_idx(0, IndirectPos.mk_ind_off(0, 0));
-    val bs0: Ref := Bytes.new_bytes(0);
-    c := new(idx: x0, bn: 0, bs: bs0, ok: false);
-    v := mk_val(x0, 0, bs0, false, Bytes.repeat(0, 0));
-    fold cache(c, v);
+    val x0: IndirectPos.Idx := IndirectPos.mk_idx(0, IndirectPos.mk_ind_off(0, 0))
+    val bs0: Ref := Bytes.new_bytes(0)
+    c := new(idx: x0, bn: 0, bs: bs0, ok: false)
+    v := mk_val(x0, 0, bs0, false, Bytes.repeat(0, 0))
+    fold cache(c, v)
   }
 }
 
@@ -137,15 +137,15 @@ module IndFs[O: InodeContent] {
     ensures same_tree(st, with_bm(st, st.bm[bno(st, x) := d]))
     ensures changed(st, with_bm(st, st.bm[bno(st, x) := d]), x, d)
   {
-    ghost val bn: Int := bno(st, x);
-    ghost val bm1: Map[Int, Seq[Int]] := st.bm[bn := d];
+    ghost val bn: Int := bno(st, x)
+    ghost val bm1: Map[Int, Seq[Int]] := st.bm[bn := d]
     assert same_tree(st, with_bm(st, bm1))
       with {
       assert forall y: Idx :: {to_blkno(st.iv, bm1, y)}
         idx_valid(y) ==> to_blkno(st.iv, bm1, y) == to_blkno(st.iv, st.bm, y)
         with {
         if (idx_valid(y)) {
-          FsTree.leaf_frame(st.iv, st.bm, bm1, bn, y);
+          FsTree.leaf_frame(st.iv, st.bm, bm1, bn, y)
         }
       }
     }
@@ -164,8 +164,8 @@ module IndFs[O: InodeContent] {
                 from_inode(k)) == bn
     ensures same(st, with_iv(st, Inodes.mk_inode(st.iv.meta, st.iv.blks[k := bn])))
   {
-    ghost val iv1: Inode := Inodes.mk_inode(st.iv.meta, st.iv.blks[k := bn]);
-    IndBlocks.to_blknos_zero();
+    ghost val iv1: Inode := Inodes.mk_inode(st.iv.meta, st.iv.blks[k := bn])
+    IndBlocks.to_blknos_zero()
     assert forall y: Idx :: {to_blkno(iv1, st.bm, y)}
       idx_valid(y) ==>
         to_blkno(iv1, st.bm, y) ==
@@ -173,7 +173,7 @@ module IndFs[O: InodeContent] {
         (y.k == k ==> to_blkno(st.iv, st.bm, y) == 0)
       with {
       if (idx_valid(y) && y.k == k) {
-        assert iv1.blks[y.k] == bn && st.iv.blks[y.k] == 0;
+        assert iv1.blks[y.k] == bn && st.iv.blks[y.k] == 0
       }
     }
   }
@@ -193,10 +193,10 @@ module IndFs[O: InodeContent] {
     ensures bno(with_bm(st, st.bm[ib := pd1]), x) == bn
     ensures same(st, with_bm(st, st.bm[ib := pd1]))
   {
-    ghost val bm1: Map[Int, Seq[Int]] := st.bm[ib := pd1];
-    IndirectPos.parent_valid(mk_pos(0, x));
-    IndBlocks.to_blknos_zero();
-    IndBlocks.to_blknos_spec(st.bm[ib]);
+    ghost val bm1: Map[Int, Seq[Int]] := st.bm[ib := pd1]
+    IndirectPos.parent_valid(mk_pos(0, x))
+    IndBlocks.to_blknos_zero()
+    IndBlocks.to_blknos_spec(st.bm[ib])
     assert forall y: Idx :: {to_blkno(st.iv, bm1, y)}
       idx_valid(y) ==>
         to_blkno(st.iv, bm1, y) ==
@@ -204,7 +204,7 @@ module IndFs[O: InodeContent] {
         (FsTree.under(y, x) ==> to_blkno(st.iv, st.bm, y) == 0)
       with {
       if (idx_valid(y)) {
-        FsTree.link_below(st.iv, st.bm, bm1, x, ib, bn, y);
+        FsTree.link_below(st.iv, st.bm, bm1, x, ib, bn, y)
       }
     }
   }
@@ -227,14 +227,14 @@ module IndFs[O: InodeContent] {
         to_blkno(st.iv, st.bm[ib := pd1], y) != bno(st, x)
     ensures changed(st, with_bm(st, st.bm[ib := pd1]), x, zero_block())
   {
-    ghost val bm1: Map[Int, Seq[Int]] := st.bm[ib := pd1];
-    IndirectPos.parent_valid(mk_pos(0, x));
-    IndBlocks.to_blknos_spec(st.bm[ib]);
+    ghost val bm1: Map[Int, Seq[Int]] := st.bm[ib := pd1]
+    IndirectPos.parent_valid(mk_pos(0, x))
+    IndBlocks.to_blknos_spec(st.bm[ib])
     assert forall y: Idx :: {to_blkno(st.iv, bm1, y)}
       idx_valid(y) ==> to_blkno(st.iv, bm1, y) == (y == x ? 0 : to_blkno(st.iv, st.bm, y))
       with {
       if (idx_valid(y)) {
-        FsTree.unlink_below(st.iv, st.bm, bm1, x, ib, y);
+        FsTree.unlink_below(st.iv, st.bm, bm1, x, ib, y)
       }
     }
   }
@@ -254,15 +254,15 @@ module IndFs[O: InodeContent] {
                     from_inode(k), zero_block())
     ensures st.iv.blks[k] != 0 ==> st.iv.blks[k] in st.us
   {
-    ghost val iv: Inode := st.iv;
-    ghost val bm: Map[Int, Seq[Int]] := st.bm;
-    ghost val iv1: Inode := Inodes.mk_inode(iv.meta, iv.blks[k := 0]);
-    assert idx_valid(from_inode(k)) && to_blkno(iv, bm, from_inode(k)) == iv.blks[k];
+    ghost val iv: Inode := st.iv
+    ghost val bm: Map[Int, Seq[Int]] := st.bm
+    ghost val iv1: Inode := Inodes.mk_inode(iv.meta, iv.blks[k := 0])
+    assert idx_valid(from_inode(k)) && to_blkno(iv, bm, from_inode(k)) == iv.blks[k]
     assert forall z: Idx :: {to_blkno(iv, bm, z)}
       idx_valid(z) && z.k == k && z.off.ilevel == 1 ==> to_blkno(iv, bm, z) == 0
       with {
       if (idx_valid(z) && z.k == k && z.off.ilevel == 1) {
-        assert idx_parent(z) == from_inode(k);
+        assert idx_parent(z) == from_inode(k)
       }
     }
     assert forall y: Idx :: {to_blkno(iv1, bm, y)}
@@ -270,7 +270,7 @@ module IndFs[O: InodeContent] {
         to_blkno(iv1, bm, y) == (y == from_inode(k) ? 0 : to_blkno(iv, bm, y))
       with {
       if (idx_valid(y)) {
-        FsTree.unlink_top(iv, iv1, bm, k, y);
+        FsTree.unlink_top(iv, iv1, bm, k, y)
       }
     }
   }
@@ -283,7 +283,7 @@ module IndFs[O: InodeContent] {
     ensures IndBlocks.to_blknos(Collections.splice(d, k * 8, IntEncoding.le_enc64(bn))) ==
       IndBlocks.to_blknos(d)[k := bn]
   {
-    Marshal.decode_uint64_seq_modify_one(d, k, bn);
+    Marshal.decode_uint64_seq_modify_one(d, k, bn)
   }
 
   // The opened inode ino, of view st, whose blocks are the transaction's but at xb, in
@@ -328,8 +328,8 @@ module IndFs[O: InodeContent] {
     ensures ino_ok(ino) && Inodes.inode_valid(st.iv) && tree_ok(st.iv, st.bm, st.us)
     ensures xb != 0 ==> xb in st.us
   {
-    unfold pinode(h, ino, st, xb);
-    fold pinode(h, ino, st, xb);
+    unfold pinode(h, ino, st, xb)
+    fold pinode(h, ino, st, xb)
   }
 
   // The opened inode ino takes the view st1, with the blocks it owns, but at the block
@@ -343,8 +343,8 @@ module IndFs[O: InodeContent] {
     requires st1.w ==> st.w && st1.iv == st.iv
     ensures pinode(h, ino, st1, xb1)
   {
-    unfold pinode(h, ino, st, xb);
-    fold pinode(h, ino, st1, xb1);
+    unfold pinode(h, ino, st, xb)
+    fold pinode(h, ino, st1, xb1)
   }
 
   // The contents of the block bn at the index x of the opened inode ino.
@@ -359,9 +359,9 @@ module IndFs[O: InodeContent] {
     ensures Bytes.is_bytes(st.bm[bn])
     ensures blk(bn) && Machine.is_u64(bn) && bn in st.us
   {
-    unfold pinode(h, ino, st, 0);
-    b := F.get_data_block(fs, tx, ino, bn);
-    fold pinode(h, ino, st, 0);
+    unfold pinode(h, ino, st, 0)
+    b := F.get_data_block(fs, tx, ino, bn)
+    fold pinode(h, ino, st, 0)
   }
 
   // Writes d to the block bn that the opened inode ino owns, over whose contents with
@@ -376,9 +376,9 @@ module IndFs[O: InodeContent] {
     ensures pinode(h, ino, with_bm(st, st.bm[bn := d]), bn == xb ? 0 : xb)
     ensures own(blk0.Bytes.bytes, [])
   {
-    unfold pinode(h, ino, st, xb);
-    F.write_data_block(fs, tx, ino, bn, blk0);
-    fold pinode(h, ino, with_bm(st, st.bm[bn := d]), bn == xb ? 0 : xb);
+    unfold pinode(h, ino, st, xb)
+    F.write_data_block(fs, tx, ino, bn, blk0)
+    fold pinode(h, ino, with_bm(st, st.bm[bn := d]), bn == xb ? 0 : xb)
   }
 
   // A zero block for the opened inode ino, outside its tree; ok if there was a free one.
@@ -394,27 +394,27 @@ module IndFs[O: InodeContent] {
     ensures ok ==> blk(bn) && Machine.is_u64(bn) && !(bn in st.us)
     ensures same_tree(st, st1) && same(st, st1)
   {
-    unfold pinode(h, ino, st, xb);
-    var b0: Int;
-    ok, b0 := F.allocate_to(fs, tx, ino);
-    bn := 0;
-    st1 := st;
+    unfold pinode(h, ino, st, xb)
+    var b0: Int
+    ok, b0 := F.allocate_to(fs, tx, ino)
+    bn := 0
+    st1 := st
     if (ok) {
-      val zb: Ref := Bytes.new_bytes(4096);
-      F.write_data_block(fs, tx, ino, b0, zb);
-      bn := b0;
-      st1 := view(st.iv, st.bm[bn := zero_block()], st.us ++ {bn}, st.w);
+      val zb: Ref := Bytes.new_bytes(4096)
+      F.write_data_block(fs, tx, ino, b0, zb)
+      bn := b0
+      st1 := view(st.iv, st.bm[bn := zero_block()], st.us ++ {bn}, st.w)
       {!
         assert forall y: Idx :: {to_blkno(st1.iv, st1.bm, y)}
           idx_valid(y) ==> bno(st1, y) == bno(st, y)
           with {
           if (idx_valid(y)) {
-            FsTree.leaf_frame(st.iv, st.bm, st1.bm, b0, y);
+            FsTree.leaf_frame(st.iv, st.bm, st1.bm, b0, y)
           }
         }
       !}
     }
-    fold pinode(h, ino, st1, xb);
+    fold pinode(h, ino, st1, xb)
   }
 
   // Frees the block bn that the opened inode ino owns outside its tree.
@@ -426,9 +426,9 @@ module IndFs[O: InodeContent] {
     ensures F.txn(tx, e, h, o)
     ensures pinode(h, ino, view(st.iv, st.bm, st.us -- {bn}, st.w), xb)
   {
-    unfold pinode(h, ino, st, xb);
-    F.free_block(fs, tx, ino, bn);
-    fold pinode(h, ino, view(st.iv, st.bm, st.us -- {bn}, st.w), xb);
+    unfold pinode(h, ino, st, xb)
+    F.free_block(fs, tx, ino, bn)
+    fold pinode(h, ino, view(st.iv, st.bm, st.us -- {bn}, st.w), xb)
   }
 
   // startInode: opens the inode ino, with the view it was closed with, if any.
@@ -444,15 +444,15 @@ module IndFs[O: InodeContent] {
   {
     {!
       if (inode_id(ino) in o) {
-        unfold closed(h, ino, st0);
+        unfold closed(h, ino, st0)
       }
     !}
-    ghost var iv: Inode;
-    ghost var bm: Map[Int, Seq[Int]];
-    ghost var us: Set[Int];
-    i, iv, bm, us := F.get_inode(fs, tx, ino, e, h, o, st0.iv, st0.bm, st0.us);
-    st := view(iv, bm, us, true);
-    fold pinode(h, ino, st, 0);
+    ghost var iv: Inode
+    ghost var bm: Map[Int, Seq[Int]]
+    ghost var us: Set[Int]
+    i, iv, bm, us := F.get_inode(fs, tx, ino, e, h, o, st0.iv, st0.bm, st0.us)
+    st := view(iv, bm, us, true)
+    fold pinode(h, ino, st, 0)
   }
 
   // A closed inode is one that the transaction gave out.
@@ -462,9 +462,9 @@ module IndFs[O: InodeContent] {
     ensures F.txn(tx, e, h, o) && closed(h, ino, st)
     ensures inode_id(ino) in o && ino_ok(ino) && o ++ {inode_id(ino)} == o
   {
-    unfold closed(h, ino, st);
-    F.closed_out(ino);
-    fold closed(h, ino, st);
+    unfold closed(h, ino, st)
+    F.closed_out(ino)
+    fold closed(h, ino, st)
   }
 
   // finishInode: writes the opened inode ino back, and closes it.
@@ -474,9 +474,9 @@ module IndFs[O: InodeContent] {
     requires mem_inode(i, st.iv) && O.ok(st.iv, st.bm)
     ensures F.txn(tx, e, h, o) && closed(h, ino, view(st.iv, st.bm, st.us, true))
   {
-    unfold pinode(h, ino, st, 0);
-    F.finish_inode(fs, tx, ino, i);
-    fold closed(h, ino, view(st.iv, st.bm, st.us, true));
+    unfold pinode(h, ino, st, 0)
+    F.finish_inode(fs, tx, ino, i)
+    fold closed(h, ino, view(st.iv, st.bm, st.us, true))
   }
 
   // finishInodeReadonly: closes the opened inode ino, which is written back.
@@ -485,9 +485,9 @@ module IndFs[O: InodeContent] {
     requires inode(h, ino, st) && st.w && O.ok(st.iv, st.bm)
     ensures closed(h, ino, st)
   {
-    unfold pinode(h, ino, st, 0);
-    fold F.closed(h, ino, st.iv, st.bm, st.us);
-    fold closed(h, ino, st);
+    unfold pinode(h, ino, st, 0)
+    fold F.closed(h, ino, st.iv, st.bm, st.us)
+    fold closed(h, ino, st)
   }
 
   proc get_data_block(fs: Ref, tx: Ref, bn: Int, ghost x: Idx, ghost ino: Int,
@@ -502,9 +502,9 @@ module IndFs[O: InodeContent] {
     ensures bn != 0 ==> blk(bn) && Machine.is_u64(bn) && bn in st.us
   {
     if (bn == 0) {
-      b := Bytes.new_bytes(4096);
+      b := Bytes.new_bytes(4096)
     } else {
-      b := get_block(fs, tx, bn, x, ino);
+      b := get_block(fs, tx, bn, x, ino)
     }
   }
 
@@ -520,15 +520,15 @@ module IndFs[O: InodeContent] {
     decreases x.off.ilevel
   {
     if (x.off.ilevel == 0) {
-      bn := MemInodes.get_blk(i, x.k);
+      bn := MemInodes.get_blk(i, x.k)
     } else {
-      IndirectPos.parent_valid(mk_pos(ino, x));
-      val ib: Int := resolve_blkno(fs, tx, idx_parent(x), i, ino);
+      IndirectPos.parent_valid(mk_pos(ino, x))
+      val ib: Int := resolve_blkno(fs, tx, idx_parent(x), i, ino)
       if (ib == 0) {
-        bn := 0;
+        bn := 0
       } else {
-        val pb: Ref := get_block(fs, tx, ib, idx_parent(x), ino);
-        bn := IndBlocks.decode_one(pb, off_child(x.off).j);
+        val pb: Ref := get_block(fs, tx, ib, idx_parent(x), ino)
+        bn := IndBlocks.decode_one(pb, off_child(x.off).j)
       }
     }
   }
@@ -543,8 +543,8 @@ module IndFs[O: InodeContent] {
     ensures own(b.Bytes.bytes, dat(st, x))
     ensures is_block(dat(st, x)) && Bytes.is_bytes(dat(st, x))
   {
-    val bn: Int := resolve_blkno(fs, tx, x, i, ino);
-    b := get_data_block(fs, tx, bn, x, ino);
+    val bn: Int := resolve_blkno(fs, tx, x, i, ino)
+    b := get_data_block(fs, tx, bn, x, ino)
   }
 
   // updateCache: caches the lookup bn of x if x is at the level above the data, reading
@@ -560,16 +560,16 @@ module IndFs[O: InodeContent] {
     ensures BlknoCache.cache(c, v1) && cache_ok(st, v1)
     ensures x.off.ilevel + 1 != ilevels[x.k] ==> v1 == v
   {
-    v1 := v;
+    v1 := v
     if (x.off.ilevel + 1 == ilevels[x.k]) {
-      val bs: Ref := get_data_block(fs, tx, bn, x, ino);
-      unfold BlknoCache.cache(c, v);
-      c.BlknoCache.ok := true;
-      c.BlknoCache.idx := x;
-      c.BlknoCache.bn := bn;
-      c.BlknoCache.bs := bs;
-      v1 := BlknoCache.mk_val(x, bn, bs, true, zl(st.bm, bn));
-      fold BlknoCache.cache(c, v1);
+      val bs: Ref := get_data_block(fs, tx, bn, x, ino)
+      unfold BlknoCache.cache(c, v)
+      c.BlknoCache.ok := true
+      c.BlknoCache.idx := x
+      c.BlknoCache.bn := bn
+      c.BlknoCache.bs := bs
+      v1 := BlknoCache.mk_val(x, bn, bs, true, zl(st.bm, bn))
+      fold BlknoCache.cache(c, v1)
     }
   }
 
@@ -585,14 +585,14 @@ module IndFs[O: InodeContent] {
     ensures ok == (bn != 0) && bn == bno(st1, from_inode(k))
     ensures same(st, st1)
   {
-    inode_tree(ino);
-    ok, bn, st1 := allocate_block(fs, tx, ino);
+    inode_tree(ino)
+    ok, bn, st1 := allocate_block(fs, tx, ino)
     if (ok) {
-      MemInodes.set_blk(i, k, bn);
-      ghost val st2: View := st1;
-      tree_root(st2, k, bn);
-      st1 := with_iv(st2, Inodes.mk_inode(st.iv.meta, st.iv.blks[k := bn]));
-      set_tree(ino, st1, 0);
+      MemInodes.set_blk(i, k, bn)
+      ghost val st2: View := st1
+      tree_root(st2, k, bn)
+      st1 := with_iv(st2, Inodes.mk_inode(st.iv.meta, st.iv.blks[k := bn]))
+      set_tree(ino, st1, 0)
     }
   }
 
@@ -611,16 +611,16 @@ module IndFs[O: InodeContent] {
     ensures ok == (bn != 0) && bn == bno(st1, x) && same(st, st1)
     ensures ok ? own(pb.Bytes.bytes, []) : Bytes.valid(pb, pd)
   {
-    inode_tree(ino);
-    IndirectPos.parent_valid(mk_pos(ino, x));
-    ok, bn, st1 := allocate_block(fs, tx, ino);
+    inode_tree(ino)
+    IndirectPos.parent_valid(mk_pos(ino, x))
+    ok, bn, st1 := allocate_block(fs, tx, ino)
     if (ok) {
-      val j: Int := off_child(x.off).j;
-      ghost val pd1: Seq[Int] := Collections.splice(pd, j * 8, IntEncoding.le_enc64(bn));
-      IndBlocks.modify_one(pb, j, bn);
-      tree_link(st1, x, ib, bn, pd1);
-      write_block(fs, tx, ib, pb, ino);
-      st1 := with_bm(st1, st1.bm[ib := pd1]);
+      val j: Int := off_child(x.off).j
+      ghost val pd1: Seq[Int] := Collections.splice(pd, j * 8, IntEncoding.le_enc64(bn))
+      IndBlocks.modify_one(pb, j, bn)
+      tree_link(st1, x, ib, bn, pd1)
+      write_block(fs, tx, ib, pb, ino)
+      st1 := with_bm(st1, st1.bm[ib := pd1])
     }
   }
 
@@ -640,71 +640,71 @@ module IndFs[O: InodeContent] {
     ensures same(st, st1)
     decreases x.off.ilevel
   {
-    v1 := v;
-    st1 := st;
+    v1 := v
+    st1 := st
     // checkCache
-    unfold BlknoCache.cache(c, v);
-    val cok: Bool := c.BlknoCache.ok;
-    val cx: Idx := c.BlknoCache.idx;
-    val cbn: Int := c.BlknoCache.bn;
-    fold BlknoCache.cache(c, v);
+    unfold BlknoCache.cache(c, v)
+    val cok: Bool := c.BlknoCache.ok
+    val cx: Idx := c.BlknoCache.idx
+    val cbn: Int := c.BlknoCache.bn
+    fold BlknoCache.cache(c, v)
     if (cok && cx == x) {
-      bn := cbn;
-      ok := bn != 0;
+      bn := cbn
+      ok := bn != 0
     } else if (x.off.ilevel == 0) {
-      bn := MemInodes.get_blk(i, x.k);
+      bn := MemInodes.get_blk(i, x.k)
       if (bn != 0) {
-        ok := true;
+        ok := true
       } else {
-        ok, bn, st1 := allocate_root(fs, tx, x.k, i, ino);
-        unfold BlknoCache.cache(c, v);
-        c.BlknoCache.ok := false;
-        v1 := BlknoCache.mk_val(v.at, v.num, v.buf, false, v.d);
-        fold BlknoCache.cache(c, v1);
+        ok, bn, st1 := allocate_root(fs, tx, x.k, i, ino)
+        unfold BlknoCache.cache(c, v)
+        c.BlknoCache.ok := false
+        v1 := BlknoCache.mk_val(v.at, v.num, v.buf, false, v.d)
+        fold BlknoCache.cache(c, v1)
       }
     } else {
-      IndirectPos.parent_valid(mk_pos(ino, x));
-      var pok: Bool;
-      var ib: Int;
-      ghost var v2: BlknoCache.Val;
+      IndirectPos.parent_valid(mk_pos(ino, x))
+      var pok: Bool
+      var ib: Int
+      ghost var v2: BlknoCache.Val
       pok, ib, v2, st1 :=
-        resolve_metadata(fs, tx, idx_parent(x), i, c, ino);
-      v1 := v2;
+        resolve_metadata(fs, tx, idx_parent(x), i, c, ino)
+      v1 := v2
       if (!pok) {
-        bn := 0;
-        ok := false;
+        bn := 0
+        ok := false
       } else {
         // The parent block from the cache, or read.
-        unfold BlknoCache.cache(c, v2);
-        val hok: Bool := c.BlknoCache.ok;
-        val hbn: Int := c.BlknoCache.bn;
-        var pb: Ref := c.BlknoCache.bs;
-        fold BlknoCache.cache(c, v2);
+        unfold BlknoCache.cache(c, v2)
+        val hok: Bool := c.BlknoCache.ok
+        val hbn: Int := c.BlknoCache.bn
+        var pb: Ref := c.BlknoCache.bs
+        fold BlknoCache.cache(c, v2)
         if (!(hok && hbn == ib)) {
-          pb := get_data_block(fs, tx, ib, idx_parent(x), ino);
+          pb := get_data_block(fs, tx, ib, idx_parent(x), ino)
         } else {
-          unfold BlknoCache.cache(c, v2);
+          unfold BlknoCache.cache(c, v2)
           // The cached block is the parent block, so by injectivity the cached index is
           // the parent.
-          assert v2.at == idx_parent(x) with { inode_tree(ino); }
+          assert v2.at == idx_parent(x) with { inode_tree(ino) }
         }
-        bn := IndBlocks.decode_one(pb, off_child(x.off).j);
+        bn := IndBlocks.decode_one(pb, off_child(x.off).j)
         if (hok && hbn == ib) {
-          fold BlknoCache.cache(c, v2);
+          fold BlknoCache.cache(c, v2)
         }
-        ghost var v4: BlknoCache.Val;
-        v4 := update_cache(fs, tx, x, c, bn, ino);
-        v1 := v4;
+        ghost var v4: BlknoCache.Val
+        v4 := update_cache(fs, tx, x, c, bn, ino)
+        v1 := v4
         if (bn != 0) {
-          ok := true;
+          ok := true
         } else {
-          unfold BlknoCache.cache(c, v4);
-          ok, bn, st1 := allocate_indirect(fs, tx, x, ib, pb, ino);
-          c.BlknoCache.ok := false;
-          val bs0: Ref := Bytes.new_bytes(0);
-          c.BlknoCache.bs := bs0;
-          v1 := BlknoCache.mk_val(v4.at, v4.num, bs0, false, Bytes.repeat(0, 0));
-          fold BlknoCache.cache(c, v1);
+          unfold BlknoCache.cache(c, v4)
+          ok, bn, st1 := allocate_indirect(fs, tx, x, ib, pb, ino)
+          c.BlknoCache.ok := false
+          val bs0: Ref := Bytes.new_bytes(0)
+          c.BlknoCache.bs := bs0
+          v1 := BlknoCache.mk_val(v4.at, v4.num, bs0, false, Bytes.repeat(0, 0))
+          fold BlknoCache.cache(c, v1)
         }
       }
     }
@@ -725,14 +725,14 @@ module IndFs[O: InodeContent] {
     ensures ok ? changed(st, st1, x, d) : same(st, st1)
     ensures ok ? own(blk0.Bytes.bytes, []) : Bytes.valid(blk0, d)
   {
-    var bn: Int;
-    ok, bn, v1, st1 := resolve_metadata(fs, tx, x, i, c, ino);
+    var bn: Int
+    ok, bn, v1, st1 := resolve_metadata(fs, tx, x, i, c, ino)
     if (ok) {
-      inode_tree(ino);
-      tree_leaf(st1, x, d);
-      write_block(fs, tx, bn, blk0, ino);
+      inode_tree(ino)
+      tree_leaf(st1, x, d)
+      write_block(fs, tx, bn, blk0, ino)
       // The cached block is not the data block bn.
-      st1 := with_bm(st1, st1.bm[bn := d]);
+      st1 := with_bm(st1, st1.bm[bn := d])
     }
   }
 
@@ -746,10 +746,10 @@ module IndFs[O: InodeContent] {
     ensures F.txn(tx, e, h, o) && inode(h, ino, st1) && mem_inode(i, st1.iv)
     ensures st1 == with_iv(st, Inodes.mk_inode(meta, st.iv.blks))
   {
-    MemInodes.set_sz(i, meta.sz);
-    MemInodes.set_attrs(i, meta.attrs);
-    inode_tree(ino);
-    st1 := with_iv(st, Inodes.mk_inode(meta, st.iv.blks));
+    MemInodes.set_sz(i, meta.sz)
+    MemInodes.set_attrs(i, meta.attrs)
+    inode_tree(ino)
+    st1 := with_iv(st, Inodes.mk_inode(meta, st.iv.blks))
     assert same_tree(st, st1)
       with {
       assert forall y: Idx :: {to_blkno(st1.iv, st1.bm, y)}
@@ -757,7 +757,7 @@ module IndFs[O: InodeContent] {
         with {
       }
     }
-    set_tree(ino, st1, 0);
+    set_tree(ino, st1, 0)
   }
 
   // Zeroing.
@@ -773,16 +773,16 @@ module IndFs[O: InodeContent] {
     ensures F.txn(tx, e, h, o) && inode(h, ino, st1) && mem_inode(i, st1.iv)
     ensures changed(st, st1, from_inode(k), zero_block())
   {
-    st1 := st;
-    inode_tree(ino);
-    tree_unlink_root(st, k);
-    val bn: Int := MemInodes.get_blk(i, k);
+    st1 := st
+    inode_tree(ino)
+    tree_unlink_root(st, k)
+    val bn: Int := MemInodes.get_blk(i, k)
     if (bn != 0) {
-      st1 := with_iv(st, Inodes.mk_inode(st.iv.meta, st.iv.blks[k := 0]));
-      set_tree(ino, st1, 0);
-      release(fs, tx, bn, ino);
-      MemInodes.set_blk(i, k, 0);
-      st1 := view(st1.iv, st1.bm, st1.us -- {bn}, st1.w);
+      st1 := with_iv(st, Inodes.mk_inode(st.iv.meta, st.iv.blks[k := 0]))
+      set_tree(ino, st1, 0)
+      release(fs, tx, bn, ino)
+      MemInodes.set_blk(i, k, 0)
+      st1 := view(st1.iv, st1.bm, st1.us -- {bn}, st1.w)
     }
   }
 
@@ -796,7 +796,7 @@ module IndFs[O: InodeContent] {
     ensures F.txn(tx, e, h, o) && inode(h, ino, st1) && mem_inode(i, st1.iv)
     ensures changed(st, st1, from_inode(off), zero_block())
   {
-    st1 := zero_root(fs, tx, off, i, ino);
+    st1 := zero_root(fs, tx, off, i, ino)
   }
 
   // zeroOutIndirectWithParent: the block at the index x of the opened inode ino, below
@@ -818,24 +818,24 @@ module IndFs[O: InodeContent] {
       idx_valid(y) ==> to_blkno(st1.iv, st1.bm, y) == (y == x ? 0 : bno(st, y))
     ensures changed(st, st1, x, zero_block())
   {
-    st1 := st;
-    xb1 := xb;
-    val jx: Int := off_child(x.off).j;
-    IndirectPos.parent_valid(mk_pos(ino, x));
-    inode_tree(ino);
-    val child: Int := IndBlocks.decode_one(ib, jx);
+    st1 := st
+    xb1 := xb
+    val jx: Int := off_child(x.off).j
+    IndirectPos.parent_valid(mk_pos(ino, x))
+    inode_tree(ino)
+    val child: Int := IndBlocks.decode_one(ib, jx)
     ghost val pd1: Seq[Int] :=
-      Collections.splice(st.bm[ibn], jx * 8, IntEncoding.le_enc64(0));
-    modified(st.bm[ibn], jx, 0);
-    tree_unlink(st, x, ibn, pd1);
+      Collections.splice(st.bm[ibn], jx * 8, IntEncoding.le_enc64(0))
+    modified(st.bm[ibn], jx, 0)
+    tree_unlink(st, x, ibn, pd1)
     if (child != 0) {
-      assert child == bno(st, x) && child in st.us && child != ibn;
-      st1 := with_bm(st, st.bm[ibn := pd1]);
-      set_tree(ino, st1, ibn);
-      release(fs, tx, child, ino);
-      IndBlocks.modify_one(ib, jx, 0);
-      st1 := view(st1.iv, st1.bm, st1.us -- {child}, st1.w);
-      xb1 := ibn;
+      assert child == bno(st, x) && child in st.us && child != ibn
+      st1 := with_bm(st, st.bm[ibn := pd1])
+      set_tree(ino, st1, ibn)
+      release(fs, tx, child, ino)
+      IndBlocks.modify_one(ib, jx, 0)
+      st1 := view(st1.iv, st1.bm, st1.us -- {child}, st1.w)
+      xb1 := ibn
     }
   }
 
@@ -852,12 +852,12 @@ module IndFs[O: InodeContent] {
     ensures ibn == 0 ==> bno(st, x) == 0
     ensures ibn != 0 ==> Bytes.valid(ib, st.bm[ibn])
   {
-    IndirectPos.parent_valid(mk_pos(ino, x));
-    ibn := resolve_blkno(fs, tx, idx_parent(x), i, ino);
+    IndirectPos.parent_valid(mk_pos(ino, x))
+    ibn := resolve_blkno(fs, tx, idx_parent(x), i, ino)
     if (ibn == 0) {
-      ib := Bytes.new_bytes(0);
+      ib := Bytes.new_bytes(0)
     } else {
-      ib := get_block(fs, tx, ibn, idx_parent(x), ino);
+      ib := get_block(fs, tx, ibn, idx_parent(x), ino)
     }
   }
 
@@ -872,15 +872,15 @@ module IndFs[O: InodeContent] {
     ensures F.txn(tx, e, h, o) && inode(h, ino, st1) && mem_inode(i, st1.iv)
     ensures changed(st, st1, x, zero_block())
   {
-    var ibn: Int;
-    var ib: Ref;
-    ibn, ib := read_parent(fs, tx, x, i, ino);
-    st1 := st;
+    var ibn: Int
+    var ib: Ref
+    ibn, ib := read_parent(fs, tx, x, i, ino)
+    st1 := st
     if (ibn != 0) {
-      ghost var xb1: Int;
-      st1, xb1 := zero_out_indirect_with_parent(fs, tx, x, ibn, ib, ino);
-      inode_tree(ino);
-      write_block(fs, tx, ibn, ib, ino);
+      ghost var xb1: Int
+      st1, xb1 := zero_out_indirect_with_parent(fs, tx, x, ibn, ib, ino)
+      inode_tree(ino)
+      write_block(fs, tx, ibn, ib, ino)
     }
   }
 
@@ -894,11 +894,11 @@ module IndFs[O: InodeContent] {
     ensures F.txn(tx, e, h, o) && inode(h, ino, st1) && mem_inode(i, st1.iv)
     ensures changed(st, st1, idx_from_flat(off), zero_block())
   {
-    from_flat_valid(off);
+    from_flat_valid(off)
     if (off < 8) {
-      st1 := zero_out_direct(fs, tx, off, ino, i);
+      st1 := zero_out_direct(fs, tx, off, ino, i)
     } else {
-      st1 := zero_out_indirect(fs, tx, idx_from_flat(off), i, ino);
+      st1 := zero_out_indirect(fs, tx, idx_from_flat(off), i, ino)
     }
   }
 
@@ -914,7 +914,7 @@ module IndFs[O: InodeContent] {
     ensures F.txn(tx, e, h, o) && inode(h, ino, st1) && mem_inode(i, st1.iv)
     ensures same(st, st1)
   {
-    st1 := zero_root(fs, tx, x.k, i, ino);
+    st1 := zero_root(fs, tx, x.k, i, ino)
   }
 
   // zeroOutIntermediateIndirectWithParent: the block at the index x of the opened inode
@@ -930,23 +930,23 @@ module IndFs[O: InodeContent] {
     requires Bytes.valid(ib, st.bm[ibn])
     ensures F.txn(tx, e, h, o) && inode(h, ino, st1) && st1.iv == st.iv && same(st, st1)
   {
-    st1 := st;
-    val jx: Int := off_child(x.off).j;
-    IndirectPos.parent_valid(mk_pos(ino, x));
-    inode_tree(ino);
-    val child: Int := IndBlocks.decode_one(ib, jx);
+    st1 := st
+    val jx: Int := off_child(x.off).j
+    IndirectPos.parent_valid(mk_pos(ino, x))
+    inode_tree(ino)
+    val child: Int := IndBlocks.decode_one(ib, jx)
     if (child != 0) {
-      assert child == bno(st, x) && child in st.us && child != ibn;
+      assert child == bno(st, x) && child in st.us && child != ibn
       ghost val pd1: Seq[Int] :=
-        Collections.splice(st.bm[ibn], jx * 8, IntEncoding.le_enc64(0));
-      modified(st.bm[ibn], jx, 0);
-      tree_unlink(st, x, ibn, pd1);
-      st1 := with_bm(st, st.bm[ibn := pd1]);
-      set_tree(ino, st1, ibn);
-      release(fs, tx, child, ino);
-      IndBlocks.modify_one(ib, jx, 0);
-      st1 := view(st1.iv, st1.bm, st1.us -- {child}, st1.w);
-      write_block(fs, tx, ibn, ib, ino);
+        Collections.splice(st.bm[ibn], jx * 8, IntEncoding.le_enc64(0))
+      modified(st.bm[ibn], jx, 0)
+      tree_unlink(st, x, ibn, pd1)
+      st1 := with_bm(st, st.bm[ibn := pd1])
+      set_tree(ino, st1, ibn)
+      release(fs, tx, child, ino)
+      IndBlocks.modify_one(ib, jx, 0)
+      st1 := view(st1.iv, st1.bm, st1.us -- {child}, st1.w)
+      write_block(fs, tx, ibn, ib, ino)
     }
   }
 
@@ -961,15 +961,15 @@ module IndFs[O: InodeContent] {
     ensures F.txn(tx, e, h, o) && inode(h, ino, st1) && mem_inode(i, st1.iv)
     ensures same(st, st1)
   {
-    st1 := st;
+    st1 := st
     if (x.off.ilevel == 0) {
-      st1 := zero_out_indirect_from_inode(fs, tx, x, i, ino);
+      st1 := zero_out_indirect_from_inode(fs, tx, x, i, ino)
     } else {
-      var ibn: Int;
-      var ib: Ref;
-      ibn, ib := read_parent(fs, tx, x, i, ino);
+      var ibn: Int
+      var ib: Ref
+      ibn, ib := read_parent(fs, tx, x, i, ino)
       if (ibn != 0) {
-        st1 := zero_out_intermediate_indirect_with_parent(fs, tx, x, ibn, ib, ino);
+        st1 := zero_out_intermediate_indirect_with_parent(fs, tx, x, ibn, ib, ino)
       }
     }
   }
@@ -985,14 +985,14 @@ module IndFs[O: InodeContent] {
     ensures F.txn(tx, e, h, o) && inode(h, ino, st1) && mem_inode(i, st1.iv)
     ensures same(st, st1)
   {
-    st1 := st;
-    val bn: Int := resolve_blkno(fs, tx, x, i, ino);
+    st1 := st
+    val bn: Int := resolve_blkno(fs, tx, x, i, ino)
     if (bn != 0) {
-      val bs: Ref := get_block(fs, tx, bn, x, ino);
-      val is_zero: Bool := ByteHelpers.is_zero(bs);
+      val bs: Ref := get_block(fs, tx, bn, x, ino)
+      val is_zero: Bool := ByteHelpers.is_zero(bs)
       if (is_zero) {
-        assert st.bm[bn] == zero_block();
-        IndBlocks.to_blknos_zero();
+        assert st.bm[bn] == zero_block()
+        IndBlocks.to_blknos_zero()
         assert children_zero(st, x)
           with {
           assert forall z: Idx :: {to_blkno(st.iv, st.bm, z)}
@@ -1000,11 +1000,11 @@ module IndFs[O: InodeContent] {
               bno(st, z) == 0
             with {
             if (idx_valid(z) && z.off.ilevel > 0 && idx_parent(z) == x) {
-              IndirectPos.parent_valid(mk_pos(ino, z));
+              IndirectPos.parent_valid(mk_pos(ino, z))
             }
           }
         }
-        st1 := zero_out_indirect_pointer(fs, tx, x, i, ino);
+        st1 := zero_out_indirect_pointer(fs, tx, x, i, ino)
       }
     }
   }
@@ -1022,17 +1022,17 @@ module IndFs[O: InodeContent] {
     ensures F.txn(tx, e, h, o) && inode(h, ino, st1) && mem_inode(i, st1.iv)
     ensures kept_below(st, st1, flat(x0))
   {
-    st1 := st;
-    var ibn: Int;
-    var ib: Ref;
-    ibn, ib := read_parent(fs, tx, x0, i, ino);
+    st1 := st
+    var ibn: Int
+    var ib: Ref
+    ibn, ib := read_parent(fs, tx, x0, i, ino)
     if (ibn != 0) {
-      val k: Int := x0.k;
-      val lvl: Int := x0.off.ilevel;
-      val j0: Int := x0.off.j;
-      var jj: Int := 0;
-      ghost var st2: View := st;
-      ghost var xb2: Int := 0;
+      val k: Int := x0.k
+      val lvl: Int := x0.off.ilevel
+      val j0: Int := x0.off.j
+      var jj: Int := 0
+      ghost var st2: View := st
+      ghost var xb2: Int := 0
       while (jj < 512)
         invariant F.is_fs(fs, e) && F.txn(tx, e, h, o)
         invariant pinode(h, ino, st2, xb2) && st2.iv == st.iv && mem_inode(i, st.iv)
@@ -1046,15 +1046,15 @@ module IndFs[O: InodeContent] {
           idx_valid(y) && y.k == k && y.off.ilevel == lvl && j0 <= y.off.j &&
           y.off.j < j0 + jj ==> to_blkno(st2.iv, st2.bm, y) == 0
       {
-        val y: Idx := mk_idx(k, mk_ind_off(lvl, j0 + jj));
-        st2, xb2 := zero_out_indirect_with_parent(fs, tx, y, ibn, ib, ino);
-        jj := jj + 1;
+        val y: Idx := mk_idx(k, mk_ind_off(lvl, j0 + jj))
+        st2, xb2 := zero_out_indirect_with_parent(fs, tx, y, ibn, ib, ino)
+        jj := jj + 1
       }
       // The parent's block numbers are all 0.
-      inode_tree(ino, h, st2, xb2);
-      write_block(fs, tx, ibn, ib, ino, st2.bm[ibn], h, o, st2, xb2, e);
+      inode_tree(ino, h, st2, xb2)
+      write_block(fs, tx, ibn, ib, ino, st2.bm[ibn], h, o, st2, xb2, e)
       st1 := zero_out_indirect_pointer(fs, tx, idx_parent(x0), i, ino, h, o,
-                                       with_bm(st2, st2.bm[ibn := st2.bm[ibn]]), e);
+                                       with_bm(st2, st2.bm[ibn := st2.bm[ibn]]), e)
     }
   }
 
@@ -1071,29 +1071,29 @@ module IndFs[O: InodeContent] {
     ensures forall n: Int :: {idx_from_flat(n)}
       off <= n && n < end ==> dat(st, idx_from_flat(n)) == zero_block()
   {
-    end := off;
-    from_flat_valid(off);
-    val x0: Idx := idx_from_flat(off);
-    var found: Bool := false;
+    end := off
+    from_flat_valid(off)
+    val x0: Idx := idx_from_flat(off)
+    var found: Bool := false
     if (x0.off.j % 512 == 0 && x0.off.ilevel > 0) {
-      IndirectPos.parent_valid(mk_pos(ino, x0));
-      val pbn: Int := resolve_blkno(fs, tx, idx_parent(x0), i, ino);
+      IndirectPos.parent_valid(mk_pos(ino, x0))
+      val pbn: Int := resolve_blkno(fs, tx, idx_parent(x0), i, ino)
       if (pbn == 0) {
-        end := off + 512;
-        found := true;
+        end := off + 512
+        found := true
         assert forall n: Int :: {idx_from_flat(n)}
           off <= n && n < end ==> dat(st, idx_from_flat(n)) == zero_block()
           with {
           if (off <= n && n < end) {
-            from_flat_siblings(off, n);
+            from_flat_siblings(off, n)
           }
         }
       }
     }
     if (!found) {
-      val bn: Int := resolve_blkno(fs, tx, x0, i, ino);
+      val bn: Int := resolve_blkno(fs, tx, x0, i, ino)
       if (bn == 0) {
-        end := off + 1;
+        end := off + 1
         assert forall n: Int :: {idx_from_flat(n)}
           off <= n && n < end ==> dat(st, idx_from_flat(n)) == zero_block()
           with {
@@ -1117,8 +1117,8 @@ module IndFs[O: InodeContent] {
       (forall n: Int :: {idx_from_flat(n)}
          off <= n && n < off + len ==> dat(st, idx_from_flat(n)) == zero_block())
   {
-    var end: Int := off;
-    ok := true;
+    var end: Int := off
+    ok := true
     while (ok && end < off + len)
       invariant F.is_fs(fs, e) && F.txn(tx, e, h, o)
       invariant inode(h, ino, st) && mem_inode(i, st.iv)
@@ -1127,11 +1127,11 @@ module IndFs[O: InodeContent] {
         (forall n: Int :: {idx_from_flat(n)}
            off <= n && n < end ==> dat(st, idx_from_flat(n)) == zero_block())
     {
-      val new_end: Int := check_zero_at(fs, tx, end, ino, i);
+      val new_end: Int := check_zero_at(fs, tx, end, ino, i)
       if (new_end == end) {
-        ok := false;
+        ok := false
       } else {
-        end := new_end;
+        end := new_end
       }
     }
   }
@@ -1148,10 +1148,10 @@ module IndFs[O: InodeContent] {
     ensures F.txn(tx, e, h, o) && inode(h, ino, st1) && mem_inode(i, st1.iv)
     ensures kept_below(st, st1, off)
   {
-    st1 := st;
-    var off1: Int := off;
-    var space: Int := 1000;
-    var stop: Bool := false;
+    st1 := st
+    var off1: Int := off
+    var space: Int := 1000
+    var stop: Bool := false
     while (!stop && off1 < off + len)
       invariant F.is_fs(fs, e) && F.txn(tx, e, h, o)
       invariant inode(h, ino, st1) && mem_inode(i, st1.iv)
@@ -1159,32 +1159,32 @@ module IndFs[O: InodeContent] {
       invariant kept_below(st, st1, off)
     {
       if (space == 0) {
-        stop := true;
+        stop := true
       } else {
-        val new_end: Int := check_zero_at(fs, tx, off1, ino, i);
+        val new_end: Int := check_zero_at(fs, tx, off1, ino, i)
         if (new_end == off1) {
-          from_flat_valid(off1);
-          from_to_flat_id(off1);
-          val x: Idx := idx_from_flat(off1);
+          from_flat_valid(off1)
+          from_to_flat_id(off1)
+          val x: Idx := idx_from_flat(off1)
           if (x.off.ilevel > 0 && x.off.j % 512 == 0) {
-            st1 := zero_indirect_block_range(fs, tx, x, i, ino);
-            off1 := off1 + 512;
+            st1 := zero_indirect_block_range(fs, tx, x, i, ino)
+            off1 := off1 + 512
             if (space >= 100) {
-              space := space - 100;
+              space := space - 100
             } else {
-              space := 0;
+              space := 0
             }
           } else {
-            st1 := zero_out(fs, tx, off1, ino, i);
-            off1 := off1 + 1;
-            space := space - 1;
+            st1 := zero_out(fs, tx, off1, ino, i)
+            off1 := off1 + 1
+            space := space - 1
           }
         } else {
-          off1 := new_end;
+          off1 := new_end
         }
       }
     }
-    done := !stop;
+    done := !stop
   }
 
 }

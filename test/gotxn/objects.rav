@@ -36,16 +36,16 @@ module Objects {
     ensures Block.byte(Block.set_bit(b, i, v), j) ==
       Byte.with_bit(Block.byte(b, j), i - 8 * j, v)
   {
-    val nb := Block.byte(Block.set_bit(b, i, v), j);
-    val wb := Byte.with_bit(Block.byte(b, j), i - 8 * j, v);
+    val nb := Block.byte(Block.set_bit(b, i, v), j)
+    val wb := Byte.with_bit(Block.byte(b, j), i - 8 * j, v)
     assert forall k: Int :: {Byte.bit(nb, k)} {Byte.bit(wb, k)}
       0 <= k && k < 8 ==> Byte.bit(nb, k) == Byte.bit(wb, k) with {
       if (0 <= k && k < 8) {
-        Block.bit_in_byte(Block.set_bit(b, i, v), 8 * j + k, j, k);
-        Block.bit_in_byte(b, 8 * j + k, j, k);
+        Block.bit_in_byte(Block.set_bit(b, i, v), 8 * j + k, j, k)
+        Block.bit_in_byte(b, 8 * j + k, j, k)
       }
     }
-    Byte.ext(nb, wb);
+    Byte.ext(nb, wb)
   }
 
   // OBJ's commit of a bit object: read the containing byte, set the bit, write it back.
@@ -53,10 +53,10 @@ module Objects {
     requires Block.valid(b) && 0 <= i && i < 8 * size
     ensures Block.valid(r) && r == Block.set_bit(b, i, v)
   {
-    val j := i / 8;
-    val old_byte := Block.byte(b, j);
-    r := Block.set_byte(b, j, Byte.with_bit(old_byte, i % 8, v));
-    byte_of_set_bit(b, i, v, j);
-    Block.ext(r, Block.set_bit(b, i, v));
+    val j := i / 8
+    val old_byte := Block.byte(b, j)
+    r := Block.set_byte(b, j, Byte.with_bit(old_byte, i % 8, v))
+    byte_of_set_bit(b, i, v, j)
+    Block.ext(r, Block.set_bit(b, i, v))
   }
 }

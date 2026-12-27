@@ -56,10 +56,10 @@ module Nfsd {
     ensures ok ==> ran(k, n, fs, fs1) && DirFs.ran(m, fs, fs1)
     opens call(t, g, g.e.q)
   {
-    ok, n, fs, fs1 := DirFs.commit(t, tx, Option.none);
+    ok, n, fs, fs1 := DirFs.commit(t, tx, Option.none)
     {!
       if (ok) {
-        DirFs.root_stays(g.e.q, k, n, fs, fs1);
+        DirFs.root_stays(g.e.q, k, n, fs, fs1)
       }
     !}
   }
@@ -81,9 +81,9 @@ module Nfsd {
     ensures same(fs1, gs)
     opens FsHist.hist_inv(q)
   {
-    unfold DirFs.committed(n, fs, fs1)[ghost val x := x];
-    unfold DirFs.committed(n + 1, gs, gs1)[ghost val y := x];
-    FsHist.follows(q, x, y);
+    unfold DirFs.committed(n, fs, fs1)[ghost val x := x]
+    unfold DirFs.committed(n + 1, gs, gs1)[ghost val y := x]
+    FsHist.follows(q, x, y)
   }
 
   // The files fs, as seen by a transaction that has not changed them.
@@ -113,7 +113,7 @@ module Nfsd {
     crashes F.disk()
     opens start()
   {
-    r, g, c, a, n, fs, fs1 := DirFs.new_fs(num_blks, uid, gid);
+    r, g, c, a, n, fs, fs1 := DirFs.new_fs(num_blks, uid, gid)
   }
 
   // RecoverNfs, after a crash: the file system is as its last commit left it, and what
@@ -125,13 +125,13 @@ module Nfsd {
     crashes F.disk() && FsHist.formatted() && FsHist.since(k) && FsHist.rooted(k)
     opens start()
   {
-    t, g, c := TypedFs.recover();
+    t, g, c := TypedFs.recover()
     crash with {
-      crash from F.JWal.wal_inv(g.e.w)[WalSpec.wkey];
-      crash from Circ.circ_inv(c);
-      crash from F.J.T.B.bor(g.e.b);
-      crash from FsHist.hist_inv(g.e.q);
-      fold F.disk();
+      crash from F.JWal.wal_inv(g.e.w)[WalSpec.wkey]
+      crash from Circ.circ_inv(c)
+      crash from F.J.T.B.bor(g.e.b)
+      crash from FsHist.hist_inv(g.e.q)
+      fold F.disk()
     }
   }
 
@@ -145,17 +145,17 @@ module Nfsd {
       is_file_attrs(fs[ino], r.v)
     opens call(t, g, g.e.q)
   {
-    var tx: Ref;
-    ghost var h: Ref;
-    tx, h := DirFs.begin(t);
-    r := DirFs.getattr(t, tx, ino);
+    var tx: Ref
+    ghost var h: Ref
+    tx, h := DirFs.begin(t)
+    r := DirFs.getattr(t, tx, ino)
     if (r is err) {
-      DirFs.abort(tx);
+      DirFs.abort(tx)
     } else {
-      var ok: Bool;
-      ok, n, fs, fs1 := commit(t, tx);
+      var ok: Bool
+      ok, n, fs, fs1 := commit(t, tx)
       if (!ok) {
-        r := Result.err(server_fault);
+        r := Result.err(server_fault)
       }
     }
   }
@@ -172,21 +172,21 @@ module Nfsd {
       set(fs, fs1, ino, DirFs.set_attrs(fs[ino], a, s.ssize))
     opens call(t, g, g.e.q)
   {
-    var tx: Ref;
-    ghost var h: Ref;
-    ghost var f: File;
-    tx, h := DirFs.begin(t);
-    r, f, a := DirFs.setattr(t, tx, ino, s);
+    var tx: Ref
+    ghost var h: Ref
+    ghost var f: File
+    tx, h := DirFs.begin(t)
+    r, f, a := DirFs.setattr(t, tx, ino, s)
     if (r is err) {
-      DirFs.abort(tx);
+      DirFs.abort(tx)
       if (r.e is juke_box) {
-        spawn zero_free_space(t, ino, r.e.sz_hint);
+        spawn zero_free_space(t, ino, r.e.sz_hint)
       }
     } else {
-      var ok: Bool;
-      ok, n, fs, fs1 := commit(t, tx);
+      var ok: Bool
+      ok, n, fs, fs1 := commit(t, tx)
       if (!ok) {
-        r := Result.err(server_fault);
+        r := Result.err(server_fault)
       }
     }
   }
@@ -202,18 +202,18 @@ module Nfsd {
       is_read_data(fs[ino].bytes, off, len, d, r.v.eof)
     opens call(t, g, g.e.q)
   {
-    var tx: Ref;
-    ghost var h: Ref;
-    ghost var f: File;
-    tx, h := DirFs.begin(t);
-    r, f, d := DirFs.read(t, tx, ino, off, len);
+    var tx: Ref
+    ghost var h: Ref
+    ghost var f: File
+    tx, h := DirFs.begin(t)
+    r, f, d := DirFs.read(t, tx, ino, off, len)
     if (r is err) {
-      DirFs.abort(tx);
+      DirFs.abort(tx)
     } else {
-      var ok: Bool;
-      ok, n, fs, fs1 := commit(t, tx);
+      var ok: Bool
+      ok, n, fs, fs1 := commit(t, tx)
       if (!ok) {
-        r := Result.err(server_fault);
+        r := Result.err(server_fault)
       }
     }
   }
@@ -230,20 +230,20 @@ module Nfsd {
       set(fs, fs1, ino, byte_file(write_data_holes(fs[ino].bytes, off, d), r.v.attrs))
     opens call(t, g, g.e.q)
   {
-    var tx: Ref;
-    ghost var h: Ref;
-    tx, h := DirFs.begin(t);
-    r := DirFs.write(t, tx, ino, off, bs);
+    var tx: Ref
+    ghost var h: Ref
+    tx, h := DirFs.begin(t)
+    r := DirFs.write(t, tx, ino, off, bs)
     if (r is err) {
-      DirFs.abort(tx);
+      DirFs.abort(tx)
       if (r.e is juke_box) {
-        spawn zero_free_space(t, ino, r.e.sz_hint);
+        spawn zero_free_space(t, ino, r.e.sz_hint)
       }
     } else {
-      var ok: Bool;
-      ok, n, fs, fs1 := commit(t, tx);
+      var ok: Bool
+      ok, n, fs, fs1 := commit(t, tx)
       if (!ok) {
-        r := Result.err(server_fault);
+        r := Result.err(server_fault)
       }
     }
   }
@@ -265,20 +265,20 @@ module Nfsd {
         fs1, d, dir_file(fs[d].dir[p := r.v.ino], r.v.dir_attrs.attrs))
     opens call(t, g, g.e.q)
   {
-    var tx: Ref;
-    ghost var h: Ref;
-    tx, h := DirFs.begin(t);
-    r := DirFs.create(t, tx, d, name, how);
+    var tx: Ref
+    ghost var h: Ref
+    tx, h := DirFs.begin(t)
+    r := DirFs.create(t, tx, d, name, how)
     if (r is err) {
-      DirFs.abort(tx);
+      DirFs.abort(tx)
       if (r.e is juke_box) {
-        spawn zero_free_space(t, d, r.e.sz_hint);
+        spawn zero_free_space(t, d, r.e.sz_hint)
       }
     } else {
-      var ok: Bool;
-      ok, n, fs, fs1 := commit(t, tx);
+      var ok: Bool
+      ok, n, fs, fs1 := commit(t, tx)
       if (!ok) {
-        r := Result.err(server_fault);
+        r := Result.err(server_fault)
       }
     }
   }
@@ -298,17 +298,17 @@ module Nfsd {
         fs1, d, dir_file(fs[d].dir[p := r.v.ino], fs[d].dattrs))
     opens call(t, g, g.e.q)
   {
-    var tx: Ref;
-    ghost var h: Ref;
-    tx, h := DirFs.begin(t);
-    r := DirFs.mkdir(t, tx, d, name, s);
+    var tx: Ref
+    ghost var h: Ref
+    tx, h := DirFs.begin(t)
+    r := DirFs.mkdir(t, tx, d, name, s)
     if (r is err) {
-      DirFs.abort(tx);
+      DirFs.abort(tx)
     } else {
-      var ok: Bool;
-      ok, n, fs, fs1 := commit(t, tx);
+      var ok: Bool
+      ok, n, fs, fs1 := commit(t, tx)
       if (!ok) {
-        r := Result.err(server_fault);
+        r := Result.err(server_fault)
       }
     }
   }
@@ -325,17 +325,17 @@ module Nfsd {
       da is some && is_file_attrs(fs[d], da.value)
     opens call(t, g, g.e.q)
   {
-    var tx: Ref;
-    ghost var h: Ref;
-    tx, h := DirFs.begin(t);
-    r, da := DirFs.lookup(t, tx, d, name);
+    var tx: Ref
+    ghost var h: Ref
+    tx, h := DirFs.begin(t)
+    r, da := DirFs.lookup(t, tx, d, name)
     if (r is err) {
-      DirFs.abort(tx);
+      DirFs.abort(tx)
     } else {
-      var ok: Bool;
-      ok, n, fs, fs1 := commit(t, tx);
+      var ok: Bool
+      ok, n, fs, fs1 := commit(t, tx)
       if (!ok) {
-        r := Result.err(server_fault);
+        r := Result.err(server_fault)
       }
     }
   }
@@ -353,19 +353,19 @@ module Nfsd {
       set(fs[d := dir_file(fs[d].dir[p := 0], fs[d].dattrs)], fs1, r.v.rino, no_file)
     opens call(t, g, g.e.q)
   {
-    var tx: Ref;
-    ghost var h: Ref;
-    tx, h := DirFs.begin(t);
-    r := DirFs.remove(t, tx, d, name);
+    var tx: Ref
+    ghost var h: Ref
+    tx, h := DirFs.begin(t)
+    r := DirFs.remove(t, tx, d, name)
     if (r is err) {
-      DirFs.abort(tx);
+      DirFs.abort(tx)
     } else {
-      var ok: Bool;
-      ok, n, fs, fs1 := commit(t, tx);
+      var ok: Bool
+      ok, n, fs, fs1 := commit(t, tx)
       if (!ok) {
-        r := Result.err(server_fault);
+        r := Result.err(server_fault)
       } else {
-        spawn zero_free_space(t, r.v.rino, r.v.rsz, k, g);
+        spawn zero_free_space(t, r.v.rino, r.v.rsz, k, g)
       }
     }
   }
@@ -383,17 +383,17 @@ module Nfsd {
         fs1, fs[d].dir[p], no_file)
     opens call(t, g, g.e.q)
   {
-    var tx: Ref;
-    ghost var h: Ref;
-    tx, h := DirFs.begin(t);
-    r := DirFs.rmdir(t, tx, d, name);
+    var tx: Ref
+    ghost var h: Ref
+    tx, h := DirFs.begin(t)
+    r := DirFs.rmdir(t, tx, d, name)
     if (r is err) {
-      DirFs.abort(tx);
+      DirFs.abort(tx)
     } else {
-      var ok: Bool;
-      ok, n, fs, fs1 := commit(t, tx);
+      var ok: Bool
+      ok, n, fs, fs1 := commit(t, tx)
       if (!ok) {
-        r := Result.err(server_fault);
+        r := Result.err(server_fault)
       }
     }
   }
@@ -409,18 +409,18 @@ module Nfsd {
       DirEntries.dir(v) == fs[d].dir
     opens call(t, g, g.e.q)
   {
-    var tx: Ref;
-    ghost var h: Ref;
-    ghost var f: File;
-    tx, h := DirFs.begin(t);
-    r, f, v := DirFs.readdir(t, tx, d);
+    var tx: Ref
+    ghost var h: Ref
+    ghost var f: File
+    tx, h := DirFs.begin(t)
+    r, f, v := DirFs.readdir(t, tx, d)
     if (r is err) {
-      DirFs.abort(tx);
+      DirFs.abort(tx)
     } else {
-      var ok: Bool;
-      ok, n, fs, fs1 := commit(t, tx);
+      var ok: Bool
+      ok, n, fs, fs1 := commit(t, tx)
       if (!ok) {
-        r := Result.err(server_fault);
+        r := Result.err(server_fault)
       }
     }
   }
@@ -440,21 +440,21 @@ module Nfsd {
          fs1[i] == rename_spec(rename_args(src, p, dst, q), seen_all(fs))[i].value.now)
     opens call(t, g, g.e.q)
   {
-    var tx: Ref;
-    ghost var h: Ref;
-    ghost var m: Files;
-    tx, h := DirFs.begin(t);
-    r, m := DirFs.rename(t, tx, locks, src, src_name, dst, dst_name);
+    var tx: Ref
+    ghost var h: Ref
+    ghost var m: Files
+    tx, h := DirFs.begin(t)
+    r, m := DirFs.rename(t, tx, locks, src, src_name, dst, dst_name)
     if (r is err) {
-      DirFs.abort(tx);
+      DirFs.abort(tx)
       if (r.e is lock_order_violated) {
-        r, n, fs, fs1 := rename_with(t, r.e.locks, src, src_name, dst, dst_name);
+        r, n, fs, fs1 := rename_with(t, r.e.locks, src, src_name, dst, dst_name)
       }
     } else {
-      var ok: Bool;
-      ok, n, fs, fs1 := commit(t, tx);
+      var ok: Bool
+      ok, n, fs, fs1 := commit(t, tx)
       if (!ok) {
-        r := Result.err(server_fault);
+        r := Result.err(server_fault)
       }
     }
   }
@@ -473,7 +473,7 @@ module Nfsd {
          fs1[i] == rename_spec(rename_args(src, p, dst, q), seen_all(fs))[i].value.now)
     opens call(t, g, g.e.q)
   {
-    r := rename_with(t, [], src, src_name, dst, dst_name);
+    r := rename_with(t, [], src, src_name, dst, dst_name)
   }
 
   // FSSTAT: needs no transaction.
@@ -482,7 +482,7 @@ module Nfsd {
     requires sys(t, g, k)
     ensures fsstat_valid(r) && r.fbytes <= r.tbytes && r.ffiles <= r.tfiles
   {
-    r := DirFs.fsstat(t);
+    r := DirFs.fsstat(t)
   }
 
   // ZeroFreeSpace: frees blocks past the end of the file at ino, in the background and in
@@ -492,22 +492,22 @@ module Nfsd {
     requires sys(t, g, k) && is_u64(ino) && is_u64(sz_hint)
     opens call(t, g, g.e.q)
   {
-    var done: Bool := sz_hint == 0;
+    var done: Bool := sz_hint == 0
     while (!done)
       invariant sys(t, g, k)
     {
-      var tx: Ref;
-      ghost var h: Ref;
-      tx, h := DirFs.begin(t);
-      val r: Result[Bool] := DirFs.zero_free_space(t, tx, ino, sz_hint);
-      var ok: Bool;
-      ghost var n: Int;
-      ghost var fs: Fs;
-      ghost var fs1: Fs;
-      ok, n, fs, fs1 := commit(t, tx);
-      {! if (ok) { assert same(fs, fs1); } !}
+      var tx: Ref
+      ghost var h: Ref
+      tx, h := DirFs.begin(t)
+      val r: Result[Bool] := DirFs.zero_free_space(t, tx, ino, sz_hint)
+      var ok: Bool
+      ghost var n: Int
+      ghost var fs: Fs
+      ghost var fs1: Fs
+      ok, n, fs, fs1 := commit(t, tx)
+      {! if (ok) { assert same(fs, fs1) } !}
       // Go panics if the commit fails.
-      done := !ok || r.v;
+      done := !ok || r.v
     }
   }
 }

@@ -70,14 +70,14 @@ module Circ {
     ensures 0 <= hdr1_words(e, da, n) && hdr1_words(e, da, n) < IntBits.pow(64 * (n + 1))
     decreases n
   {
-    IntBits.pow_64();
-    reveal hdr1_words;
+    IntBits.pow_64()
+    reveal hdr1_words
     if (n == 0) {
-      IntBits.put_lt(0, 0, 64, e, 64);
+      IntBits.put_lt(0, 0, 64, e, 64)
     } else {
-      words_lt(e, da, n - 1);
-      IntBits.pow_le(64 * n, 64 * (n + 1));
-      IntBits.put_lt(hdr1_words(e, da, n - 1), 64 * n, 64, da[n - 1], 64 * (n + 1));
+      words_lt(e, da, n - 1)
+      IntBits.pow_le(64 * n, 64 * (n + 1))
+      IntBits.put_lt(hdr1_words(e, da, n - 1), 64 * n, 64, da[n - 1], 64 * (n + 1))
     }
   }
 
@@ -86,8 +86,8 @@ module Circ {
     requires is_u64(e) && are_u64(da)
     ensures is_block(hdr1_enc(e, da))
   {
-    reveal hdr1_enc;
-    words_lt(e, da, logsz);
+    reveal hdr1_enc
+    words_lt(e, da, logsz)
   }
 
   lemma words_dec(e: Int, da: Map[Int, Int], n: Int, i: Int)
@@ -95,17 +95,17 @@ module Circ {
     ensures IntBits.get(hdr1_words(e, da, n), 64 * i, 64) == (i == 0 ? e : da[i - 1])
     decreases n
   {
-    IntBits.pow_64();
-    reveal hdr1_words;
+    IntBits.pow_64()
+    reveal hdr1_words
     if (n == 0) {
-      IntBits.get_put_same(0, 0, 64, e);
+      IntBits.get_put_same(0, 0, 64, e)
     } else {
-      ghost val b: Int := hdr1_words(e, da, n - 1);
+      ghost val b: Int := hdr1_words(e, da, n - 1)
       if (i == n) {
-        IntBits.get_put_same(b, 64 * n, 64, da[n - 1]);
+        IntBits.get_put_same(b, 64 * n, 64, da[n - 1])
       } else {
-        words_dec(e, da, n - 1, i);
-        IntBits.get_put_below(b, 64 * n, 64, da[n - 1], 64 * i);
+        words_dec(e, da, n - 1, i)
+        IntBits.get_put_below(b, 64 * n, 64, da[n - 1], 64 * i)
       }
     }
   }
@@ -116,15 +116,15 @@ module Circ {
     ensures forall i: Int :: {hdr1_addrs(hdr1_enc(e, da))[i]}
       0 <= i && i < logsz ==> hdr1_addrs(hdr1_enc(e, da))[i] == da[i]
   {
-    reveal hdr1_enc;
-    reveal hdr1_end;
-    reveal hdr1_addrs;
-    words_dec(e, da, logsz, 0);
+    reveal hdr1_enc
+    reveal hdr1_end
+    reveal hdr1_addrs
+    words_dec(e, da, logsz, 0)
     assert forall i: Int :: {hdr1_addrs(hdr1_enc(e, da))[i]}
       0 <= i && i < logsz ==> hdr1_addrs(hdr1_enc(e, da))[i] == da[i]
     with {
       if (0 <= i && i < logsz) {
-        words_dec(e, da, logsz, i + 1);
+        words_dec(e, da, logsz, i + 1)
       }
     }
   }
@@ -132,16 +132,16 @@ module Circ {
   lemma hdr1_u64(b: Int)
     ensures is_u64(hdr1_end(b)) && are_u64(hdr1_addrs(b))
   {
-    reveal hdr1_end;
-    reveal hdr1_addrs;
-    IntBits.pow_64();
+    reveal hdr1_end
+    reveal hdr1_addrs
+    IntBits.pow_64()
   }
 
   // The end in a header of zero bytes.
   lemma hdr1_zero()
     ensures hdr1_end(0) == 0
   {
-    reveal hdr1_end;
+    reveal hdr1_end
   }
 
   func slot(p: Int) returns (i: Int) {
@@ -201,10 +201,10 @@ module Circ {
     requires forall i: Int :: 0 <= i && i < logsz ==> own(loc(lstart + i).blk, 0)
     ensures circ_crash() && circ_state(0, 0, { p: Int :: 0 }, { p: Int :: 0 })
   {
-    unfold fresh();
-    hdr1_zero();
-    fold val_slots({ i: Int :: 0 });
-    fold circ_state(0, 0, { p: Int :: 0 }, { p: Int :: 0 });
+    unfold fresh()
+    hdr1_zero()
+    fold val_slots({ i: Int :: 0 })
+    fold circ_state(0, 0, { p: Int :: 0 }, { p: Int :: 0 })
   }
 
   // The addresses in memory, diskAddrs.
@@ -277,9 +277,9 @@ module Circ {
     atomic requires circ_state(s, e1, as, vs)
     atomic ensures circ_state(s, e1 + n, ext(as, e1, n, xa), ext(vs, e1, n, xv))
   {
-    ghost val phi := bindAU();
-    ghost val b0: Int := c.ghdr;
-    var k: Int := 0;
+    ghost val phi := bindAU()
+    ghost val b0: Int := c.ghdr
+    var k: Int := 0
     while (k < n)
       invariant 0 <= k && k <= n && e + n <= s0 + logsz
       invariant circ_inv(c) && start_lb(c, s0)
@@ -290,44 +290,44 @@ module Circ {
            d[slot(p)] == hdr1_addrs(b0)[slot(p)]) &&
         (forall q: Int :: e <= q && q < e + k ==> d[slot(q)] == xa[q - e] && yv[q] == xv[q - e])
     {
-      val p: Int := e + k;
+      val p: Int := e + k
 
-      unfold circ_inv(c)[ghost val r1 := rv];
-      unfold val_slots(r1);
-      Disk.write(lstart + slot(p), xv[k]);
-      fold val_slots(r1[slot(p) := xv[k]]);
-      ghost val yv: Map[Int, Int] := c.pv;
-      c.pv := yv[p := xv[k]];
-      c.pvtok := p + 1;
-      fold circ_inv(c)[rv := r1[slot(p) := xv[k]]];
+      unfold circ_inv(c)[ghost val r1 := rv]
+      unfold val_slots(r1)
+      Disk.write(lstart + slot(p), xv[k])
+      fold val_slots(r1[slot(p) := xv[k]])
+      ghost val yv: Map[Int, Int] := c.pv
+      c.pv := yv[p := xv[k]]
+      c.pvtok := p + 1
+      fold circ_inv(c)[rv := r1[slot(p) := xv[k]]]
 
-      val d: Map[Int, Int] := c.daddrs;
-      c.daddrs := d[slot(p) := xa[k]];
-      k := k + 1;
+      val d: Map[Int, Int] := c.daddrs
+      c.daddrs := d[slot(p) := xa[k]]
+      k := k + 1
     }
 
     // The commit point.
-    val d: Map[Int, Int] := c.daddrs;
-    val b: Int := hdr1_enc(e + n, d);
-    hdr1_dec(e + n, d);
-    hdr1_block(e + n, d);
-    unfold circ_inv(c);
-    ghost var s2: Int;
-    ghost var e2: Int;
-    ghost var as2: Map[Int, Int];
-    ghost var vs2: Map[Int, Int];
-    s2, e2, as2, vs2 := openAU(phi);
-    unfold circ_state(s2, e2, as2, vs2);
-    Disk.write(hdr1, b);
-    loc(hdr1).ge := e + n;
-    loc(hdr1).ga := ext(as2, e, n, xa);
-    loc(hdr1).gv := ext(vs2, e, n, xv);
-    c.etok := e + n;
-    c.ghdr := b;
-    fpu(c.emon, auth_frag(e, e), auth_frag(e + n, e + n));
-    fold circ_state(s2, e2 + n, ext(as2, e2, n, xa), ext(vs2, e2, n, xv));
-    commitAU(phi, ());
-    fold circ_inv(c);
+    val d: Map[Int, Int] := c.daddrs
+    val b: Int := hdr1_enc(e + n, d)
+    hdr1_dec(e + n, d)
+    hdr1_block(e + n, d)
+    unfold circ_inv(c)
+    ghost var s2: Int
+    ghost var e2: Int
+    ghost var as2: Map[Int, Int]
+    ghost var vs2: Map[Int, Int]
+    s2, e2, as2, vs2 := openAU(phi)
+    unfold circ_state(s2, e2, as2, vs2)
+    Disk.write(hdr1, b)
+    loc(hdr1).ge := e + n
+    loc(hdr1).ga := ext(as2, e, n, xa)
+    loc(hdr1).gv := ext(vs2, e, n, xv)
+    c.etok := e + n
+    c.ghdr := b
+    fpu(c.emon, auth_frag(e, e), auth_frag(e + n, e + n))
+    fold circ_state(s2, e2 + n, ext(as2, e2, n, xa), ext(vs2, e2, n, xv))
+    commitAU(phi, ())
+    fold circ_inv(c)
   }
 
   // The installer: frees the slots before ns, committing at the start header's write.
@@ -339,23 +339,23 @@ module Circ {
     atomic requires circ_state(s1, e, as, vs)
     atomic ensures circ_state(ns, e, as, vs)
   {
-    ghost val phi := bindAU();
-    unfold circ_inv(c)[ghost val b := b];
-    hdr1_u64(b);
-    u64_block(ns);
-    ghost var s2: Int;
-    ghost var e2: Int;
-    ghost var as2: Map[Int, Int];
-    ghost var vs2: Map[Int, Int];
-    s2, e2, as2, vs2 := openAU(phi);
-    unfold circ_state(s2, e2, as2, vs2);
-    Disk.write(hdr2, ns);
-    loc(hdr1).gs := ns;
-    c.stok := ns;
-    fpu(c.smon, auth_frag(s, s), auth_frag(ns, ns));
-    fold circ_state(ns, e2, as2, vs2);
-    commitAU(phi, ());
-    fold circ_inv(c);
+    ghost val phi := bindAU()
+    unfold circ_inv(c)[ghost val b := b]
+    hdr1_u64(b)
+    u64_block(ns)
+    ghost var s2: Int
+    ghost var e2: Int
+    ghost var as2: Map[Int, Int]
+    ghost var vs2: Map[Int, Int]
+    s2, e2, as2, vs2 := openAU(phi)
+    unfold circ_state(s2, e2, as2, vs2)
+    Disk.write(hdr2, ns)
+    loc(hdr1).gs := ns
+    c.stok := ns
+    fpu(c.smon, auth_frag(s, s), auth_frag(ns, ns))
+    fold circ_state(ns, e2, as2, vs2)
+    commitAU(phi, ())
+    fold circ_inv(c)
   }
 
   // Lower bounds, for the logger and the installer.
@@ -364,17 +364,17 @@ module Circ {
     requires circ_inv(c)
     ensures start_lb(c, s0)
   {
-    unfold circ_inv(c);
-    s0 := Disk.read(hdr2);
-    fold circ_inv(c);
+    unfold circ_inv(c)
+    s0 := Disk.read(hdr2)
+    fold circ_inv(c)
   }
 
   proc end_bound(c: Ref, e: Int)
     requires circ_inv(c) && end_is(c, e)
     ensures end_is(c, e) && end_lb(c, e)
   {
-    unfold circ_inv(c);
-    fold circ_inv(c);
+    unfold circ_inv(c)
+    fold circ_inv(c)
   }
 
   // Reads the log back after a crash and allocates a fresh handle. It only reads, so
@@ -392,19 +392,19 @@ module Circ {
     ensures forall p: Int :: s <= p && p < e ==> xa[p] == as[p] && xv[p] == vs[p]
     crashes circ_crash() && circ_state(s, e, as, vs)
   {
-    val b: Int := Disk.read(hdr1);
-    s1 := Disk.read(hdr2);
-    e1 := hdr1_end(b);
-    val da: Map[Int, Int] := hdr1_addrs(b);
-    hdr1_u64(b);
-    unfold circ_state(s, e, as, vs);
-    fold circ_state(s, e, as, vs);
-    ghost var r1: Map[Int, Int];
-    r1 :| val_slots(r1);
-    unfold val_slots(r1);
-    xa := { q: Int :: 0 };
-    xv := { q: Int :: 0 };
-    var p: Int := s1;
+    val b: Int := Disk.read(hdr1)
+    s1 := Disk.read(hdr2)
+    e1 := hdr1_end(b)
+    val da: Map[Int, Int] := hdr1_addrs(b)
+    hdr1_u64(b)
+    unfold circ_state(s, e, as, vs)
+    fold circ_state(s, e, as, vs)
+    ghost var r1: Map[Int, Int]
+    r1 :| val_slots(r1)
+    unfold val_slots(r1)
+    xa := { q: Int :: 0 }
+    xv := { q: Int :: 0 }
+    var p: Int := s1
     while (p < e1)
       invariant s1 <= p && p <= e1 && are_u64(da) && are_u64(xa)
       invariant are_blocks(xv)
@@ -412,16 +412,16 @@ module Circ {
       invariant forall q: Int :: s1 <= q && q < p ==> xa[q] == da[slot(q)] && xv[q] == r1[slot(q)]
       crashes val_slots(r1)
     {
-      crash with { fold val_slots(r1); }
-      val yv: Int := Disk.read(lstart + slot(p));
-      xa := xa[p := da[slot(p)]];
-      xv := xv[p := yv];
-      p := p + 1;
+      crash with { fold val_slots(r1) }
+      val yv: Int := Disk.read(lstart + slot(p))
+      xa := xa[p := da[slot(p)]]
+      xv := xv[p := yv]
+      p := p + 1
     }
-    fold val_slots(r1);
+    fold val_slots(r1)
     c := new(daddrs: da, etok: e1, ghdr: b, pvtok: e1, pv: { q: Int :: 0 }, stok: s1,
-             emon: auth_frag(e1, e1), smon: auth_frag(s1, s1), ctok: true);
-    fold circ_inv(c)[rv := r1];
-    crash with { crash from circ_inv(c); }
+             emon: auth_frag(e1, e1), smon: auth_frag(s1, s1), ctok: true)
+    fold circ_inv(c)[rv := r1]
+    crash with { crash from circ_inv(c) }
   }
 }

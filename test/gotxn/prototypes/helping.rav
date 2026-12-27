@@ -51,18 +51,18 @@ module Toy {
     atomic requires val_is(v)
     atomic ensures val_is(x)
   {
-    ghost val phi := bindAU();
-    claim(w);
-    w.staged := x;
+    ghost val phi := bindAU()
+    claim(w)
+    w.staged := x
     // Registered: the logger may commit phi from now on.
-    unfold log_inv(w);
-    w.gx := x;
-    w.gd := false;
-    w.tok := phi;
-    w.cl := false;
-    w.st := 1;
-    fold log_inv(w);
-    wait(w, x, phi);
+    unfold log_inv(w)
+    w.gx := x
+    w.gd := false
+    w.tok := phi
+    w.cl := false
+    w.st := 1
+    fold log_inv(w)
+    wait(w, x, phi)
   }
 
   // Claims the slot.
@@ -71,14 +71,14 @@ module Toy {
     ensures exists s: Int, x: Int, t: AtomicToken<commit_wait> ::
       own(w.staged, s) && own(w.gx, x, 0.5) && own(w.tok, t, 0.5) && own(w.cl, true, 0.5)
   {
-    unfold log_inv(w);
-    val ok: Bool := cas(w.st, 0, 3);
+    unfold log_inv(w)
+    val ok: Bool := cas(w.st, 0, 3)
     if (ok) {
-      w.cl := true;
+      w.cl := true
     }
-    fold log_inv(w);
+    fold log_inv(w)
     if (!ok) {
-      claim(w);
+      claim(w)
     }
   }
 
@@ -86,11 +86,11 @@ module Toy {
     requires log_inv(w) && own(w.gx, x, 0.25) && own(w.tok, phi, 0.5)
     ensures auCommit<commit_wait>(phi, (w, x), ())
   {
-    unfold log_inv(w);
-    val ok: Bool := cas(w.st, 2, 0);
-    fold log_inv(w);
+    unfold log_inv(w)
+    val ok: Bool := cas(w.st, 2, 0)
+    fold log_inv(w)
     if (!ok) {
-      wait(w, x, phi);
+      wait(w, x, phi)
     }
   }
 
@@ -98,27 +98,27 @@ module Toy {
   proc log_once(w: Ref)
     requires log_inv(w)
   {
-    unfold log_inv(w);
-    val ok: Bool := cas(w.st, 1, 4);
+    unfold log_inv(w)
+    val ok: Bool := cas(w.st, 1, 4)
     if (ok) {
-      w.lgk := true;
+      w.lgk := true
     }
-    fold log_inv(w);
+    fold log_inv(w)
     if (ok) {
-      val x: Int := w.staged;
-      unfold log_inv(w);
-      Disk.write(0, x);
-      ghost var t: AtomicToken<commit_wait>;
-      t :| own(w.tok, t, 0.5);
-      ghost var v: Int := openAU(t, (w, x));
-      loc(1).lv := x;
-      commitAU(t, (w, x), ());
-      w.gd := true;
-      fold log_inv(w);
-      unfold log_inv(w);
-      w.st := 2;
-      w.lgk := false;
-      fold log_inv(w);
+      val x: Int := w.staged
+      unfold log_inv(w)
+      Disk.write(0, x)
+      ghost var t: AtomicToken<commit_wait>
+      t :| own(w.tok, t, 0.5)
+      ghost var v: Int := openAU(t, (w, x))
+      loc(1).lv := x
+      commitAU(t, (w, x), ())
+      w.gd := true
+      fold log_inv(w)
+      unfold log_inv(w)
+      w.st := 2
+      w.lgk := false
+      fold log_inv(w)
     }
   }
 
@@ -128,7 +128,7 @@ module Toy {
     ensures val_is(x)
     crashes exists u: Int :: val_is(u) && (u == v || u == x)
   {
-    commit_wait(w, x);
+    commit_wait(w, x)
   }
 }
 
@@ -155,10 +155,10 @@ module J {
     ensures jval(x)
     crashes exists u: Int :: jval(u) && (u == v || u == x)
   {
-    unfold j_inv(w);
-    Toy.commit_wait(w, x);
-    loc(2).jv := x;
-    fold j_inv(w);
+    unfold j_inv(w)
+    Toy.commit_wait(w, x)
+    loc(2).jv := x
+    fold j_inv(w)
   }
 }
 

@@ -39,10 +39,10 @@ module FileCursor[O: FileContent] {
     requires Seq.length(d) % 4096 == 0
     ensures cursor(c, t, n, mi, d)
   {
-    val b: Ref := Bytes.new_bytes(0);
-    c := new(tfs: t, ino: n, i: mi, off: 0, bs: b, loaded: false);
-    fold fields(c, t, n, mi, 0, b, false);
-    fold cursor(c, t, n, mi, d);
+    val b: Ref := Bytes.new_bytes(0)
+    c := new(tfs: t, ino: n, i: mi, off: 0, bs: b, loaded: false)
+    fold fields(c, t, n, mi, 0, b, false)
+    fold cursor(c, t, n, mi, d)
   }
 
   // The cursor's inode in memory.
@@ -52,12 +52,12 @@ module FileCursor[O: FileContent] {
     requires cursor(c, t, n, mi, d)
     ensures cursor(c, t, n, mi, d) && mi1 == mi && n1 == n
   {
-    unfold cursor(c, t, n, mi, d)[ghost val o := o, ghost val b := b, ghost val v := v];
-    unfold fields(c, t, n, mi, o, b, v);
-    mi1 := c.i;
-    n1 := c.ino;
-    fold fields(c, t, n, mi, o, b, v);
-    fold cursor(c, t, n, mi, d)[o := o, b := b, v := v];
+    unfold cursor(c, t, n, mi, d)[ghost val o := o, ghost val b := b, ghost val v := v]
+    unfold fields(c, t, n, mi, o, b, v)
+    mi1 := c.i
+    n1 := c.ino
+    fold fields(c, t, n, mi, o, b, v)
+    fold cursor(c, t, n, mi, d)[o := o, b := b, v := v]
   }
 
   // size: the file's size.
@@ -68,12 +68,12 @@ module FileCursor[O: FileContent] {
     ensures cursor(c, t, n, mi, file_data(st)) && valid_ino(h, n, mi, st)
     ensures sz == Seq.length(file_data(st))
   {
-    var mi1: Ref;
-    var n1: Int;
-    mi1, n1 := get_i(c);
-    TypedFs.ByteFs.sz_bound(n);
-    val m: Inodes.Meta := MemInodes.meta(mi1);
-    sz := m.sz;
+    var mi1: Ref
+    var n1: Int
+    mi1, n1 := get_i(c)
+    TypedFs.ByteFs.sz_bound(n)
+    val m: Inodes.Meta := MemInodes.meta(mi1)
+    sz := m.sz
   }
 
   // advanceTo: loads the block at o1 into b.
@@ -89,22 +89,22 @@ module FileCursor[O: FileContent] {
     ensures own(b1.Bytes.bytes, file_data(st)[o1..o1 + 4096])
   {
     unfold cursor(c, t, n, mi, file_data(st))[ghost val o0 := o, ghost val b0 := b,
-                                              ghost val v0 := v];
-    unfold fields(c, t, n, mi, o0, b0, v0);
-    val cur_off: Int := c.off;
-    val v1: Bool := c.loaded;
+                                              ghost val v0 := v]
+    unfold fields(c, t, n, mi, o0, b0, v0)
+    val cur_off: Int := c.off
+    val v1: Bool := c.loaded
     if (o1 == cur_off && v1) {
-      b1 := c.bs;
+      b1 := c.bs
     } else {
-      c.off := o1;
-      val t1: Ref := c.tfs;
-      val n1: Int := c.ino;
-      val mi1: Ref := c.i;
-      b1 := TypedFs.read_unsafe(t1, tx, n1, mi1, o1, 4096);
-      c.bs := b1;
-      c.loaded := true;
+      c.off := o1
+      val t1: Ref := c.tfs
+      val n1: Int := c.ino
+      val mi1: Ref := c.i
+      b1 := TypedFs.read_unsafe(t1, tx, n1, mi1, o1, 4096)
+      c.bs := b1
+      c.loaded := true
     }
-    fold fields(c, t, n, mi, o1, b1, true);
+    fold fields(c, t, n, mi, o1, b1, true)
   }
 
   // writeback: writes the loaded block, now of contents x, to the file.
@@ -123,17 +123,17 @@ module FileCursor[O: FileContent] {
     ensures ok ==> cursor(c, t, n, mi, file_data(st1)) &&
       file_data(st1) == Collections.splice(file_data(st), o1, x)
   {
-    unfold fields(c, t, n, mi, o1, b1, true);
-    val t1: Ref := c.tfs;
-    val mi1: Ref := c.i;
-    val off1: Int := c.off;
-    val b: Ref := c.bs;
-    ok, st1 := TypedFs.write_block(t1, tx, n, mi1, off1, b);
-    c.loaded := false;
-    fold fields(c, t, n, mi, o1, b1, false);
+    unfold fields(c, t, n, mi, o1, b1, true)
+    val t1: Ref := c.tfs
+    val mi1: Ref := c.i
+    val off1: Int := c.off
+    val b: Ref := c.bs
+    ok, st1 := TypedFs.write_block(t1, tx, n, mi1, off1, b)
+    c.loaded := false
+    fold fields(c, t, n, mi, o1, b1, false)
     {!
       if (ok) {
-        fold cursor(c, t, n, mi, file_data(st1))[o := o1, b := b1, v := false];
+        fold cursor(c, t, n, mi, file_data(st1))[o := o1, b := b1, v := false]
       }
     !}
   }
@@ -151,23 +151,23 @@ module FileCursor[O: FileContent] {
     ensures ok ==> cursor(c, t, n, mi, file_data(st1)) &&
       file_data(st1) == file_data(st) ++ Bytes.repeat(0, 4096)
   {
-    ghost val d: Seq[Int] := file_data(st);
-    ghost val z: Seq[Int] := Bytes.repeat(0, 4096);
-    val blk: Ref := Bytes.new_bytes(4096);
-    val sz: Int := size(c);
+    ghost val d: Seq[Int] := file_data(st)
+    ghost val z: Seq[Int] := Bytes.repeat(0, 4096)
+    val blk: Ref := Bytes.new_bytes(4096)
+    val sz: Int := size(c)
     unfold cursor(c, t, n, mi, d)[ghost val o0 := o, ghost val b0 := b,
-                                  ghost val v0 := v];
-    unfold fields(c, t, n, mi, o0, b0, v0);
-    val t1: Ref := c.tfs;
-    val n1: Int := c.ino;
-    val mi1: Ref := c.i;
-    ok, st1 := TypedFs.write(t1, tx, n1, mi1, sz, blk);
-    assert FileData.write_data(d, sz, z) == d ++ z;
-    fold fields(c, t, n, mi, o0, b0, v0);
+                                  ghost val v0 := v]
+    unfold fields(c, t, n, mi, o0, b0, v0)
+    val t1: Ref := c.tfs
+    val n1: Int := c.ino
+    val mi1: Ref := c.i
+    ok, st1 := TypedFs.write(t1, tx, n1, mi1, sz, blk)
+    assert FileData.write_data(d, sz, z) == d ++ z
+    fold fields(c, t, n, mi, o0, b0, v0)
     {!
       if (ok) {
-        assert v0 ==> (d ++ z)[o0..o0 + 4096] == d[o0..o0 + 4096];
-        fold cursor(c, t, n, mi, file_data(st1))[o := o0, b := b0, v := v0];
+        assert v0 ==> (d ++ z)[o0..o0 + 4096] == d[o0..o0 + 4096]
+        fold cursor(c, t, n, mi, file_data(st1))[o := o0, b := b0, v := v0]
       }
     !}
   }
@@ -180,11 +180,11 @@ module FileCursor[O: FileContent] {
     ensures cursor(c, t, n, mi, file_data(st)) && valid_ino(h, n, mi, st)
     ensures a == st.iv.meta.attrs
   {
-    var mi1: Ref;
-    var n1: Int;
-    mi1, n1 := get_i(c);
-    val m: Inodes.Meta := MemInodes.meta(mi1);
-    a := m.attrs;
+    var mi1: Ref
+    var n1: Int
+    mi1, n1 := get_i(c)
+    val m: Inodes.Meta := MemInodes.meta(mi1)
+    a := m.attrs
   }
 
   // setAttrs: the inode's attributes become a, of the same type.
@@ -199,9 +199,9 @@ module FileCursor[O: FileContent] {
     ensures cursor(c, t, n, mi, file_data(st1))
     ensures file_data(st1) == file_data(st) && st1.iv.meta.attrs == a
   {
-    var mi1: Ref;
-    var n1: Int;
-    mi1, n1 := get_i(c);
-    st1 := TypedFs.set_attrs(n, mi1, a);
+    var mi1: Ref
+    var n1: Int
+    mi1, n1 := get_i(c)
+    st1 := TypedFs.set_attrs(n, mi1, a)
   }
 }

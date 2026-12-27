@@ -134,6 +134,6 @@ module Block :> BlockSpec {
   lemma bit_in_byte(b: T, i: Int, j: Int, k: Int) {}
 
   lemma ext(b1: T, b2: T) {
-    assert forall j: Int :: {b1[j]} {b2[j]} byte(b1, j) == byte(b2, j);
+    assert forall j: Int :: {b1[j]} {b2[j]} byte(b1, j) == byte(b2, j)
   }
 }

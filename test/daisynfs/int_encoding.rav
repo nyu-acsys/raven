@@ -40,21 +40,21 @@ module IntEncoding {
     ensures forall x: Int :: {le_enc32(x)}
       Seq.length(le_enc32(x)) == u32_bytes && is_bytes(le_enc32(x))
   {
-    reveal le_enc32;
+    reveal le_enc32
   }
 
   auto lemma le_dec32_u32()
     ensures forall bs: Seq[Int] :: {le_dec32(bs)} is_u32(le_dec32(bs))
   {
-    reveal le_dec32;
+    reveal le_dec32
   }
 
   auto lemma lemma_le_enc_dec32()
     ensures forall x: Int :: {le_dec32(le_enc32(x))}
       is_u32(x) ==> le_dec32(le_enc32(x)) == x
   {
-    reveal le_enc32;
-    reveal le_dec32;
+    reveal le_enc32
+    reveal le_dec32
   }
 
   // The digits of a number to the base 256.
@@ -66,10 +66,10 @@ module IntEncoding {
     ensures (a + 256 * b + 65536 * c + 16777216 * d) / 65536 % 256 == c
     ensures (a + 256 * b + 65536 * c + 16777216 * d) / 16777216 % 256 == d
   {
-    val x: Int := a + 256 * b + 65536 * c + 16777216 * d;
-    assert x / 256 == b + 256 * c + 65536 * d;
-    assert x / 65536 == c + 256 * d;
-    assert x / 16777216 == d;
+    val x: Int := a + 256 * b + 65536 * c + 16777216 * d
+    assert x / 256 == b + 256 * c + 65536 * d
+    assert x / 65536 == c + 256 * d
+    assert x / 16777216 == d
   }
 
   // The value of four bytes.
@@ -77,26 +77,26 @@ module IntEncoding {
     requires Seq.length(bs) == u32_bytes && is_bytes(bs)
     ensures le_dec32(bs) == bs[0] + 256 * bs[1] + 65536 * bs[2] + 16777216 * bs[3]
   {
-    reveal le_dec32;
+    reveal le_dec32
   }
 
   lemma lemma_le_dec_enc32(bs: Seq[Int])
     requires Seq.length(bs) == u32_bytes && is_bytes(bs)
     ensures le_enc32(le_dec32(bs)) == bs
   {
-    dec32_bytes(bs);
-    digits32(bs[0], bs[1], bs[2], bs[3]);
-    val x: Int := le_dec32(bs);
-    assert x % 256 == bs[0] && x / 256 % 256 == bs[1];
-    assert x / 65536 % 256 == bs[2] && x / 16777216 % 256 == bs[3];
-    reveal le_enc32;
-    assert le_enc32(x) == [bs[0], bs[1], bs[2], bs[3]];
+    dec32_bytes(bs)
+    digits32(bs[0], bs[1], bs[2], bs[3])
+    val x: Int := le_dec32(bs)
+    assert x % 256 == bs[0] && x / 256 % 256 == bs[1]
+    assert x / 65536 % 256 == bs[2] && x / 16777216 % 256 == bs[3]
+    reveal le_enc32
+    assert le_enc32(x) == [bs[0], bs[1], bs[2], bs[3]]
   }
 
   lemma lemma_enc_32_0()
     ensures le_enc32(0) == repeat(0, 4)
   {
-    reveal le_enc32;
+    reveal le_enc32
   }
 
   // The lower half of x, then the upper half.
@@ -114,23 +114,23 @@ module IntEncoding {
     ensures forall x: Int :: {le_enc64(x)}
       Seq.length(le_enc64(x)) == u64_bytes && is_bytes(le_enc64(x))
   {
-    reveal le_enc64;
+    reveal le_enc64
   }
 
   auto lemma le_dec64_u64()
     ensures forall bs: Seq[Int] :: {le_dec64(bs)} is_u64(le_dec64(bs))
   {
-    reveal le_dec64;
+    reveal le_dec64
   }
 
   lemma enc_dec64(x: Int)
     requires is_u64(x)
     ensures le_dec64(le_enc64(x)) == x
   {
-    reveal le_enc64;
-    reveal le_dec64;
-    assert le_enc64(x)[..4] == le_enc32(x % 4294967296);
-    assert le_enc64(x)[4..] == le_enc32(x / 4294967296);
+    reveal le_enc64
+    reveal le_dec64
+    assert le_enc64(x)[..4] == le_enc32(x % 4294967296)
+    assert le_enc64(x)[4..] == le_enc32(x / 4294967296)
   }
 
   auto lemma lemma_le_enc_dec64()
@@ -140,7 +140,7 @@ module IntEncoding {
     assert forall x: Int :: {le_dec64(le_enc64(x))}
       is_u64(x) ==> le_dec64(le_enc64(x)) == x
     with {
-      if (is_u64(x)) { enc_dec64(x); }
+      if (is_u64(x)) { enc_dec64(x) }
     }
   }
 
@@ -148,10 +148,10 @@ module IntEncoding {
     requires Seq.length(bs) == u64_bytes && is_bytes(bs)
     ensures le_enc64(le_dec64(bs)) == bs
   {
-    reveal le_enc64;
-    reveal le_dec64;
-    lemma_le_dec_enc32(bs[..4]);
-    lemma_le_dec_enc32(bs[4..]);
+    reveal le_enc64
+    reveal le_dec64
+    lemma_le_dec_enc32(bs[..4])
+    lemma_le_dec_enc32(bs[4..])
   }
 
   auto lemma lemma_le_dec_enc64()
@@ -161,21 +161,21 @@ module IntEncoding {
     assert forall bs: Seq[Int] :: {le_enc64(le_dec64(bs))}
       Seq.length(bs) == u64_bytes && is_bytes(bs) ==> le_enc64(le_dec64(bs)) == bs
     with {
-      if (Seq.length(bs) == u64_bytes && is_bytes(bs)) { dec_enc64(bs); }
+      if (Seq.length(bs) == u64_bytes && is_bytes(bs)) { dec_enc64(bs) }
     }
   }
 
   lemma lemma_enc_0()
     ensures le_enc64(0) == repeat(0, 8)
   {
-    reveal le_enc64;
-    lemma_enc_32_0();
+    reveal le_enc64
+    lemma_enc_32_0()
   }
 
   lemma lemma_dec_0()
     ensures le_dec64(repeat(0, 8)) == 0
   {
-    lemma_enc_0();
+    lemma_enc_0()
   }
 
   // bs[off:] with x's encoding at its start.
@@ -184,8 +184,8 @@ module IntEncoding {
       off + u64_bytes <= Seq.length(d)
     ensures Bytes.valid(bs, d[..off] ++ le_enc64(x) ++ d[off + u64_bytes..])
   {
-    val b: Seq[Int] := bs.Bytes.bytes;
-    bs.Bytes.bytes := b[..off] ++ le_enc64(x) ++ b[off + u64_bytes..];
+    val b: Seq[Int] := bs.Bytes.bytes
+    bs.Bytes.bytes := b[..off] ++ le_enc64(x) ++ b[off + u64_bytes..]
   }
 
   proc uint64_get(bs: Ref, off: Int, implicit ghost d: Seq[Int])
@@ -193,8 +193,8 @@ module IntEncoding {
     requires Bytes.valid(bs, d) && 0 <= off && off + u64_bytes <= Seq.length(d)
     ensures Bytes.valid(bs, d) && x == le_dec64(d[off..off + u64_bytes])
   {
-    val b: Seq[Int] := bs.Bytes.bytes;
-    x := le_dec64(b[off..off + u64_bytes]);
+    val b: Seq[Int] := bs.Bytes.bytes
+    x := le_dec64(b[off..off + u64_bytes])
   }
 
   proc uint32_put(x: Int, off: Int, bs: Ref, implicit ghost d: Seq[Int])
@@ -202,8 +202,8 @@ module IntEncoding {
       off + u32_bytes <= Seq.length(d)
     ensures Bytes.valid(bs, d[..off] ++ le_enc32(x) ++ d[off + u32_bytes..])
   {
-    val b: Seq[Int] := bs.Bytes.bytes;
-    bs.Bytes.bytes := b[..off] ++ le_enc32(x) ++ b[off + u32_bytes..];
+    val b: Seq[Int] := bs.Bytes.bytes
+    bs.Bytes.bytes := b[..off] ++ le_enc32(x) ++ b[off + u32_bytes..]
   }
 
   proc uint32_get(bs: Ref, off: Int, implicit ghost d: Seq[Int])
@@ -211,8 +211,8 @@ module IntEncoding {
     requires Bytes.valid(bs, d) && 0 <= off && off + u32_bytes <= Seq.length(d)
     ensures Bytes.valid(bs, d) && x == le_dec32(d[off..off + u32_bytes])
   {
-    val b: Seq[Int] := bs.Bytes.bytes;
-    x := le_dec32(b[off..off + u32_bytes]);
+    val b: Seq[Int] := bs.Bytes.bytes
+    x := le_dec32(b[off..off + u32_bytes])
   }
 }
 
@@ -293,7 +293,7 @@ module Marshal {
     requires d[off..off + 8] == le_enc64(x)
     ensures Bytes.valid(bs, d) && x1 == x
   {
-    x1 := uint64_get(bs, off);
+    x1 := uint64_get(bs, off)
   }
 
   proc uint32_decode(bs: Ref, off: Int, ghost x: Int, implicit ghost d: Seq[Int])
@@ -302,7 +302,7 @@ module Marshal {
     requires d[off..off + 4] == le_enc32(x)
     ensures Bytes.valid(bs, d) && x1 == x
   {
-    x1 := uint32_get(bs, off);
+    x1 := uint32_get(bs, off)
   }
 
   // The encodings of xs, one after the other.
@@ -317,7 +317,7 @@ module Marshal {
     decreases Seq.length(xs)
   {
     if (Seq.length(xs) > 0) {
-      enc_uint64_len(xs[1..]);
+      enc_uint64_len(xs[1..])
     }
   }
 
@@ -326,8 +326,8 @@ module Marshal {
     decreases Seq.length(xs)
   {
     if (Seq.length(xs) > 0) {
-      enc_uint64_bytes(xs[1..]);
-      unfold seq_enc_uint64(xs);
+      enc_uint64_bytes(xs[1..])
+      unfold seq_enc_uint64(xs)
     }
   }
 
@@ -343,7 +343,7 @@ module Marshal {
     decreases Seq.length(xs)
   {
     if (k > 0) {
-      enc_uint64_one(xs[1..], k - 1);
+      enc_uint64_one(xs[1..], k - 1)
     }
   }
 
@@ -355,10 +355,10 @@ module Marshal {
     decreases Seq.length(xs)
   {
     if (k > 0) {
-      enc_uint64_modify_one(xs[1..], k - 1, x);
-      assert xs[k := x][1..] == xs[1..][k - 1 := x];
+      enc_uint64_modify_one(xs[1..], k - 1, x)
+      assert xs[k := x][1..] == xs[1..][k - 1 := x]
     } else {
-      assert xs[k := x][1..] == xs[1..];
+      assert xs[k := x][1..] == xs[1..]
     }
   }
 
@@ -377,7 +377,7 @@ module Marshal {
     decreases Seq.length(bs)
   {
     if (Seq.length(bs) >= 8) {
-      decode_uint64_seq_len(bs[8..]);
+      decode_uint64_seq_len(bs[8..])
     }
   }
 
@@ -387,7 +387,7 @@ module Marshal {
     decreases Seq.length(xs)
   {
     if (Seq.length(xs) > 0) {
-      decode_encode_uint64_seq_id(xs[1..]);
+      decode_encode_uint64_seq_id(xs[1..])
     }
   }
 
@@ -397,7 +397,7 @@ module Marshal {
     decreases Seq.length(bs)
   {
     if (Seq.length(bs) >= 8) {
-      encode_decode_uint64_seq(bs[8..]);
+      encode_decode_uint64_seq(bs[8..])
     }
   }
 
@@ -406,11 +406,11 @@ module Marshal {
     ensures decode_uint64_seq_one(bs, k) == decode_uint64_seq(bs)[k]
     decreases Seq.length(bs)
   {
-    val rest: Seq[Int] := decode_uint64_seq(bs[8..]);
-    decode_uint64_seq_len(bs[8..]);
+    val rest: Seq[Int] := decode_uint64_seq(bs[8..])
+    decode_uint64_seq_len(bs[8..])
     if (k > 0) {
-      decode_uint64_seq_one_spec(bs[8..], k - 1);
-      assert bs[8..][(k - 1) * 8..k * 8] == bs[k * 8..(k + 1) * 8];
+      decode_uint64_seq_one_spec(bs[8..], k - 1)
+      assert bs[8..][(k - 1) * 8..k * 8] == bs[k * 8..(k + 1) * 8]
     } else {
     }
   }
@@ -421,11 +421,11 @@ module Marshal {
     ensures decode_uint64_seq(Collections.splice(bs, k * 8, le_enc64(x))) ==
       decode_uint64_seq(bs)[k := x]
   {
-    val xs: Seq[Int] := decode_uint64_seq(bs);
-    decode_uint64_seq_len(bs);
-    encode_decode_uint64_seq(bs);
-    enc_uint64_modify_one(xs, k, x);
-    decode_encode_uint64_seq_id(xs[k := x]);
+    val xs: Seq[Int] := decode_uint64_seq(bs)
+    decode_uint64_seq_len(bs)
+    encode_decode_uint64_seq(bs)
+    enc_uint64_modify_one(xs, k, x)
+    decode_encode_uint64_seq_id(xs[k := x])
   }
 
   lemma zero_encode_seq_uint64(n: Int)
@@ -433,10 +433,10 @@ module Marshal {
     ensures seq_enc_uint64(repeat(0, n)) == repeat(0, 8 * n)
     decreases n
   {
-    lemma_enc_0();
+    lemma_enc_0()
     if (n > 0) {
-      zero_encode_seq_uint64(n - 1);
-      assert repeat(0, n)[1..] == repeat(0, n - 1);
+      zero_encode_seq_uint64(n - 1)
+      assert repeat(0, n)[1..] == repeat(0, n - 1)
     }
   }
 }
@@ -449,8 +449,8 @@ module ByteHelpers {
     requires 0 <= off && off + Seq.length(d) <= Seq.length(d0)
     ensures own(bs0.Bytes.bytes, Collections.splice(d0, off, d)) && Bytes.valid(bs, d)
   {
-    val len: Int := Bytes.len(bs);
-    Bytes.copy_segment(bs0, off, bs, 0, len);
+    val len: Int := Bytes.len(bs)
+    Bytes.copy_segment(bs0, off, bs, 0, len)
   }
 
   // Equal: whether the bytes are the same.
@@ -459,10 +459,10 @@ module ByteHelpers {
     requires Bytes.valid(bs1, d1) && Bytes.valid(bs2, d2)
     ensures Bytes.valid(bs1, d1) && Bytes.valid(bs2, d2) && eq == (d1 == d2)
   {
-    val n: Int := Bytes.len(bs1);
-    val n2: Int := Bytes.len(bs2);
-    var i: Int := 0;
-    eq := n == n2;
+    val n: Int := Bytes.len(bs1)
+    val n2: Int := Bytes.len(bs2)
+    var i: Int := 0
+    eq := n == n2
     while (eq && i < n)
       invariant Bytes.valid(bs1, d1) && Bytes.valid(bs2, d2) && n == Seq.length(d1)
       invariant eq ==> n == Seq.length(d2) && 0 <= i && i <= n
@@ -470,12 +470,12 @@ module ByteHelpers {
         (forall k: Int :: {d1[k]} {d2[k]} 0 <= k && k < i ==> d1[k] == d2[k])
       invariant !eq ==> d1 != d2
     {
-      val b1: Int := Bytes.get(bs1, i);
-      val b2: Int := Bytes.get(bs2, i);
+      val b1: Int := Bytes.get(bs1, i)
+      val b2: Int := Bytes.get(bs2, i)
       if (b1 != b2) {
-        eq := false;
+        eq := false
       } else {
-        i := i + 1;
+        i := i + 1
       }
     }
   }
@@ -487,19 +487,19 @@ module ByteHelpers {
     ensures Bytes.valid(bs, d)
     ensures yes == (forall i: Int :: {d[i]} 0 <= i && i < Seq.length(d) ==> d[i] == 0)
   {
-    var i: Int := 0;
-    val n: Int := Bytes.len(bs);
-    yes := true;
+    var i: Int := 0
+    val n: Int := Bytes.len(bs)
+    yes := true
     while (yes && i < n)
       invariant Bytes.valid(bs, d) && n == Seq.length(d) && 0 <= i && i <= n
       invariant forall k: Int :: {d[k]} 0 <= k && k < i ==> d[k] == 0
       invariant !yes ==> 0 <= i && i < n && d[i] != 0
     {
-      val b: Int := Bytes.get(bs, i);
+      val b: Int := Bytes.get(bs, i)
       if (b != 0) {
-        yes := false;
+        yes := false
       } else {
-        i := i + 1;
+        i := i + 1
       }
     }
   }

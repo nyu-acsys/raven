@@ -27,7 +27,7 @@ module IndBlocks {
   lemma zero_block_blknos()
     ensures block_has_blknos(repeat(0, 4096), zero())
   {
-    zero_encode_seq_uint64(512);
+    zero_encode_seq_uint64(512)
   }
 
   func to_blknos(bs: Seq[Int]) returns (blknos: Seq[Int]) {
@@ -39,15 +39,15 @@ module IndBlocks {
     requires is_block(bs) && is_bytes(bs)
     ensures valid(to_blknos(bs)) && block_has_blknos(bs, to_blknos(bs))
   {
-    decode_uint64_seq_len(bs);
-    encode_decode_uint64_seq(bs);
+    decode_uint64_seq_len(bs)
+    encode_decode_uint64_seq(bs)
   }
 
   lemma to_blknos_zero()
     ensures to_blknos(repeat(0, 4096)) == zero()
   {
-    zero_encode_seq_uint64(512);
-    decode_encode_uint64_seq_id(zero());
+    zero_encode_seq_uint64(512)
+    decode_encode_uint64_seq_id(zero())
   }
 
   proc decode_one(bs: Ref, k: Int, implicit ghost d: Seq[Int])
@@ -55,8 +55,8 @@ module IndBlocks {
     requires Bytes.valid(bs, d) && is_block(d) && 0 <= k && k < 512
     ensures Bytes.valid(bs, d) && bn == to_blknos(d)[k]
   {
-    bn := uint64_get(bs, k * 8);
-    decode_uint64_seq_one_spec(d, k);
+    bn := uint64_get(bs, k * 8)
+    decode_uint64_seq_one_spec(d, k)
   }
 
   proc modify_one(bs: Ref, k: Int, bn: Int, implicit ghost d: Seq[Int])
@@ -67,7 +67,7 @@ module IndBlocks {
     ensures is_bytes(splice(d, k * 8, le_enc64(bn)))
     ensures to_blknos(splice(d, k * 8, le_enc64(bn))) == to_blknos(d)[k := bn]
   {
-    decode_uint64_seq_modify_one(d, k, bn);
-    uint64_put(bn, k * 8, bs);
+    decode_uint64_seq_modify_one(d, k, bn)
+    uint64_put(bn, k * 8, bs)
   }
 }

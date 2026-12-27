@@ -22,8 +22,8 @@ module Disk {
     requires 0 <= x && x < 18446744073709551616
     ensures is_block(x)
   {
-    IntBits.pow_64();
-    IntBits.pow_le(64, 32768);
+    IntBits.pow_64()
+    IntBits.pow_le(64, 32768)
   }
 
   durable field blk: Int where is_block
@@ -38,7 +38,7 @@ module Disk {
     requires own(loc(a).blk, v, p)
     ensures own(loc(a).blk, v, p) && r == v
   {
-    r := loc(a).blk;
+    r := loc(a).blk
   }
 
   // Physically atomic block writes: the disk model's assumption.
@@ -46,6 +46,6 @@ module Disk {
     requires is_block(v) && (exists w: Int :: own(loc(a).blk, w))
     ensures own(loc(a).blk, v)
   {
-    loc(a).blk := v;
+    loc(a).blk := v
   }
 }

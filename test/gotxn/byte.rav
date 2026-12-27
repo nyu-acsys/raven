@@ -55,9 +55,9 @@ module Byte :> ByteSpec {
   auto lemma bit_other() {}
 
   lemma ext(b1: T, b2: T) {
-    assert bit(b1, 0) == bit(b2, 0) && bit(b1, 1) == bit(b2, 1);
-    assert bit(b1, 2) == bit(b2, 2) && bit(b1, 3) == bit(b2, 3);
-    assert bit(b1, 4) == bit(b2, 4) && bit(b1, 5) == bit(b2, 5);
-    assert bit(b1, 6) == bit(b2, 6) && bit(b1, 7) == bit(b2, 7);
+    assert bit(b1, 0) == bit(b2, 0) && bit(b1, 1) == bit(b2, 1)
+    assert bit(b1, 2) == bit(b2, 2) && bit(b1, 3) == bit(b2, 3)
+    assert bit(b1, 4) == bit(b2, 4) && bit(b1, 5) == bit(b2, 5)
+    assert bit(b1, 6) == bit(b2, 6) && bit(b1, 7) == bit(b2, 7)
   }
 }

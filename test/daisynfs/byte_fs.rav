@@ -74,7 +74,7 @@ module BlockFs[O: InodeContent] {
       is_lba(n) ==> idx_valid(idx_from_flat(n)) && is_data(idx_from_flat(n))
       with {
       if (is_lba(n)) {
-        from_flat_valid(n);
+        from_flat_valid(n)
       }
     }
   }
@@ -113,7 +113,7 @@ module BlockFs[O: InodeContent] {
     ensures own(bs.Bytes.bytes, blk(st, n))
     ensures is_block(blk(st, n)) && Bytes.is_bytes(blk(st, n))
   {
-    bs := IndFs.read(fs, tx, idx_from_flat(n), i, ino);
+    bs := IndFs.read(fs, tx, idx_from_flat(n), i, ino)
   }
 
   // block_zero_free: the blocks of the opened inode ino from start to start + len become
@@ -128,11 +128,11 @@ module BlockFs[O: InodeContent] {
     ensures F.txn(tx, e, h, o) && inode(h, ino, st1) && mem_inode(i, st1.iv)
     ensures blk_kept_below(st, st1, start)
   {
-    done, st1 := IndFs.zero_from(fs, tx, start, len, ino, i);
+    done, st1 := IndFs.zero_from(fs, tx, start, len, ino, i)
     assert forall m: Int :: {idx_from_flat(m)} is_lba(m) ==> flat(idx_from_flat(m)) == m
       with {
       if (is_lba(m)) {
-        from_to_flat_id(m);
+        from_to_flat_id(m)
       }
     }
   }
@@ -150,7 +150,7 @@ module BlockFs[O: InodeContent] {
       (forall m: Int :: {blk(st, m)}
          off <= m && m < off + len ==> blk(st, m) == FsTree.zero_block())
   {
-    ok := IndFs.check_zero(fs, tx, off, len, ino, i);
+    ok := IndFs.check_zero(fs, tx, off, len, ino, i)
   }
 
   // block_write: block n of the opened inode ino becomes the block b, of contents d.
@@ -166,12 +166,12 @@ module BlockFs[O: InodeContent] {
     ensures ok ? blk_changed(st, st1, n, d) : blk_same(st, st1)
     ensures ok ? own(b.Bytes.bytes, []) : Bytes.valid(b, d)
   {
-    ok, v1, st1 := IndFs.write(fs, tx, idx_from_flat(n), i, c, b, ino);
+    ok, v1, st1 := IndFs.write(fs, tx, idx_from_flat(n), i, c, b, ino)
     assert forall m: Int :: {idx_from_flat(m)}
       is_lba(m) && idx_from_flat(m) == idx_from_flat(n) ==> m == n
       with {
       if (is_lba(m)) {
-        from_flat_inj(m, n);
+        from_flat_inj(m, n)
       }
     }
   }
@@ -197,7 +197,7 @@ module Round {
     ensures x == x / 4096 * 4096 + x % 4096 && 0 <= x % 4096 && x % 4096 < 4096
     ensures (x / 4096 * 4096) % 4096 == 0
   {
-    block_multiple(x / 4096);
+    block_multiple(x / 4096)
   }
 
   // The start of the block after x's.
@@ -205,9 +205,9 @@ module Round {
     requires 0 <= x
     ensures (x + (4096 - x % 4096)) % 4096 == 0
   {
-    div_mod(x);
-    block_multiple(x / 4096 + 1);
-    assert x + (4096 - x % 4096) == (x / 4096 + 1) * 4096;
+    div_mod(x)
+    block_multiple(x / 4096 + 1)
+    assert x + (4096 - x % 4096) == (x / 4096 + 1) * 4096
   }
 
   // Rounding up to blocks, of at most m blocks.
@@ -217,7 +217,7 @@ module Round {
     ensures roundup(x, 4096) == (x % 4096 == 0 ? x : x - x % 4096 + 4096)
     ensures roundup(x, 4096) <= m * 4096
   {
-    block_multiple(div_roundup(x, 4096));
+    block_multiple(div_roundup(x, 4096))
   }
 
   // Two round-ups to blocks are whole blocks apart.
@@ -225,9 +225,9 @@ module Round {
     requires 0 <= x && 0 <= y
     ensures (roundup(y, 4096) - roundup(x, 4096)) % 4096 == 0
   {
-    ghost val q: Int := div_roundup(y, 4096) - div_roundup(x, 4096);
-    block_multiple(q);
-    assert roundup(y, 4096) - roundup(x, 4096) == q * 4096;
+    ghost val q: Int := div_roundup(y, 4096) - div_roundup(x, 4096)
+    block_multiple(q)
+    assert roundup(y, 4096) - roundup(x, 4096) == q * 4096
   }
 }
 
@@ -273,7 +273,7 @@ module ByteFs[O: InodeContent] {
     ensures 0 <= st.iv.meta.sz && st.iv.meta.sz <= max_sz
     ensures Inodes.attrs_valid(st.iv.meta.attrs)
   {
-    IndFs.inode_tree(ino);
+    IndFs.inode_tree(ino)
   }
 
   // Blocks that are the same keep the raw bytes.
@@ -282,13 +282,13 @@ module ByteFs[O: InodeContent] {
       BlockFs.is_lba(m) ==> blk(st1, m) == blk(st, m)
     ensures raw_data(st1) == raw_data(st)
   {
-    ghost val r: Seq[Int] := raw_data(st);
-    ghost val r1: Seq[Int] := raw_data(st1);
+    ghost val r: Seq[Int] := raw_data(st)
+    ghost val r1: Seq[Int] := raw_data(st1)
     assert forall k: Int :: {r1[k]} 0 <= k && k < max_sz ==> r1[k] == r[k]
       with {
-      assert BlockFs.is_lba(k / 4096);
+      assert BlockFs.is_lba(k / 4096)
     }
-    assert r1 == r;
+    assert r1 == r
   }
 
   // alignedRead: the block at the byte offset off.
@@ -302,8 +302,8 @@ module ByteFs[O: InodeContent] {
     ensures own(bs.Bytes.bytes, raw_data(st)[off..off + 4096])
     ensures Bytes.is_bytes(raw_data(st)[off..off + 4096])
   {
-    Round.div_mod(off);
-    bs := BlockFs.read(fs, tx, ino, i, off / 4096);
+    Round.div_mod(off)
+    bs := BlockFs.read(fs, tx, ino, i, off / 4096)
   }
 
   // alignedRawWrite: the block at the byte offset off becomes bs, of contents d.
@@ -321,26 +321,26 @@ module ByteFs[O: InodeContent] {
     ensures !ok ==> file_data(st1) == file_data(st)
     ensures ok ? own(bs.Bytes.bytes, []) : Bytes.valid(bs, d)
   {
-    sz_bound(ino);
-    Round.div_mod(off);
-    var c: Ref;
-    ghost var v: BlknoCache.Val;
-    c, v := BlknoCache.new_cache();
-    ok, v, st1 := BlockFs.block_write(fs, tx, ino, i, c, off / 4096, bs);
+    sz_bound(ino)
+    Round.div_mod(off)
+    var c: Ref
+    ghost var v: BlknoCache.Val
+    c, v := BlknoCache.new_cache()
+    ok, v, st1 := BlockFs.block_write(fs, tx, ino, i, c, off / 4096, bs)
     {!
       if (ok) {
-        ghost val r: Seq[Int] := raw_data(st);
-        ghost val r1: Seq[Int] := raw_data(st1);
+        ghost val r: Seq[Int] := raw_data(st)
+        ghost val r1: Seq[Int] := raw_data(st1)
         assert forall k: Int :: {r1[k]}
           0 <= k && k < max_sz ==>
             r1[k] == (off <= k && k < off + 4096 ? d[k - off] : r[k])
           with {
-          assert BlockFs.is_lba(k / 4096);
+          assert BlockFs.is_lba(k / 4096)
         }
-        assert Seq.length(C.splice(r, off, d)) == max_sz;
-        assert r1 == C.splice(r, off, d);
+        assert Seq.length(C.splice(r, off, d)) == max_sz
+        assert r1 == C.splice(r, off, d)
       } else {
-        bytes_frame(st, st1);
+        bytes_frame(st, st1)
       }
     !}
   }
@@ -360,11 +360,11 @@ module ByteFs[O: InodeContent] {
     ensures file_data(st1) == (ok ? C.splice(file_data(st), off, d) : file_data(st))
     ensures ok ? own(bs.Bytes.bytes, []) : Bytes.valid(bs, d)
   {
-    sz_bound(ino);
-    ok, st1 := aligned_raw_write(fs, tx, ino, i, bs, off);
+    sz_bound(ino)
+    ok, st1 := aligned_raw_write(fs, tx, ino, i, bs, off)
     {!
       if (ok) {
-        C.splice_prefix(raw_data(st), off, d, st.iv.meta.sz);
+        C.splice_prefix(raw_data(st), off, d, st.iv.meta.sz)
       }
     !}
   }
@@ -380,27 +380,27 @@ module ByteFs[O: InodeContent] {
     ensures F.txn(tx, e, h, o) && inode(h, ino, st) && mem_inode(i, st.iv)
     ensures own(bs.Bytes.bytes, file_data(st)[off..off + len])
   {
-    sz_bound(ino);
-    ghost val raw: Seq[Int] := raw_data(st);
-    C.prefix_slice(raw, st.iv.meta.sz, off, off + len);
-    Round.div_mod(off);
-    val off0: Int := off / 4096 * 4096;
-    bs := aligned_read(fs, tx, ino, i, off0);
+    sz_bound(ino)
+    ghost val raw: Seq[Int] := raw_data(st)
+    C.prefix_slice(raw, st.iv.meta.sz, off, off + len)
+    Round.div_mod(off)
+    val off0: Int := off / 4096 * 4096
+    bs := aligned_read(fs, tx, ino, i, off0)
     if (off0 + 4096 >= off + len) {
       // the entire read is in one block
-      Bytes.subslice(bs, off % 4096, off % 4096 + len);
-      C.double_subslice(raw, off0, off0 + 4096, off % 4096, off % 4096 + len);
+      Bytes.subslice(bs, off % 4096, off % 4096 + len)
+      C.double_subslice(raw, off0, off0 + 4096, off % 4096, off % 4096 + len)
     } else {
       // only keep data starting at off
-      Bytes.subslice(bs, off % 4096, 4096);
-      C.double_subslice(raw, off0, off0 + 4096, off % 4096, 4096);
-      val read_bytes: Int := Bytes.len(bs);
-      val off2: Int := off0 + 4096;
-      val bs2: Ref := aligned_read(fs, tx, ino, i, off2);
-      Bytes.subslice(bs2, 0, len - read_bytes);
-      C.double_subslice(raw, off2, off2 + 4096, 0, len - read_bytes);
-      Bytes.append_bytes(bs, bs2);
-      C.subslice_app(raw, off, off2, off + len);
+      Bytes.subslice(bs, off % 4096, 4096)
+      C.double_subslice(raw, off0, off0 + 4096, off % 4096, 4096)
+      val read_bytes: Int := Bytes.len(bs)
+      val off2: Int := off0 + 4096
+      val bs2: Ref := aligned_read(fs, tx, ino, i, off2)
+      Bytes.subslice(bs2, 0, len - read_bytes)
+      C.double_subslice(raw, off2, off2 + 4096, 0, len - read_bytes)
+      Bytes.append_bytes(bs, bs2)
+      C.subslice_app(raw, off, off2, off + len)
     }
   }
 
@@ -416,9 +416,9 @@ module ByteFs[O: InodeContent] {
     ensures own(bs.Bytes.bytes, file_data(st)[off..off + len])
   {
     // after the subslice we have a slice with the right capacity
-    bs := Bytes.new_bytes(len);
-    Bytes.subslice(bs, 0, 0);
-    var off1: Int := off;
+    bs := Bytes.new_bytes(len)
+    Bytes.subslice(bs, 0, 0)
+    var off1: Int := off
     while (off1 < off + len)
       invariant F.is_fs(fs, e) && F.txn(tx, e, h, o)
       invariant inode(h, ino, st) && mem_inode(i, st.iv)
@@ -426,17 +426,17 @@ module ByteFs[O: InodeContent] {
       invariant off + len <= Seq.length(file_data(st))
       invariant own(bs.Bytes.bytes, file_data(st)[off..off1])
     {
-      Round.div_mod(off1);
-      var next_len: Int := 4096;
+      Round.div_mod(off1)
+      var next_len: Int := 4096
       if (off + len - off1 <= 4096) {
-        next_len := off + len - off1;
+        next_len := off + len - off1
       } else if (off1 % 4096 != 0) {
-        next_len := 4096 - off1 % 4096;
+        next_len := 4096 - off1 % 4096
       }
-      val next_bs: Ref := read_internal(fs, tx, ino, i, off1, next_len);
-      Bytes.append_bytes(bs, next_bs);
-      C.subslice_app(file_data(st), off, off1, off1 + next_len);
-      off1 := off1 + next_len;
+      val next_bs: Ref := read_internal(fs, tx, ino, i, off1, next_len)
+      Bytes.append_bytes(bs, next_bs)
+      C.subslice_app(file_data(st), off, off1, off1 + next_len)
+      off1 := off1 + next_len
     }
   }
 
@@ -452,17 +452,17 @@ module ByteFs[O: InodeContent] {
     ensures ok ==> off + len <= Seq.length(file_data(st)) &&
       own(bs.Bytes.bytes, file_data(st)[off..off + len])
   {
-    sz_bound(ino);
-    val m: Inodes.Meta := MemInodes.meta(i);
+    sz_bound(ino)
+    val m: Inodes.Meta := MemInodes.meta(i)
     if (off + len > Bytes.u64_max || off + len > m.sz) {
-      ok := false;
-      bs := Bytes.new_bytes(0);
+      ok := false
+      bs := Bytes.new_bytes(0)
     } else {
-      ok := true;
+      ok := true
       if (len == 0) {
-        bs := Bytes.new_bytes(0);
+        bs := Bytes.new_bytes(0)
       } else {
-        bs := read_internal_large(fs, tx, ino, i, off, len);
+        bs := read_internal_large(fs, tx, ino, i, off, len)
       }
     }
   }
@@ -478,19 +478,19 @@ module ByteFs[O: InodeContent] {
     ensures F.txn(tx, e, h, o) && inode(h, ino, st) && mem_inode(i, st.iv)
     ensures ok ==> raw_data(st)[off..off + len] == Bytes.repeat(0, len)
   {
-    Round.div_mod(off);
-    Round.div_mod(len);
-    ok := BlockFs.block_check_zero(fs, tx, ino, i, off / 4096, len / 4096);
+    Round.div_mod(off)
+    Round.div_mod(len)
+    ok := BlockFs.block_check_zero(fs, tx, ino, i, off / 4096, len / 4096)
     {!
       if (ok) {
-        ghost val r: Seq[Int] := raw_data(st);
+        ghost val r: Seq[Int] := raw_data(st)
         assert forall k: Int :: {r[k]} off <= k && k < off + len ==> r[k] == 0
           with {
-          assert off / 4096 <= k / 4096 && k / 4096 < off / 4096 + len / 4096;
-          assert blk(st, k / 4096) == FsTree.zero_block();
+          assert off / 4096 <= k / 4096 && k / 4096 < off / 4096 + len / 4096
+          assert blk(st, k / 4096) == FsTree.zero_block()
         }
-        assert Seq.length(r[off..off + len]) == Seq.length(Bytes.repeat(0, len));
-        assert r[off..off + len] == Bytes.repeat(0, len);
+        assert Seq.length(r[off..off + len]) == Seq.length(Bytes.repeat(0, len))
+        assert r[off..off + len] == Bytes.repeat(0, len)
       }
     !}
   }
@@ -509,17 +509,17 @@ module ByteFs[O: InodeContent] {
     ensures ok ==>
       file_data(st)[off..] == Bytes.repeat(0, Seq.length(file_data(st)) - off)
   {
-    ok := raw_check_zero(fs, tx, ino, i, off, len);
+    ok := raw_check_zero(fs, tx, ino, i, off, len)
     {!
       if (ok) {
-        ghost val f: Seq[Int] := file_data(st);
-        ghost val r: Seq[Int] := raw_data(st);
+        ghost val f: Seq[Int] := file_data(st)
+        ghost val r: Seq[Int] := raw_data(st)
         assert forall k: Int :: {f[k]} off <= k && k < Seq.length(f) ==> f[k] == 0
           with {
-          assert r[off..off + len][k - off] == r[k];
+          assert r[off..off + len][k - off] == r[k]
         }
-        assert Seq.length(f[off..]) == Seq.length(Bytes.repeat(0, Seq.length(f) - off));
-        assert f[off..] == Bytes.repeat(0, Seq.length(f) - off);
+        assert Seq.length(f[off..]) == Seq.length(Bytes.repeat(0, Seq.length(f) - off))
+        assert f[off..] == Bytes.repeat(0, Seq.length(f) - off)
       }
     !}
   }
@@ -535,16 +535,16 @@ module ByteFs[O: InodeContent] {
     ensures Seq.length(junk) == delta && st1.iv.meta.attrs == st.iv.meta.attrs
     ensures file_data(st1) == file_data(st) ++ junk
   {
-    sz_bound(ino);
-    val m: Inodes.Meta := MemInodes.meta(i);
-    val sz1: Int := m.sz + delta;
-    st1 := IndFs.write_inode_meta(i, ino, Inodes.mk_meta(sz1, m.attrs));
-    junk := raw_data(st)[m.sz..sz1];
+    sz_bound(ino)
+    val m: Inodes.Meta := MemInodes.meta(i)
+    val sz1: Int := m.sz + delta
+    st1 := IndFs.write_inode_meta(i, ino, Inodes.mk_meta(sz1, m.attrs))
+    junk := raw_data(st)[m.sz..sz1]
     {!
       assert forall n: Int :: {blk(st1, n)}
-        BlockFs.is_lba(n) ==> blk(st1, n) == blk(st, n);
-      bytes_frame(st, st1);
-      C.prefix_app(raw_data(st), m.sz, sz1);
+        BlockFs.is_lba(n) ==> blk(st1, n) == blk(st, n)
+      bytes_frame(st, st1)
+      C.prefix_app(raw_data(st), m.sz, sz1)
     !}
   }
 
@@ -562,24 +562,24 @@ module ByteFs[O: InodeContent] {
     ensures forall k: Int :: {raw_data(st1)[k]}
       0 <= k && k < off ==> raw_data(st1)[k] == raw_data(st)[k]
   {
-    var sz_hint1: Int := sz_hint;
+    var sz_hint1: Int := sz_hint
     if (sz_hint1 > max_sz) {
-      sz_hint1 := max_sz;
+      sz_hint1 := max_sz
     }
-    val sz_blocks: Int := Round.div_roundup(sz_hint1, 4096);
-    Round.div_mod(off);
-    st1 := st;
+    val sz_blocks: Int := Round.div_roundup(sz_hint1, 4096)
+    Round.div_mod(off)
+    st1 := st
     if (sz_blocks <= off / 4096) {
-      done := true;
+      done := true
     } else {
-      val len: Int := sz_blocks - off / 4096;
-      done, st1 := BlockFs.block_zero_free(fs, tx, ino, i, off / 4096, len);
+      val len: Int := sz_blocks - off / 4096
+      done, st1 := BlockFs.block_zero_free(fs, tx, ino, i, off / 4096, len)
       {!
-        ghost val r: Seq[Int] := raw_data(st);
-        ghost val r1: Seq[Int] := raw_data(st1);
+        ghost val r: Seq[Int] := raw_data(st)
+        ghost val r1: Seq[Int] := raw_data(st1)
         assert forall k: Int :: {r1[k]} 0 <= k && k < off ==> r1[k] == r[k]
           with {
-          assert BlockFs.is_lba(k / 4096) && k / 4096 < off / 4096;
+          assert BlockFs.is_lba(k / 4096) && k / 4096 < off / 4096
         }
       !}
     }
@@ -596,14 +596,14 @@ module ByteFs[O: InodeContent] {
     ensures F.txn(tx, e, h, o) && inode(h, ino, st1) && mem_inode(i, st1.iv)
     ensures st1.iv.meta == st.iv.meta && file_data(st1) == file_data(st)
   {
-    sz_bound(ino);
-    val m: Inodes.Meta := MemInodes.meta(i);
-    val unused_start: Int := Round.roundup(m.sz, 4096);
-    done := false;
-    st1 := st;
+    sz_bound(ino)
+    val m: Inodes.Meta := MemInodes.meta(i)
+    val unused_start: Int := Round.roundup(m.sz, 4096)
+    done := false
+    st1 := st
     if (unused_start < max_sz) {
-      done, st1 := zero_from_raw(fs, tx, ino, i, unused_start, sz_hint);
-      assert file_data(st1) == file_data(st);
+      done, st1 := zero_from_raw(fs, tx, ino, i, unused_start, sz_hint)
+      assert file_data(st1) == file_data(st)
     }
   }
 
@@ -618,24 +618,24 @@ module ByteFs[O: InodeContent] {
     ensures sz1 <= Seq.length(file_data(st)) && st1.iv.meta.attrs == st.iv.meta.attrs
     ensures file_data(st1) == file_data(st)[..sz1]
   {
-    sz_bound(ino);
-    val m: Inodes.Meta := MemInodes.meta(i);
-    val old_sz: Int := m.sz;
-    ghost var st2: View;
-    st2 := IndFs.write_inode_meta(i, ino, Inodes.mk_meta(sz1, m.attrs));
+    sz_bound(ino)
+    val m: Inodes.Meta := MemInodes.meta(i)
+    val old_sz: Int := m.sz
+    ghost var st2: View
+    st2 := IndFs.write_inode_meta(i, ino, Inodes.mk_meta(sz1, m.attrs))
     {!
       assert forall n: Int :: {blk(st2, n)}
-        BlockFs.is_lba(n) ==> blk(st2, n) == blk(st, n);
-      bytes_frame(st, st2);
-      C.prefix_prefix(raw_data(st), m.sz, sz1);
+        BlockFs.is_lba(n) ==> blk(st2, n) == blk(st, n)
+      bytes_frame(st, st2)
+      C.prefix_prefix(raw_data(st), m.sz, sz1)
     !}
     // zero a limited amount of free space right away, within the same transaction
-    var size_to_zero: Int := old_sz;
+    var size_to_zero: Int := old_sz
     if (size_to_zero - sz1 > 4096 * (8 + 3 * 512)) {
-      size_to_zero := sz1 + 4096 * (8 + 3 * 512);
+      size_to_zero := sz1 + 4096 * (8 + 3 * 512)
     }
-    var done: Bool;
-    done, st1 := zero_free_space(fs, tx, ino, i, size_to_zero);
+    var done: Bool
+    done, st1 := zero_free_space(fs, tx, ino, i, size_to_zero)
   }
 
   // shrinkToEmpty: the inode's data become empty.
@@ -647,8 +647,8 @@ module ByteFs[O: InodeContent] {
     ensures F.txn(tx, e, h, o) && inode(h, ino, st1) && mem_inode(i, st1.iv)
     ensures file_data(st1) == [] && st1.iv.meta.attrs == st.iv.meta.attrs
   {
-    sz_bound(ino);
-    st1 := shrink_to(fs, tx, ino, i, 0);
+    sz_bound(ino)
+    st1 := shrink_to(fs, tx, ino, i, 0)
   }
 
   // updateInPlace: bs, of contents d, at off, within one block and the inode's size.
@@ -666,20 +666,20 @@ module ByteFs[O: InodeContent] {
     ensures st1.iv.meta == st.iv.meta
     ensures ok ==> file_data(st1) == C.splice(file_data(st), off, d)
   {
-    sz_bound(ino);
-    val n: Int := Bytes.len(bs);
+    sz_bound(ino)
+    val n: Int := Bytes.len(bs)
     if (n == 4096) {
-      ok, st1 := aligned_write(fs, tx, ino, i, bs, off);
+      ok, st1 := aligned_write(fs, tx, ino, i, bs, off)
     } else {
-      Round.div_mod(off);
-      val aligned_off: Int := off / 4096 * 4096;
-      val blk: Ref := aligned_read(fs, tx, ino, i, aligned_off);
-      ByteHelpers.copy_to(blk, off % 4096, bs);
-      ok, st1 := aligned_raw_write(fs, tx, ino, i, blk, aligned_off);
+      Round.div_mod(off)
+      val aligned_off: Int := off / 4096 * 4096
+      val blk: Ref := aligned_read(fs, tx, ino, i, aligned_off)
+      ByteHelpers.copy_to(blk, off % 4096, bs)
+      ok, st1 := aligned_raw_write(fs, tx, ino, i, blk, aligned_off)
       {!
         if (ok) {
-          C.double_splice(raw_data(st), aligned_off, aligned_off + 4096, off % 4096, d);
-          C.splice_prefix(raw_data(st), off, d, st.iv.meta.sz);
+          C.double_splice(raw_data(st), aligned_off, aligned_off + 4096, off % 4096, d)
+          C.splice_prefix(raw_data(st), off, d, st.iv.meta.sz)
         }
       !}
     }
@@ -699,26 +699,26 @@ module ByteFs[O: InodeContent] {
     ensures st1.iv.meta == st.iv.meta
     ensures ok ==> file_data(st1) == C.splice(file_data(st), off, d)
   {
-    ok := false;
-    st1 := st;
-    val n: Int := Bytes.len(bs);
+    ok := false
+    st1 := st
+    val n: Int := Bytes.len(bs)
     if (n == 0) {
     } else if (off % 4096 + n <= 4096) {
-      ok, st1 := update_in_place(fs, tx, ino, i, off, bs);
+      ok, st1 := update_in_place(fs, tx, ino, i, off, bs)
     } else {
-      Round.div_mod(off);
-      Round.next_block(off);
-      val len1: Int := 4096 - off % 4096;
-      val bs2: Ref := Bytes.split(bs, len1);
-      ghost val d2: Seq[Int] := d[len1..];
-      ok, st1 := update_in_place(fs, tx, ino, i, off, bs);
+      Round.div_mod(off)
+      Round.next_block(off)
+      val len1: Int := 4096 - off % 4096
+      val bs2: Ref := Bytes.split(bs, len1)
+      ghost val d2: Seq[Int] := d[len1..]
+      ok, st1 := update_in_place(fs, tx, ino, i, off, bs)
       if (ok) {
-        ghost val f: Seq[Int] := file_data(st);
-        ok, st1 := update_in_place(fs, tx, ino, i, off + len1, bs2);
+        ghost val f: Seq[Int] := file_data(st)
+        ok, st1 := update_in_place(fs, tx, ino, i, off + len1, bs2)
         {!
           if (ok) {
-            C.splice_splice(f, off, d[..len1], d2);
-            assert d[..len1] ++ d2 == d;
+            C.splice_splice(f, off, d[..len1], d2)
+            assert d[..len1] ++ d2 == d
           }
         !}
       }
@@ -746,37 +746,37 @@ module ByteFs[O: InodeContent] {
     ensures ok ==> Bytes.valid(bs2, d[written..]) &&
       file_data(st1) == file_data(st) ++ d[..written]
   {
-    sz_bound(ino);
-    val m: Inodes.Meta := MemInodes.meta(i);
-    val sz0: Int := m.sz;
-    Round.div_mod(sz0);
-    Round.next_block(sz0);
-    val remaining_space: Int := 4096 - sz0 % 4096;
-    ghost var junk: Seq[Int];
-    junk := grow_by(ino, i, remaining_space);
-    val n: Int := Bytes.len(bs);
-    var to_write: Int := remaining_space;
+    sz_bound(ino)
+    val m: Inodes.Meta := MemInodes.meta(i)
+    val sz0: Int := m.sz
+    Round.div_mod(sz0)
+    Round.next_block(sz0)
+    val remaining_space: Int := 4096 - sz0 % 4096
+    ghost var junk: Seq[Int]
+    junk := grow_by(ino, i, remaining_space)
+    val n: Int := Bytes.len(bs)
+    var to_write: Int := remaining_space
     if (n < to_write) {
-      to_write := n;
+      to_write := n
     }
-    val desired_size: Int := sz0 + to_write;
-    written := to_write;
-    bs2 := Bytes.split(bs, to_write);
-    ok, st1 := update_in_place(fs, tx, ino, i, sz0, bs);
+    val desired_size: Int := sz0 + to_write
+    written := to_write
+    bs2 := Bytes.split(bs, to_write)
+    ok, st1 := update_in_place(fs, tx, ino, i, sz0, bs)
     if (ok) {
-      ghost val f3: Seq[Int] := file_data(st1);
-      sz_bound(ino);
-      st1 := shrink_to(fs, tx, ino, i, desired_size);
+      ghost val f3: Seq[Int] := file_data(st1)
+      sz_bound(ino)
+      st1 := shrink_to(fs, tx, ino, i, desired_size)
       {!
-        ghost val f: Seq[Int] := file_data(st);
-        ghost val f1: Seq[Int] := file_data(st1);
+        ghost val f: Seq[Int] := file_data(st)
+        ghost val f1: Seq[Int] := file_data(st1)
         assert forall k: Int :: {f1[k]}
           0 <= k && k < Seq.length(f1) ==> f1[k] == (k < sz0 ? f[k] : d[k - sz0])
           with {
-          assert f1[k] == f3[k];
+          assert f1[k] == f3[k]
         }
-        assert Seq.length(f ++ d[..to_write]) == Seq.length(f1);
-        assert f1 == f ++ d[..to_write];
+        assert Seq.length(f ++ d[..to_write]) == Seq.length(f1)
+        assert f1 == f ++ d[..to_write]
       !}
     }
   }
@@ -797,10 +797,10 @@ module ByteFs[O: InodeContent] {
     ensures st1.iv.meta.attrs == st.iv.meta.attrs
     ensures ok ==> file_data(st1) == file_data(st) ++ d
   {
-    ghost var written: Int;
-    var bs2: Ref;
-    ok, written, bs2, st1 := append_at_end(fs, tx, ino, i, bs);
-    assert d[..written] == d;
+    ghost var written: Int
+    var bs2: Ref
+    ok, written, bs2, st1 := append_at_end(fs, tx, ino, i, bs)
+    assert d[..written] == d
   }
 
   // appendIno: appends bs, of contents d.
@@ -817,23 +817,23 @@ module ByteFs[O: InodeContent] {
     ensures st1.iv.meta.attrs == st.iv.meta.attrs
     ensures ok ==> file_data(st1) == file_data(st) ++ d
   {
-    sz_bound(ino);
-    Round.next_block(Seq.length(file_data(st)));
-    ghost var written: Int;
-    var bs2: Ref;
-    ok, written, bs2, st1 := append_at_end(fs, tx, ino, i, bs);
+    sz_bound(ino)
+    Round.next_block(Seq.length(file_data(st)))
+    ghost var written: Int
+    var bs2: Ref
+    ok, written, bs2, st1 := append_at_end(fs, tx, ino, i, bs)
     if (ok) {
-      val n2: Int := Bytes.len(bs2);
+      val n2: Int := Bytes.len(bs2)
       if (n2 == 0) {
-        assert d[..written] == d;
+        assert d[..written] == d
       } else {
-        ghost val f2: Seq[Int] := file_data(st1);
-        ok, st1 := aligned_append(fs, tx, ino, i, bs2);
+        ghost val f2: Seq[Int] := file_data(st1)
+        ok, st1 := aligned_append(fs, tx, ino, i, bs2)
         {!
           if (ok) {
-            assert d[..written] ++ d[written..] == d;
+            assert d[..written] ++ d[written..] == d
             assert (file_data(st) ++ d[..written]) ++ d[written..] ==
-              file_data(st) ++ d;
+              file_data(st) ++ d
           }
         !}
       }
@@ -855,30 +855,30 @@ module ByteFs[O: InodeContent] {
     ensures st1.iv.meta.attrs == st.iv.meta.attrs
     ensures ok ==> file_data(st1) == write_data(file_data(st), off, d)
   {
-    ghost val f: Seq[Int] := file_data(st);
-    sz_bound(ino);
-    val m: Inodes.Meta := MemInodes.meta(i);
-    val n: Int := Bytes.len(bs);
+    ghost val f: Seq[Int] := file_data(st)
+    sz_bound(ino)
+    val m: Inodes.Meta := MemInodes.meta(i)
+    val n: Int := Bytes.len(bs)
     if (off + n <= m.sz) {
       // all in place
-      ok, st1 := overwrite(fs, tx, ino, i, off, bs);
+      ok, st1 := overwrite(fs, tx, ino, i, off, bs)
     } else if (off == m.sz) {
-      ok, st1 := append_ino(fs, tx, ino, i, bs);
-      assert f[..off] == f;
+      ok, st1 := append_ino(fs, tx, ino, i, bs)
+      assert f[..off] == f
     } else {
       // need to write some
-      val bs2: Ref := Bytes.split(bs, m.sz - off);
-      ghost val d1: Seq[Int] := d[..m.sz - off];
-      ghost val d2: Seq[Int] := d[m.sz - off..];
-      ok, st1 := overwrite(fs, tx, ino, i, off, bs);
+      val bs2: Ref := Bytes.split(bs, m.sz - off)
+      ghost val d1: Seq[Int] := d[..m.sz - off]
+      ghost val d2: Seq[Int] := d[m.sz - off..]
+      ok, st1 := overwrite(fs, tx, ino, i, off, bs)
       if (ok) {
-        sz_bound(ino);
-        ok, st1 := append_ino(fs, tx, ino, i, bs2);
+        sz_bound(ino)
+        ok, st1 := append_ino(fs, tx, ino, i, bs2)
         {!
           if (ok) {
-            assert d1 ++ d2 == d;
-            assert C.splice(f, off, d1) == f[..off] ++ d1;
-            assert (f[..off] ++ d1) ++ d2 == f[..off] ++ d;
+            assert d1 ++ d2 == d
+            assert C.splice(f, off, d1) == f[..off] ++ d1
+            assert (f[..off] ++ d1) ++ d2 == f[..off] ++ d
           }
         !}
       }
@@ -895,13 +895,13 @@ module ByteFs[O: InodeContent] {
     ensures F.txn(tx, e, h, o) && inode(h, ino, st1) && mem_inode(i, st1.iv)
     ensures file_data(st1) == file_data(st) && st1.iv.meta.attrs == a
   {
-    sz_bound(ino);
-    val m: Inodes.Meta := MemInodes.meta(i);
-    st1 := IndFs.write_inode_meta(i, ino, Inodes.mk_meta(m.sz, a));
+    sz_bound(ino)
+    val m: Inodes.Meta := MemInodes.meta(i)
+    st1 := IndFs.write_inode_meta(i, ino, Inodes.mk_meta(m.sz, a))
     {!
       assert forall n: Int :: {blk(st1, n)}
-        BlockFs.is_lba(n) ==> blk(st1, n) == blk(st, n);
-      bytes_frame(st, st1);
+        BlockFs.is_lba(n) ==> blk(st1, n) == blk(st, n)
+      bytes_frame(st, st1)
     !}
   }
 
@@ -917,10 +917,10 @@ module ByteFs[O: InodeContent] {
       Inodes.mk_attrs(ty, st.iv.meta.attrs.mode, st.iv.meta.attrs.uid,
                       st.iv.meta.attrs.gid, st.iv.meta.attrs.mtime)
   {
-    sz_bound(ino);
-    val m: Inodes.Meta := MemInodes.meta(i);
+    sz_bound(ino)
+    val m: Inodes.Meta := MemInodes.meta(i)
     st1 := set_attrs(ino, i, Inodes.mk_attrs(ty, m.attrs.mode, m.attrs.uid,
-                                                 m.attrs.gid, m.attrs.mtime));
+                                                 m.attrs.gid, m.attrs.mtime))
   }
 
   // setSize: the inode's data are cut or extended with zeros to sz1 bytes, unless the
@@ -934,46 +934,46 @@ module ByteFs[O: InodeContent] {
     ensures st1.iv.meta.attrs == st.iv.meta.attrs
     ensures r == set_size_ok ==> file_data(st1) == set_size_with_zeros(file_data(st), sz1)
   {
-    ghost val f: Seq[Int] := file_data(st);
-    sz_bound(ino);
-    val m: Inodes.Meta := MemInodes.meta(i);
+    ghost val f: Seq[Int] := file_data(st)
+    sz_bound(ino)
+    val m: Inodes.Meta := MemInodes.meta(i)
     if (sz1 <= m.sz) {
-      r := set_size_ok;
-      st1 := shrink_to(fs, tx, ino, i, sz1);
+      r := set_size_ok
+      st1 := shrink_to(fs, tx, ino, i, sz1)
     } else {
-      r := set_size_ok;
-      val sz0: Int := m.sz;
-      ghost var junk: Seq[Int];
-      junk, st1 := grow_by(ino, i, sz1 - sz0);
-      ghost val f2: Seq[Int] := file_data(st1);
-      val free_start: Int := Round.roundup(sz0, 4096);
-      val new_end: Int := Round.roundup(sz1, 4096);
-      Round.roundup_block(sz0, max_sz / 4096);
-      Round.roundup_block(sz1, max_sz / 4096);
-      Round.roundup_diff(sz0, sz1);
-      var stop: Bool := false;
+      r := set_size_ok
+      val sz0: Int := m.sz
+      ghost var junk: Seq[Int]
+      junk, st1 := grow_by(ino, i, sz1 - sz0)
+      ghost val f2: Seq[Int] := file_data(st1)
+      val free_start: Int := Round.roundup(sz0, 4096)
+      val new_end: Int := Round.roundup(sz1, 4096)
+      Round.roundup_block(sz0, max_sz / 4096)
+      Round.roundup_block(sz1, max_sz / 4096)
+      Round.roundup_diff(sz0, sz1)
+      var stop: Bool := false
       if (free_start <= sz1) {
-        val ok: Bool := check_zero(fs, tx, ino, i, free_start, new_end - free_start);
+        val ok: Bool := check_zero(fs, tx, ino, i, free_start, new_end - free_start)
         if (!ok) {
-          r := set_size_not_zero;
-          stop := true;
+          r := set_size_not_zero
+          stop := true
         } else {
           assert forall k: Int :: {f2[k]} free_start <= k && k < sz1 ==> f2[k] == 0
             with {
-            assert f2[free_start..][k - free_start] == f2[k];
+            assert f2[free_start..][k - free_start] == f2[k]
           }
         }
       }
       if (!stop && sz0 < free_start) {
-        var zero_len: Int := free_start - sz0;
+        var zero_len: Int := free_start - sz0
         if (sz1 <= free_start) {
-          zero_len := sz1 - sz0;
+          zero_len := sz1 - sz0
         }
-        val bs: Ref := Bytes.new_bytes(zero_len);
-        var ok: Bool;
-        ok, st1 := update_in_place(fs, tx, ino, i, sz0, bs);
+        val bs: Ref := Bytes.new_bytes(zero_len)
+        var ok: Bool
+        ok, st1 := update_in_place(fs, tx, ino, i, sz0, bs)
         if (!ok) {
-          r := set_size_no_spc;
+          r := set_size_no_spc
         }
       }
     }
@@ -990,7 +990,7 @@ module ByteFs[O: InodeContent] {
     ensures inode(h, ino, st) && st.w && mem_inode(i, st.iv) && O.ok(st.iv, st.bm)
     ensures IndFs.opened(h, o, ino, st0, st)
   {
-    i, st := IndFs.start_inode(fs, tx, ino);
+    i, st := IndFs.start_inode(fs, tx, ino)
   }
 
   // finishInode: writes the opened inode ino back, and closes it.
@@ -1000,7 +1000,7 @@ module ByteFs[O: InodeContent] {
     requires mem_inode(i, st.iv) && O.ok(st.iv, st.bm)
     ensures F.txn(tx, e, h, o) && closed(h, ino, IndFs.view(st.iv, st.bm, st.us, true))
   {
-    IndFs.finish_inode(fs, tx, ino, i);
+    IndFs.finish_inode(fs, tx, ino, i)
   }
 
   // finishInodeReadonly: closes the opened inode ino, which is unchanged.
@@ -1009,7 +1009,7 @@ module ByteFs[O: InodeContent] {
     requires inode(h, ino, st) && st.w && O.ok(st.iv, st.bm)
     ensures closed(h, ino, st)
   {
-    IndFs.finish_inode_readonly(ino);
+    IndFs.finish_inode_readonly(ino)
   }
 
   // append_txn: appends bs, of contents d, to the closed inode ino in a larger
@@ -1026,23 +1026,23 @@ module ByteFs[O: InodeContent] {
     ensures st1.iv.meta.attrs == st.iv.meta.attrs
     ensures ok ==> file_data(st1) == file_data(st) ++ d
   {
-    IndFs.closed_out(ino);
-    var i: Ref;
-    i, st1 := start_inode(fs, tx, ino);
-    sz_bound(ino);
-    val m: Inodes.Meta := MemInodes.meta(i);
-    val n: Int := Bytes.len(bs);
+    IndFs.closed_out(ino)
+    var i: Ref
+    i, st1 := start_inode(fs, tx, ino)
+    sz_bound(ino)
+    val m: Inodes.Meta := MemInodes.meta(i)
+    val n: Int := Bytes.len(bs)
     if (m.sz + n > max_sz) {
-      ok := false;
-      finish_inode_readonly(ino);
+      ok := false
+      finish_inode_readonly(ino)
     } else if (n == 0) {
-      ok := true;
-      assert file_data(st) ++ d == file_data(st);
-      finish_inode_readonly(ino);
+      ok := true
+      assert file_data(st) ++ d == file_data(st)
+      finish_inode_readonly(ino)
     } else {
-      ok, st1 := append_ino(fs, tx, ino, i, bs);
-      finish_inode(fs, tx, ino, i);
-      st1 := IndFs.view(st1.iv, st1.bm, st1.us, true);
+      ok, st1 := append_ino(fs, tx, ino, i, bs)
+      finish_inode(fs, tx, ino, i)
+      st1 := IndFs.view(st1.iv, st1.bm, st1.us, true)
     }
   }
 }

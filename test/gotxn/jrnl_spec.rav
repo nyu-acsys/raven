@@ -34,14 +34,14 @@ module IntBytes {
     requires 0 < n
     ensures IntBits.pow(8 * n) == 256 * IntBits.pow(8 * (n - 1))
   {
-    IntBits.pow_step(8 * n);
-    IntBits.pow_step(8 * n - 1);
-    IntBits.pow_step(8 * n - 2);
-    IntBits.pow_step(8 * n - 3);
-    IntBits.pow_step(8 * n - 4);
-    IntBits.pow_step(8 * n - 5);
-    IntBits.pow_step(8 * n - 6);
-    IntBits.pow_step(8 * n - 7);
+    IntBits.pow_step(8 * n)
+    IntBits.pow_step(8 * n - 1)
+    IntBits.pow_step(8 * n - 2)
+    IntBits.pow_step(8 * n - 3)
+    IntBits.pow_step(8 * n - 4)
+    IntBits.pow_step(8 * n - 5)
+    IntBits.pow_step(8 * n - 6)
+    IntBits.pow_step(8 * n - 7)
   }
 
   lemma dec_enc(v: Int, n: Int)
@@ -49,14 +49,14 @@ module IntBytes {
     ensures dec(enc(v, n)) == v
     decreases n
   {
-    reveal enc;
-    reveal dec;
+    reveal enc
+    reveal dec
     if (n == 0) {
-      IntBits.pow_zero();
+      IntBits.pow_zero()
     } else {
-      pow_byte(n);
-      dec_enc(v / 256, n - 1);
-      assert enc(v, n)[1..] == enc(v / 256, n - 1);
+      pow_byte(n)
+      dec_enc(v / 256, n - 1)
+      assert enc(v, n)[1..] == enc(v / 256, n - 1)
     }
   }
 
@@ -66,15 +66,15 @@ module IntBytes {
     ensures enc(dec(s), Seq.length(s)) == s
     decreases Seq.length(s)
   {
-    reveal enc;
-    reveal dec;
+    reveal enc
+    reveal dec
     if (Seq.length(s) == 0) {
-      IntBits.pow_zero();
+      IntBits.pow_zero()
     } else {
-      pow_byte(Seq.length(s));
-      enc_dec(s[1..]);
-      IntBits.div_unique(dec(s), 256, dec(s[1..]), s[0]);
-      assert s == [s[0]] ++ s[1..];
+      pow_byte(Seq.length(s))
+      enc_dec(s[1..])
+      IntBits.div_unique(dec(s), 256, dec(s[1..]), s[0])
+      assert s == [s[0]] ++ s[1..]
     }
   }
 
@@ -83,10 +83,10 @@ module IntBytes {
     ensures enc(0, n) == repeat(0, n)
     decreases n
   {
-    reveal enc;
+    reveal enc
     if (0 < n) {
-      enc_zero(n - 1);
-      assert enc(0, n) == [0] ++ repeat(0, n - 1);
+      enc_zero(n - 1)
+      assert enc(0, n) == [0] ++ repeat(0, n - 1)
     }
   }
 }
@@ -118,25 +118,25 @@ module ObjBytes[K: KindSchema] {
            0 <= i && i < Seq.length(obj_bytes(v, o)) ==>
              0 <= obj_bytes(v, o)[i] && obj_bytes(v, o)[i] < 256)
   {
-    reveal obj_bytes;
+    reveal obj_bytes
   }
 
   // The values of object o are those of its kind's bits.
   lemma fits_pow(v: Int, o: Int)
     ensures fits(v, o) == (0 <= v && v < IntBits.pow(kind(blkof(o))))
   {
-    reveal Objs.fits;
-    reveal Objs.blkof;
+    reveal Objs.fits
+    reveal Objs.blkof
   }
 
   lemma of_obj(v: Int, o: Int)
     requires 8 <= kind(blkof(o)) && kind(blkof(o)) % 8 == 0 && fits(v, o)
     ensures of_bytes(obj_bytes(v, o)) == v
   {
-    reveal obj_bytes;
-    reveal of_bytes;
-    fits_pow(v, o);
-    IntBytes.dec_enc(v, kind(blkof(o)) / 8);
+    reveal obj_bytes
+    reveal of_bytes
+    fits_pow(v, o)
+    IntBytes.dec_enc(v, kind(blkof(o)) / 8)
   }
 
   auto lemma of_obj_bytes()
@@ -149,7 +149,7 @@ module ObjBytes[K: KindSchema] {
         of_bytes(obj_bytes(v, o)) == v
     with {
       if (8 <= kind(blkof(o)) && kind(blkof(o)) % 8 == 0 && fits(v, o)) {
-        of_obj(v, o);
+        of_obj(v, o)
       }
     }
   }
@@ -158,10 +158,10 @@ module ObjBytes[K: KindSchema] {
     requires Seq.length(s) * 8 == kind(blkof(o)) && Bytes.is_bytes(s)
     ensures fits(of_bytes(s), o) && obj_bytes(of_bytes(s), o) == s
   {
-    reveal obj_bytes;
-    reveal of_bytes;
-    fits_pow(of_bytes(s), o);
-    IntBytes.enc_dec(s);
+    reveal obj_bytes
+    reveal of_bytes
+    fits_pow(of_bytes(s), o)
+    IntBytes.enc_dec(s)
   }
 
   auto lemma obj_of_bytes()
@@ -175,7 +175,7 @@ module ObjBytes[K: KindSchema] {
         fits(of_bytes(s), o) && obj_bytes(of_bytes(s), o) == s
     with {
       if (Seq.length(s) * 8 == kind(blkof(o)) && Bytes.is_bytes(s)) {
-        obj_of(s, o);
+        obj_of(s, o)
       }
     }
   }
@@ -184,8 +184,8 @@ module ObjBytes[K: KindSchema] {
     requires obj(o) && 8 <= kind(blkof(o))
     ensures obj_bytes(0, o) == Bytes.repeat(0, kind(blkof(o)) / 8)
   {
-    reveal obj_bytes;
-    IntBytes.enc_zero(kind(blkof(o)) / 8);
+    reveal obj_bytes
+    IntBytes.enc_zero(kind(blkof(o)) / 8)
   }
 }
 
@@ -330,14 +330,14 @@ module JrnlSpec[K: KindSchema, C: TxnClient] {
       (forall a: Int :: covered(a) ==> crash(a))
     opens Circ.circ_inv(_), JWal.wal_inv(_), JWal.lock_inv(_), T.B.bor(_)
   {
-    var p: Ref;
-    p, l, sh, w, c, e := T.init();
-    j := new(log: p);
-    fold jrnl_inv(j, l, sh, e);
+    var p: Ref
+    p, l, sh, w, c, e := T.init()
+    j := new(log: p)
+    fold jrnl_inv(j, l, sh, e)
     crash with {
-      crash from JWal.wal_inv(w)[WalSpec.wkey];
-      crash from Circ.circ_inv(c);
-      crash from T.B.bor(e);
+      crash from JWal.wal_inv(w)[WalSpec.wkey]
+      crash from Circ.circ_inv(c)
+      crash from T.B.bor(e)
     }
   }
 
@@ -348,25 +348,25 @@ module JrnlSpec[K: KindSchema, C: TxnClient] {
     ensures txn_rep(tx, l, sh, e, t)
     ensures t == ts({}, { a: Int :: 0 }, { a: Int :: 0 }, t.mg)
   {
-    unfold jrnl_inv(j, l, sh, e);
-    val p: Ref := j.log;
-    fold jrnl_inv(j, l, sh, e);
-    var r: Ref;
-    ghost var mg: Map[Int, C.G];
-    r, mg := T.begin(p, l, sh, e);
-    tx := new(txn: r, locked: Locked.full(LockSet.set({})));
-    t := ts({}, { a: Int :: 0 }, { a: Int :: 0 }, mg);
-    fold txn_core(tx, l, sh, e, t);
+    unfold jrnl_inv(j, l, sh, e)
+    val p: Ref := j.log
+    fold jrnl_inv(j, l, sh, e)
+    var r: Ref
+    ghost var mg: Map[Int, C.G]
+    r, mg := T.begin(p, l, sh, e)
+    tx := new(txn: r, locked: Locked.full(LockSet.set({})))
+    t := ts({}, { a: Int :: 0 }, { a: Int :: 0 }, mg)
+    fold txn_core(tx, l, sh, e, t)
   }
 
   proc flush(j: Ref, implicit ghost l: Ref, implicit ghost sh: Map[Int, Ref],
              implicit ghost e: Ref, implicit ghost w: Ref)
     requires jrnl_inv(j, l, sh, e) && Obj.is_obj(l, w)
   {
-    unfold jrnl_inv(j, l, sh, e);
-    val p: Ref := j.log;
-    fold jrnl_inv(j, l, sh, e);
-    T.flush(p, l, sh, e, w);
+    unfold jrnl_inv(j, l, sh, e)
+    val p: Ref := j.log
+    fold jrnl_inv(j, l, sh, e)
+    T.flush(p, l, sh, e, w)
   }
 
   // Read: the bytes of the object at a, of sz >= 8 bits.
@@ -379,16 +379,16 @@ module JrnlSpec[K: KindSchema, C: TxnClient] {
     ensures txn_rep(tx, l, sh, e, t1) && read_at(id(a), t, t1)
     ensures own(buf.Bytes.bytes, obj_bytes(t1.mm[id(a)], id(a)))
   {
-    unfold txn_core(tx, l, sh, e, t);
-    val r: Ref := tx.txn;
-    var v: Int;
-    ghost var mc1: Map[Int, Int];
-    ghost var mg1: Map[Int, C.G];
-    v, mc1, mg1 := T.read_buf(r, a.blkno, a.off, sz, l, sh, e, t.s, t.mc, t.mm, t.mg, w);
-    t1 := ts(t.s ++ {id(a)}, mc1, t.mm[id(a) := v], mg1);
-    fpu(tx, locked, Locked.full(LockSet.set(t.s)), Locked.full(LockSet.set(t1.s)));
-    fold txn_core(tx, l, sh, e, t1);
-    buf := new(Bytes.bytes: obj_bytes(v, flat(a.blkno, a.off)));
+    unfold txn_core(tx, l, sh, e, t)
+    val r: Ref := tx.txn
+    var v: Int
+    ghost var mc1: Map[Int, Int]
+    ghost var mg1: Map[Int, C.G]
+    v, mc1, mg1 := T.read_buf(r, a.blkno, a.off, sz, l, sh, e, t.s, t.mc, t.mm, t.mg, w)
+    t1 := ts(t.s ++ {id(a)}, mc1, t.mm[id(a) := v], mg1)
+    fpu(tx, locked, Locked.full(LockSet.set(t.s)), Locked.full(LockSet.set(t1.s)))
+    fold txn_core(tx, l, sh, e, t1)
+    buf := new(Bytes.bytes: obj_bytes(v, flat(a.blkno, a.off)))
   }
 
   proc read_bit(tx: Ref, a: Addr, implicit ghost l: Ref, implicit ghost sh: Map[Int, Ref],
@@ -399,15 +399,15 @@ module JrnlSpec[K: KindSchema, C: TxnClient] {
     ensures txn_rep(tx, l, sh, e, t1) && read_at(id(a), t, t1)
     ensures b == (t1.mm[id(a)] == 1)
   {
-    unfold txn_core(tx, l, sh, e, t);
-    val r: Ref := tx.txn;
-    ghost var v: Int;
-    ghost var mc1: Map[Int, Int];
-    ghost var mg1: Map[Int, C.G];
-    b, v, mc1, mg1 := T.read_buf_bit(r, a.blkno, a.off, l, sh, e, t.s, t.mc, t.mm, t.mg, w);
-    t1 := ts(t.s ++ {id(a)}, mc1, t.mm[id(a) := v], mg1);
-    fpu(tx, locked, Locked.full(LockSet.set(t.s)), Locked.full(LockSet.set(t1.s)));
-    fold txn_core(tx, l, sh, e, t1);
+    unfold txn_core(tx, l, sh, e, t)
+    val r: Ref := tx.txn
+    ghost var v: Int
+    ghost var mc1: Map[Int, Int]
+    ghost var mg1: Map[Int, C.G]
+    b, v, mc1, mg1 := T.read_buf_bit(r, a.blkno, a.off, l, sh, e, t.s, t.mc, t.mm, t.mg, w)
+    t1 := ts(t.s ++ {id(a)}, mc1, t.mm[id(a) := v], mg1)
+    fpu(tx, locked, Locked.full(LockSet.set(t.s)), Locked.full(LockSet.set(t1.s)))
+    fold txn_core(tx, l, sh, e, t1)
   }
 
   // What the resources of the object o, which the transaction holds, tell the client.
@@ -417,9 +417,9 @@ module JrnlSpec[K: KindSchema, C: TxnClient] {
     ensures txn_rep(tx, l, sh, e, t) && C.tells(o, t.mc[o], t.mg[o])
     opens T.B.bor(_)
   {
-    unfold txn_core(tx, l, sh, e, t)[ghost val r := r];
-    T.peek(r, o, l, sh, e, t.s, t.mc, t.mm, t.mg);
-    fold txn_core(tx, l, sh, e, t)[r := r];
+    unfold txn_core(tx, l, sh, e, t)[ghost val r := r]
+    T.peek(r, o, l, sh, e, t.s, t.mc, t.mm, t.mg)
+    fold txn_core(tx, l, sh, e, t)[r := r]
   }
 
   // Write: the bytes d to the object at a, which takes them from bs.
@@ -432,18 +432,18 @@ module JrnlSpec[K: KindSchema, C: TxnClient] {
     ensures txn_rep(tx, l, sh, e, t1) && wrote_at(id(a), of_bytes(d), t, t1)
     ensures own(bs.Bytes.bytes, [])
   {
-    val n: Int := Bytes.len(bs);
-    val bd: Seq[Int] := bs.Bytes.bytes;
-    unfold txn_core(tx, l, sh, e, t);
-    val r: Ref := tx.txn;
-    ghost var mc1: Map[Int, Int];
-    ghost var mg1: Map[Int, C.G];
+    val n: Int := Bytes.len(bs)
+    val bd: Seq[Int] := bs.Bytes.bytes
+    unfold txn_core(tx, l, sh, e, t)
+    val r: Ref := tx.txn
+    ghost var mc1: Map[Int, Int]
+    ghost var mg1: Map[Int, C.G]
     mc1, mg1 :=
-      T.overwrite(r, a.blkno, a.off, n * 8, of_bytes(bd), l, sh, e, t.s, t.mc, t.mm, t.mg);
-    t1 := ts(t.s ++ {id(a)}, mc1, t.mm[id(a) := of_bytes(d)], mg1);
-    fpu(tx, locked, Locked.full(LockSet.set(t.s)), Locked.full(LockSet.set(t1.s)));
-    fold txn_core(tx, l, sh, e, t1);
-    bs.Bytes.bytes := [];
+      T.overwrite(r, a.blkno, a.off, n * 8, of_bytes(bd), l, sh, e, t.s, t.mc, t.mm, t.mg)
+    t1 := ts(t.s ++ {id(a)}, mc1, t.mm[id(a) := of_bytes(d)], mg1)
+    fpu(tx, locked, Locked.full(LockSet.set(t.s)), Locked.full(LockSet.set(t1.s)))
+    fold txn_core(tx, l, sh, e, t1)
+    bs.Bytes.bytes := []
   }
 
   proc write_bit(tx: Ref, a: Addr, b: Bool, implicit ghost l: Ref,
@@ -454,15 +454,15 @@ module JrnlSpec[K: KindSchema, C: TxnClient] {
     requires in_data(a) && size(a) == 1
     ensures txn_rep(tx, l, sh, e, t1) && wrote_at(id(a), b ? 1 : 0, t, t1)
   {
-    unfold txn_core(tx, l, sh, e, t);
-    val r: Ref := tx.txn;
-    ghost var v: Int;
-    ghost var mc1: Map[Int, Int];
-    ghost var mg1: Map[Int, C.G];
-    v, mc1, mg1 := T.overwrite_bit(r, a.blkno, a.off, b, l, sh, e, t.s, t.mc, t.mm, t.mg);
-    t1 := ts(t.s ++ {id(a)}, mc1, t.mm[id(a) := v], mg1);
-    fpu(tx, locked, Locked.full(LockSet.set(t.s)), Locked.full(LockSet.set(t1.s)));
-    fold txn_core(tx, l, sh, e, t1);
+    unfold txn_core(tx, l, sh, e, t)
+    val r: Ref := tx.txn
+    ghost var v: Int
+    ghost var mc1: Map[Int, Int]
+    ghost var mg1: Map[Int, C.G]
+    v, mc1, mg1 := T.overwrite_bit(r, a.blkno, a.off, b, l, sh, e, t.s, t.mc, t.mm, t.mg)
+    t1 := ts(t.s ++ {id(a)}, mc1, t.mm[id(a) := v], mg1)
+    fpu(tx, locked, Locked.full(LockSet.set(t.s)), Locked.full(LockSet.set(t1.s)))
+    fold txn_core(tx, l, sh, e, t1)
   }
 
   // Commit: the client's step from mc to mm if ok, and the locks released.
@@ -477,9 +477,9 @@ module JrnlSpec[K: KindSchema, C: TxnClient] {
     opens Obj.is_obj(l, w), C.step(p, t.s, t.mc, t.mm, t.mg), T.B.bor(_),
       T.Locks.shard_inv(_, _, _)
   {
-    unfold txn_core(tx, l, sh, e, t);
-    val r: Ref := tx.txn;
-    ok := T.commit(r, wait, l, sh, e, t.s, t.mc, t.mm, t.mg, w);
+    unfold txn_core(tx, l, sh, e, t)
+    val r: Ref := tx.txn
+    ok := T.commit(r, wait, l, sh, e, t.s, t.mc, t.mm, t.mg, w)
   }
 
   // Abort: txn.ReleaseAll, with the objects' committed values.
@@ -487,10 +487,10 @@ module JrnlSpec[K: KindSchema, C: TxnClient] {
              implicit ghost e: Ref, implicit ghost t: TS)
     requires txn_rep(tx, l, sh, e, t)
   {
-    unfold txn_core(tx, l, sh, e, t);
-    val r: Ref := tx.txn;
-    T.abort(r, l, sh, e, t.s, t.mc, t.mm, t.mg);
-    T.release_all(r, sh, e, t.s, t.mc, t.mg);
+    unfold txn_core(tx, l, sh, e, t)
+    val r: Ref := tx.txn
+    T.abort(r, l, sh, e, t.s, t.mc, t.mm, t.mg)
+    T.release_all(r, sh, e, t.s, t.mc, t.mg)
   }
 
   proc ndirty(tx: Ref, implicit ghost l: Ref, implicit ghost sh: Map[Int, Ref],
@@ -499,10 +499,10 @@ module JrnlSpec[K: KindSchema, C: TxnClient] {
     requires txn_rep(tx, l, sh, e, t)
     ensures txn_rep(tx, l, sh, e, t)
   {
-    unfold txn_core(tx, l, sh, e, t);
-    val r: Ref := tx.txn;
-    n := T.ndirty(r, l, t.s, t.mc, t.mm);
-    fold txn_core(tx, l, sh, e, t);
+    unfold txn_core(tx, l, sh, e, t)
+    val r: Ref := tx.txn
+    n := T.ndirty(r, l, t.s, t.mc, t.mm)
+    fold txn_core(tx, l, sh, e, t)
   }
 }
 
@@ -550,13 +550,13 @@ module Anything : TxnClient {
                     mg: Map[Int, G])
     returns (ghost mg1: Map[Int, G])
   {
-    mg1 := mg;
-    unfold step(p, s, mc, mm, mg);
-    unfold forall a: Int :: a in s ==> ex(a, mc[a]);
-    unfold forall a: Int :: a in s ==> lent(a, mc[a], mg[a]);
-    fold forall a: Int :: a in s ==> ex(a, mm[a]);
-    fold forall a: Int :: a in s ==> lent(a, mm[a], mg[a]);
-    fold done(p, s, mc, mm, mg);
+    mg1 := mg
+    unfold step(p, s, mc, mm, mg)
+    unfold forall a: Int :: a in s ==> ex(a, mc[a])
+    unfold forall a: Int :: a in s ==> lent(a, mc[a], mg[a])
+    fold forall a: Int :: a in s ==> ex(a, mm[a])
+    fold forall a: Int :: a in s ==> lent(a, mm[a], mg[a])
+    fold done(p, s, mc, mm, mg)
   }
 }
 
@@ -577,14 +577,14 @@ module Copy[K: KindSchema] {
     requires size(a) % 8 == 0
     requires size(c) == 1
   {
-    var tx: Ref;
-    ghost var t: TS;
-    tx, t := begin(j);
-    var buf: Ref;
-    buf, t := read(tx, a, size(a), l, sh, e, t, w);
-    t := write(tx, b, buf);
-    t := write_bit(tx, c, true);
-    fold Anything.step((), t.s, t.mc, t.mm, t.mg);
-    ok := commit(tx, true);
+    var tx: Ref
+    ghost var t: TS
+    tx, t := begin(j)
+    var buf: Ref
+    buf, t := read(tx, a, size(a), l, sh, e, t, w)
+    t := write(tx, b, buf)
+    t := write_bit(tx, c, true)
+    fold Anything.step((), t.s, t.mc, t.mm, t.mg)
+    ok := commit(tx, true)
   }
 }

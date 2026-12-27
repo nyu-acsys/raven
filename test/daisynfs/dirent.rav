@@ -47,18 +47,18 @@ module DirEntries {
     requires forall k: Int :: {s[k]} 0 <= k && k < n ==> s[k] != 0
     ensures null_pos(s, 0) == n && decode_null_terminated(s) == s[..n]
   {
-    val m: Int := null_pos(s, 0);
-    assert m < n ==> s[m] != 0;
-    assert n < m ==> s[n] != 0;
+    val m: Int := null_pos(s, 0)
+    assert m < n ==> s[m] != 0
+    assert n < m ==> s[n] != 0
   }
 
   lemma decode_encode(p: Seq[Int])
     requires is_pathc(p)
     ensures decode_null_terminated(encode_pathc(p)) == p
   {
-    val s: Seq[Int] := encode_pathc(p);
-    null_pos_is(s, Seq.length(p));
-    assert s[..Seq.length(p)] == p;
+    val s: Seq[Int] := encode_pathc(p)
+    null_pos_is(s, Seq.length(p))
+    assert s[..Seq.length(p)] == p
   }
 
   type DirEnt = data {
@@ -91,17 +91,17 @@ module DirEntries {
     ensures enc_ent(e)[path_len..dirent_sz] == le_enc64(e.ino)
     ensures dec_ent(enc_ent(e)) == e
   {
-    assert enc_ent(e)[..path_len] == encode_pathc(e.name);
-    assert enc_ent(e)[path_len..dirent_sz] == le_enc64(e.ino);
-    decode_encode(e.name);
-    FsKinds.super_size();
+    assert enc_ent(e)[..path_len] == encode_pathc(e.name)
+    assert enc_ent(e)[path_len..dirent_sz] == le_enc64(e.ino)
+    decode_encode(e.name)
+    FsKinds.super_size()
   }
 
   lemma zero_ent_ok()
     ensures ent_ok(zero_ent) && enc_ent(zero_ent) == repeat(0, dirent_sz)
   {
-    IntEncoding.lemma_enc_0();
-    FsKinds.super_size();
+    IntEncoding.lemma_enc_0()
+    FsKinds.super_size()
   }
 
   // The first entry of s from i on that is in use with the name p, or s's length.
@@ -132,9 +132,9 @@ module DirEntries {
     requires forall k: Int :: {s[k]} 0 <= k && k < n ==> !(used(s[k]) && s[k].name == p)
     ensures find_name(s, p, 0) == n
   {
-    val m: Int := find_name(s, p, 0);
-    assert m < n ==> !(used(s[m]) && s[m].name == p);
-    assert n < m ==> !(used(s[n]) && s[n].name == p);
+    val m: Int := find_name(s, p, 0)
+    assert m < n ==> !(used(s[m]) && s[m].name == p)
+    assert n < m ==> !(used(s[n]) && s[n].name == p)
   }
 
   lemma find_free_is(s: Seq[DirEnt], n: Int)
@@ -142,9 +142,9 @@ module DirEntries {
     requires forall k: Int :: {s[k]} 0 <= k && k < n ==> used(s[k])
     ensures find_free(s, 0) == n
   {
-    val m: Int := find_free(s, 0);
-    assert m < n ==> used(s[m]);
-    assert n < m ==> used(s[n]);
+    val m: Int := find_free(s, 0)
+    assert m < n ==> used(s[m])
+    assert n < m ==> used(s[n])
   }
 
   // Dafny's seq_to_dir: the inode number of each name, 0 if there is none.
@@ -166,7 +166,7 @@ module DirEntries {
     requires dirents_unique(s) && 0 <= i && i < Seq.length(s) && used(s[i])
     ensures find_name(s, s[i].name, 0) == i && dir(s)[s[i].name] == s[i].ino
   {
-    find_name_is(s, s[i].name, i);
+    find_name_is(s, s[i].name, i)
   }
 
   // Using the free entry i for a new name.
@@ -175,12 +175,12 @@ module DirEntries {
     requires used(e) && find_name(s, e.name, 0) == Seq.length(s)
     ensures dirents_unique(s[i := e]) && dir(s[i := e]) == dir(s)[e.name := e.ino]
   {
-    val s1: Seq[DirEnt] := s[i := e];
-    find_name_is(s1, e.name, i);
+    val s1: Seq[DirEnt] := s[i := e]
+    find_name_is(s1, e.name, i)
     assert forall p: Seq[Int] :: {dir(s1)[p]} dir(s1)[p] == dir(s)[e.name := e.ino][p]
       with {
       if (p != e.name) {
-        find_name_is(s1, p, find_name(s, p, 0));
+        find_name_is(s1, p, find_name(s, p, 0))
       }
     }
   }
@@ -191,12 +191,12 @@ module DirEntries {
     ensures dirents_unique(s[i := dirent(s[i].name, 0)])
     ensures dir(s[i := dirent(s[i].name, 0)]) == dir(s)[s[i].name := 0]
   {
-    val s1: Seq[DirEnt] := s[i := dirent(s[i].name, 0)];
-    find_name_is(s1, s[i].name, Seq.length(s));
+    val s1: Seq[DirEnt] := s[i := dirent(s[i].name, 0)]
+    find_name_is(s1, s[i].name, Seq.length(s))
     assert forall p: Seq[Int] :: {dir(s1)[p]} dir(s1)[p] == dir(s)[s[i].name := 0][p]
       with {
       if (p != s[i].name) {
-        find_name_is(s1, p, find_name(s, p, 0));
+        find_name_is(s1, p, find_name(s, p, 0))
       }
     }
   }
@@ -207,13 +207,13 @@ module DirEntries {
     ensures dir(s ++ [e]) == (used(e) ? dir(s)[e.name := e.ino] : dir(s))
     ensures dirents_unique(s) ==> dirents_unique(s ++ [e])
   {
-    val s1: Seq[DirEnt] := s ++ [e];
+    val s1: Seq[DirEnt] := s ++ [e]
     assert forall p: Seq[Int] :: {dir(s1)[p]}
       dir(s1)[p] == (used(e) ? dir(s)[e.name := e.ino] : dir(s))[p]
       with {
-      val n: Int := find_name(s, p, 0);
+      val n: Int := find_name(s, p, 0)
       find_name_is(s1, p,
-        n < Seq.length(s) || used(e) && p == e.name ? n : Seq.length(s1));
+        n < Seq.length(s) || used(e) && p == e.name ? n : Seq.length(s1))
     }
   }
 
@@ -224,7 +224,7 @@ module DirEntries {
   {
     assert forall p: Seq[Int] :: {dir(s)[p]} dir(s)[p] == empty_dir[p]
       with {
-      find_name_is(s, p, Seq.length(s));
+      find_name_is(s, p, Seq.length(s))
     }
   }
 
@@ -245,14 +245,14 @@ module DirEntries {
     ensures 0 < n && find_free(s, 0) == Seq.length(s) ==>
       find_free(s ++ zeros(n), 0) == Seq.length(s)
   {
-    val s1: Seq[DirEnt] := s ++ zeros(n);
+    val s1: Seq[DirEnt] := s ++ zeros(n)
     assert forall p: Seq[Int] :: {dir(s1)[p]} dir(s1)[p] == dir(s)[p]
       with {
-      val m: Int := find_name(s, p, 0);
-      find_name_is(s1, p, m < Seq.length(s) ? m : Seq.length(s1));
+      val m: Int := find_name(s, p, 0)
+      find_name_is(s1, p, m < Seq.length(s) ? m : Seq.length(s1))
     }
     if (0 < n && find_free(s, 0) == Seq.length(s)) {
-      find_free_is(s1, Seq.length(s));
+      find_free_is(s1, Seq.length(s))
     }
   }
 
@@ -278,8 +278,8 @@ module DirEntries {
     decreases Seq.length(s)
   {
     if (Seq.length(s) > 0) {
-      enc_ent_ok(s[0]);
-      enc_len(s[1..]);
+      enc_ent_ok(s[0])
+      enc_len(s[1..])
     }
   }
 
@@ -289,10 +289,10 @@ module DirEntries {
     ensures enc(s)[k * dirent_sz..(k + 1) * dirent_sz] == enc_ent(s[k])
     decreases Seq.length(s)
   {
-    enc_ent_ok(s[0]);
-    enc_len(s);
+    enc_ent_ok(s[0])
+    enc_len(s)
     if (k > 0) {
-      enc_one(s[1..], k - 1);
+      enc_one(s[1..], k - 1)
     }
   }
 
@@ -302,14 +302,14 @@ module DirEntries {
     ensures enc(s[k := e]) == Collections.splice(enc(s), k * dirent_sz, enc_ent(e))
     decreases Seq.length(s)
   {
-    enc_ent_ok(s[0]);
-    enc_ent_ok(e);
-    enc_len(s);
+    enc_ent_ok(s[0])
+    enc_ent_ok(e)
+    enc_len(s)
     if (k > 0) {
-      enc_modify_one(s[1..], k - 1, e);
-      assert s[k := e][1..] == s[1..][k - 1 := e];
+      enc_modify_one(s[1..], k - 1, e)
+      assert s[k := e][1..] == s[1..][k - 1 := e]
     } else {
-      assert s[k := e][1..] == s[1..];
+      assert s[k := e][1..] == s[1..]
     }
   }
 
@@ -318,10 +318,10 @@ module DirEntries {
     decreases Seq.length(s)
   {
     if (Seq.length(s) > 0) {
-      enc_app(s[1..], s1);
-      assert (s ++ s1)[1..] == s[1..] ++ s1;
+      enc_app(s[1..], s1)
+      assert (s ++ s1)[1..] == s[1..] ++ s1
     } else {
-      assert s ++ s1 == s1;
+      assert s ++ s1 == s1
     }
   }
 
@@ -330,10 +330,10 @@ module DirEntries {
     ensures ents_ok(zeros(n)) && enc(zeros(n)) == repeat(0, dirent_sz * n)
     decreases n
   {
-    zero_ent_ok();
+    zero_ent_ok()
     if (n > 0) {
-      enc_zeros(n - 1);
-      assert zeros(n)[1..] == zeros(n - 1);
+      enc_zeros(n - 1)
+      assert zeros(n)[1..] == zeros(n - 1)
     }
   }
 
@@ -350,11 +350,11 @@ module DirEntries {
     decreases Seq.length(s)
   {
     if (Seq.length(s) > 0) {
-      enc_ent_ok(s[0]);
-      enc_len(s);
-      dec_enc(s[1..]);
-      assert enc(s)[..dirent_sz] == enc_ent(s[0]);
-      assert enc(s)[dirent_sz..] == enc(s[1..]);
+      enc_ent_ok(s[0])
+      enc_len(s)
+      dec_enc(s[1..])
+      assert enc(s)[..dirent_sz] == enc_ent(s[0])
+      assert enc(s)[dirent_sz..] == enc(s[1..])
     }
   }
 
@@ -367,15 +367,15 @@ module DirEntries {
     requires dirents_valid(s) && Seq.length(s) % 64 == 0
     ensures dir_bytes_ok(enc(s)) && dec(enc(s)) == s
   {
-    dec_enc(s);
+    dec_enc(s)
   }
 
   // Dafny's Dirents.zero: a new directory's one block.
   lemma zero_dir()
     ensures dir_bytes_ok(repeat(0, 4096)) && dir(dec(repeat(0, 4096))) == empty_dir
   {
-    enc_zeros(64);
-    enc_dir_ok(zeros(64));
-    dir_none_used(zeros(64));
+    enc_zeros(64)
+    enc_dir_ok(zeros(64))
+    dir_none_used(zeros(64))
   }
 }

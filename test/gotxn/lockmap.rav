@@ -44,7 +44,7 @@ module LockMap[R: AddrResource] {
     ensures forall s: Int, t: Int :: {shards[s], shards[t]}
       0 <= s && s < t && t < nshards ==> shards[s] != shards[t]
   {
-    var i: Int := 0;
+    var i: Int := 0
     while (i < nshards)
       invariant 0 <= i && i <= nshards
       invariant forall a: Int :: covered(a) && i <= a % nshards ==> res(e, a)
@@ -54,25 +54,25 @@ module LockMap[R: AddrResource] {
       invariant forall s: Int :: 0 <= s && s < i ==> own(shards[s].mark, true)
     {
       var sh: Ref := new(mu: false, state: { a: Int :: false }, held: { a: Int :: false },
-        mark: true);
-      fold shard_inv(sh, i, e);
-      shards := shards[i := sh];
-      i := i + 1;
+        mark: true)
+      fold shard_inv(sh, i, e)
+      shards := shards[i := sh]
+      i := i + 1
     }
     // Injectivity checks see this fact only if it is asserted after the loop.
     assert forall s: Int, t: Int :: {shards[s], shards[t]}
-      0 <= s && s < t && t < i ==> shards[s] != shards[t];
+      0 <= s && s < t && t < i ==> shards[s] != shards[t]
   }
 
   proc lock_shard(sh: Ref, s: Int, ghost e: Ref)
     requires shard_inv(sh, s, e)
     ensures shard_inv(sh, s, e) && (exists hm: Map[Int, Bool] :: shard_rep(sh, hm))
   {
-    unfold shard_inv(sh, s, e);
-    val res: Bool := Library.Atomics.cas(sh.mu, false, true);
-    fold shard_inv(sh, s, e);
+    unfold shard_inv(sh, s, e)
+    val res: Bool := Library.Atomics.cas(sh.mu, false, true)
+    fold shard_inv(sh, s, e)
     if (!res) {
-      lock_shard(sh, s, e);
+      lock_shard(sh, s, e)
     }
   }
 
@@ -80,9 +80,9 @@ module LockMap[R: AddrResource] {
     requires shard_inv(sh, s, e) && shard_rep(sh, hm)
     ensures shard_inv(sh, s, e)
   {
-    unfold shard_inv(sh, s, e);
-    sh.mu := false;
-    fold shard_inv(sh, s, e);
+    unfold shard_inv(sh, s, e)
+    sh.mu := false
+    fold shard_inv(sh, s, e)
   }
 
   // Takes the resource of `a`.
@@ -90,37 +90,37 @@ module LockMap[R: AddrResource] {
     requires is_lockmap(shards, e) && covered(a)
     ensures res(e, a)
   {
-    val s: Int := a % nshards;
-    val sh: Ref := shards[s];
-    lock_shard(sh, s, e);
-    ghost var hm: Map[Int, Bool];
-    hm :| shard_rep(sh, hm);
-    val held: Map[Int, Bool] := sh.state;
+    val s: Int := a % nshards
+    val sh: Ref := shards[s]
+    lock_shard(sh, s, e)
+    ghost var hm: Map[Int, Bool]
+    hm :| shard_rep(sh, hm)
+    val held: Map[Int, Bool] := sh.state
     if (held[a]) {
-      unlock_shard(sh, s, hm, e);
-      acquire(shards, a, e);
+      unlock_shard(sh, s, hm, e)
+      acquire(shards, a, e)
     } else {
-      sh.state := held[a := true];
-      unfold shard_inv(sh, s, e);
-      sh.held := hm[a := true];
-      fold shard_inv(sh, s, e);
-      unlock_shard(sh, s, hm[a := true], e);
+      sh.state := held[a := true]
+      unfold shard_inv(sh, s, e)
+      sh.held := hm[a := true]
+      fold shard_inv(sh, s, e)
+      unlock_shard(sh, s, hm[a := true], e)
     }
   }
 
   proc release(shards: Map[Int, Ref], a: Int, implicit ghost e: Ref)
     requires is_lockmap(shards, e) && covered(a) && res(e, a)
   {
-    val s: Int := a % nshards;
-    val sh: Ref := shards[s];
-    lock_shard(sh, s, e);
-    ghost var hm: Map[Int, Bool];
-    hm :| shard_rep(sh, hm);
-    val held: Map[Int, Bool] := sh.state;
-    sh.state := held[a := false];
-    unfold shard_inv(sh, s, e);
-    sh.held := hm[a := false];
-    fold shard_inv(sh, s, e);
-    unlock_shard(sh, s, hm[a := false], e);
+    val s: Int := a % nshards
+    val sh: Ref := shards[s]
+    lock_shard(sh, s, e)
+    ghost var hm: Map[Int, Bool]
+    hm :| shard_rep(sh, hm)
+    val held: Map[Int, Bool] := sh.state
+    sh.state := held[a := false]
+    unfold shard_inv(sh, s, e)
+    sh.held := hm[a := false]
+    fold shard_inv(sh, s, e)
+    unlock_shard(sh, s, hm[a := false], e)
   }
 }

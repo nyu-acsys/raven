@@ -32,7 +32,7 @@ module Bytes {
     requires 0 <= sz && sz <= u64_max
     ensures own(bs.bytes, repeat(0, sz))
   {
-    bs := new(bytes: repeat(0, sz));
+    bs := new(bytes: repeat(0, sz))
   }
 
   proc len(bs: Ref, implicit ghost d: Seq[Int])
@@ -40,8 +40,8 @@ module Bytes {
     requires valid(bs, d)
     ensures valid(bs, d) && n == Seq.length(d)
   {
-    val b: Seq[Int] := bs.bytes;
-    n := Seq.length(b);
+    val b: Seq[Int] := bs.bytes
+    n := Seq.length(b)
   }
 
   proc get(bs: Ref, i: Int, implicit ghost d: Seq[Int])
@@ -49,24 +49,24 @@ module Bytes {
     requires own(bs.bytes, d) && 0 <= i && i < Seq.length(d)
     ensures own(bs.bytes, d) && x == d[i]
   {
-    val b: Seq[Int] := bs.bytes;
-    x := b[i];
+    val b: Seq[Int] := bs.bytes
+    x := b[i]
   }
 
   proc set(bs: Ref, i: Int, x: Int, implicit ghost d: Seq[Int])
     requires own(bs.bytes, d) && 0 <= i && i < Seq.length(d)
     ensures own(bs.bytes, d[i := x])
   {
-    val b: Seq[Int] := bs.bytes;
-    bs.bytes := b[i := x];
+    val b: Seq[Int] := bs.bytes
+    bs.bytes := b[i := x]
   }
 
   proc append(bs: Ref, x: Int, implicit ghost d: Seq[Int])
     requires own(bs.bytes, d) && Seq.length(d) + 1 < u64_max
     ensures own(bs.bytes, d ++ [x])
   {
-    val b: Seq[Int] := bs.bytes;
-    bs.bytes := b ++ [x];
+    val b: Seq[Int] := bs.bytes
+    bs.bytes := b ++ [x]
   }
 
   proc append_bytes(bs: Ref, other: Ref, implicit ghost d: Seq[Int],
@@ -75,17 +75,17 @@ module Bytes {
     requires Seq.length(d) + Seq.length(e) < u64_max
     ensures own(bs.bytes, d ++ e) && own(other.bytes, e)
   {
-    val b: Seq[Int] := bs.bytes;
-    val o: Seq[Int] := other.bytes;
-    bs.bytes := b ++ o;
+    val b: Seq[Int] := bs.bytes
+    val o: Seq[Int] := other.bytes
+    bs.bytes := b ++ o
   }
 
   proc subslice(bs: Ref, start: Int, end: Int, implicit ghost d: Seq[Int])
     requires own(bs.bytes, d) && 0 <= start && start <= end && end <= Seq.length(d)
     ensures own(bs.bytes, d[start..end])
   {
-    val b: Seq[Int] := bs.bytes;
-    bs.bytes := b[start..end];
+    val b: Seq[Int] := bs.bytes
+    bs.bytes := b[start..end]
   }
 
   // copy(bs[dst:], other[src:src+count]): C.splice.
@@ -96,9 +96,9 @@ module Bytes {
     ensures own(bs.bytes, d[..dst] ++ e[src..src + count] ++ d[dst + count..])
     ensures own(other.bytes, e)
   {
-    val b: Seq[Int] := bs.bytes;
-    val o: Seq[Int] := other.bytes;
-    bs.bytes := b[..dst] ++ o[src..src + count] ++ b[dst + count..];
+    val b: Seq[Int] := bs.bytes
+    val o: Seq[Int] := other.bytes
+    bs.bytes := b[..dst] ++ o[src..src + count] ++ b[dst + count..]
   }
 
   proc split(bs: Ref, off: Int, implicit ghost d: Seq[Int])
@@ -106,8 +106,8 @@ module Bytes {
     requires valid(bs, d) && 0 <= off && off <= Seq.length(d)
     ensures own(bs.bytes, d[..off]) && own(rest.bytes, d[off..])
   {
-    val b: Seq[Int] := bs.bytes;
-    bs.bytes := b[..off];
-    rest := new(bytes: b[off..]);
+    val b: Seq[Int] := bs.bytes
+    bs.bytes := b[..off]
+    rest := new(bytes: b[off..])
   }
 }

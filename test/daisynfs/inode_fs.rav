@@ -136,9 +136,9 @@ module InodeFs[O: InodeContent] {
     requires fs_inv(fs, j, a, max)
     ensures j1 == j
   {
-    unfold fs_inv(fs, j, a, max);
-    j1 := fs.jrnl;
-    fold fs_inv(fs, j, a, max);
+    unfold fs_inv(fs, j, a, max)
+    j1 := fs.jrnl
+    fold fs_inv(fs, j, a, max)
   }
 
   proc get_balloc(fs: Ref, implicit ghost j: Ref, implicit ghost a: Ref,
@@ -147,9 +147,9 @@ module InodeFs[O: InodeContent] {
     requires fs_inv(fs, j, a, max)
     ensures a1 == a
   {
-    unfold fs_inv(fs, j, a, max);
-    a1 := fs.balloc;
-    fold fs_inv(fs, j, a, max);
+    unfold fs_inv(fs, j, a, max)
+    a1 := fs.balloc
+    fold fs_inv(fs, j, a, max)
   }
 
   proc get_max(fs: Ref, implicit ghost j: Ref, implicit ghost a: Ref,
@@ -158,9 +158,9 @@ module InodeFs[O: InodeContent] {
     requires fs_inv(fs, j, a, max)
     ensures max1 == max
   {
-    unfold fs_inv(fs, j, a, max);
-    max1 := fs.balloc_actual_max;
-    fold fs_inv(fs, j, a, max);
+    unfold fs_inv(fs, j, a, max)
+    max1 := fs.balloc_actual_max
+    fold fs_inv(fs, j, a, max)
   }
 
   proc total_bytes(fs: Ref, implicit ghost e: Env)
@@ -168,8 +168,8 @@ module InodeFs[O: InodeContent] {
     requires is_fs(fs, e)
     ensures sz == e.max * 4096 && Machine.is_u64(sz)
   {
-    val max: Int := get_max(fs);
-    sz := max * 4096;
+    val max: Int := get_max(fs)
+    sz := max * 4096
   }
 
   proc free_bytes(fs: Ref, implicit ghost e: Env)
@@ -177,9 +177,9 @@ module InodeFs[O: InodeContent] {
     requires is_fs(fs, e)
     ensures 0 <= sz && sz <= e.max * 4096 && Machine.is_u64(sz)
   {
-    val a: Ref := get_balloc(fs);
-    val n: Int := A.num_free(a, e.max / 8);
-    sz := n * 4096;
+    val a: Ref := get_balloc(fs)
+    val n: Int := A.num_free(a, e.max / 8)
+    sz := n * 4096
   }
 
   // Begin: a transaction with no inode open.
@@ -188,13 +188,13 @@ module InodeFs[O: InodeContent] {
     requires is_fs(fs, e)
     ensures txn(tx, e, h, {})
   {
-    val jr: Ref := get_jrnl(fs, e.j, e.a, e.max);
-    ghost var t: TS;
-    tx, t := J.begin(jr, e.l, e.sh, e.b);
-    h := BCells.new_views();
-    ghost val c: St := st0(t);
-    BClient.start(c);
-    fold txn(tx, e, h, {})[t := t, c := c];
+    val jr: Ref := get_jrnl(fs, e.j, e.a, e.max)
+    ghost var t: TS
+    tx, t := J.begin(jr, e.l, e.sh, e.b)
+    h := BCells.new_views()
+    ghost val c: St := st0(t)
+    BClient.start(c)
+    fold txn(tx, e, h, {})[t := t, c := c]
   }
 
   // getInode, which opens the inode: its value, valid with a tree over the blocks it
@@ -212,50 +212,50 @@ module InodeFs[O: InodeContent] {
     ensures inode_id(ino) in o ? iv == iv0 && bm == bm0 && us == us0
                                : found(h, ino, mk_v(iv, bm, us))
   {
-    ghost val a: Int := inode_id(ino);
-    FsState.inode_obj(ino);
-    inode_in_data(ino);
+    ghost val a: Int := inode_id(ino)
+    FsState.inode_obj(ino)
+    inode_in_data(ino)
     {!
       if (a in o) {
-        unfold closed(h, ino, iv0, bm0, us0);
-        unfold held(h, ino, iv0, bm0, us0);
+        unfold closed(h, ino, iv0, bm0, us0)
+        unfold held(h, ino, iv0, bm0, us0)
       }
     !}
-    unfold txn(tx, e, h, o)[ghost val t := t, ghost val c := c];
-    var buf: Ref;
-    ghost var t1: TS;
-    buf, t1 := J.read(tx, inode_addr(ino), 128 * 8, e.l, e.sh, e.b, t, e.w);
-    ghost var c2: St := c;
+    unfold txn(tx, e, h, o)[ghost val t := t, ghost val c := c]
+    var buf: Ref
+    ghost var t1: TS
+    buf, t1 := J.read(tx, inode_addr(ino), 128 * 8, e.l, e.sh, e.b, t, e.w)
+    ghost var c2: St := c
     {!
       if (!(a in t.s)) {
-        BClient.acquire(c, a, t1.mc[a], t1.mg[a]);
-        c2 := BClient.lock(c, a, t1.mc[a], t1.mg[a]);
-        vl(h, a).Hvs.value := found_at(t1, a);
-        vl(h, a).H0s.value := found_at(t1, a);
-        fold found(h, ino, found_at(t1, a));
+        BClient.acquire(c, a, t1.mc[a], t1.mg[a])
+        c2 := BClient.lock(c, a, t1.mc[a], t1.mg[a])
+        vl(h, a).Hvs.value := found_at(t1, a)
+        vl(h, a).H0s.value := found_at(t1, a)
+        fold found(h, ino, found_at(t1, a))
       }
     !}
-    iv := inode_of(a, t1.mm[a]);
-    bm := c2.g1[a].tb;
-    us := c2.g1[a].tset;
+    iv := inode_of(a, t1.mm[a])
+    bm := c2.g1[a].tb
+    us := c2.g1[a].tset
     // The other inodes keep their values.
     assert forall a2: Int :: {ino_in(t1.s, a2)}
       ino_in(t1.s, a2) && a2 != a ==>
-        ino_in(t.s, a2) && t1.mm[a2] == t.mm[a2] && c2.g1[a2] == c.g1[a2];
+        ino_in(t.s, a2) && t1.mm[a2] == t.mm[a2] && c2.g1[a2] == c.g1[a2]
     {!
       if (a in t.s) {
-        assert ino_in(t.s, a);
+        assert ino_in(t.s, a)
       }
     !}
-    reveal tree_at;
+    reveal tree_at
     assert v_ok(a, t1.mm[a]) &&
       Inodes.enc(iv) == FsView.ObjBytes.obj_bytes(t1.mm[a], a)
       with {
-      reveal v_ok;
+      reveal v_ok
     }
-    fold held(h, ino, iv, bm, us);
-    fold txn(tx, e, h, o ++ {a})[t := t1, c := c2];
-    i := MemInodes.mk_mem_inode(buf, iv);
+    fold held(h, ino, iv, bm, us)
+    fold txn(tx, e, h, o ++ {a})[t := t1, c := c2]
+    i := MemInodes.mk_mem_inode(buf, iv)
   }
 
   // A closed inode is one that the transaction gave out.
@@ -267,14 +267,14 @@ module InodeFs[O: InodeContent] {
     ensures txn(tx, e, h, o) && closed(h, ino, iv, bm, us)
     ensures inode_id(ino) in o && ino_ok(ino) && o ++ {inode_id(ino)} == o
   {
-    unfold closed(h, ino, iv, bm, us);
-    unfold held(h, ino, iv, bm, us);
-    FsState.inode_obj(ino);
-    unfold txn(tx, e, h, o)[ghost val t := t, ghost val c := c];
-    assert inode_id(ino) in o;
-    fold txn(tx, e, h, o)[t := t, c := c];
-    fold held(h, ino, iv, bm, us);
-    fold closed(h, ino, iv, bm, us);
+    unfold closed(h, ino, iv, bm, us)
+    unfold held(h, ino, iv, bm, us)
+    FsState.inode_obj(ino)
+    unfold txn(tx, e, h, o)[ghost val t := t, ghost val c := c]
+    assert inode_id(ino) in o
+    fold txn(tx, e, h, o)[t := t, c := c]
+    fold held(h, ino, iv, bm, us)
+    fold closed(h, ino, iv, bm, us)
   }
 
   // The inode ino's object is in the journal's data.
@@ -300,28 +300,28 @@ module InodeFs[O: InodeContent] {
     requires mem_inode(i, iv) && tree_ok(iv, bm, us) && O.ok(iv, bm)
     ensures txn(tx, e, h, o) && closed(h, ino, iv, bm, us)
   {
-    ghost val a: Int := inode_id(ino);
-    unfold held(h, ino, ivd, bm, us);
-    FsState.inode_obj(ino);
-    unfold mem_inode(i, iv);
-    fold mem_inode(i, iv);
-    val buf: Ref := MemInodes.encode(i);
-    Inodes.enc_bytes(iv);
-    Inodes.dec_enc(iv);
-    unfold txn(tx, e, h, o)[ghost val t := t, ghost val c := c];
-    ghost var t1: TS;
-    inode_in_data(ino);
-    t1 := J.write(tx, inode_addr(ino), buf, Inodes.enc(iv), e.l, e.sh, e.b, t);
+    ghost val a: Int := inode_id(ino)
+    unfold held(h, ino, ivd, bm, us)
+    FsState.inode_obj(ino)
+    unfold mem_inode(i, iv)
+    fold mem_inode(i, iv)
+    val buf: Ref := MemInodes.encode(i)
+    Inodes.enc_bytes(iv)
+    Inodes.dec_enc(iv)
+    unfold txn(tx, e, h, o)[ghost val t := t, ghost val c := c]
+    ghost var t1: TS
+    inode_in_data(ino)
+    t1 := J.write(tx, inode_addr(ino), buf, Inodes.enc(iv), e.l, e.sh, e.b, t)
     {!
-      BClient.write_obj(c, a, t1.mm[a]);
-      vl(h, a).Hvs.value := mk_v(iv, bm, us);
+      BClient.write_obj(c, a, t1.mm[a])
+      vl(h, a).Hvs.value := mk_v(iv, bm, us)
     !}
     assert v_ok(a, t1.mm[a]) with {
-      reveal v_ok;
+      reveal v_ok
     }
-    fold held(h, ino, iv, bm, us);
-    fold closed(h, ino, iv, bm, us);
-    fold txn(tx, e, h, o)[t := t1, c := BClient.wr_obj(c, a, t1.mm[a])];
+    fold held(h, ino, iv, bm, us)
+    fold closed(h, ino, iv, bm, us)
+    fold txn(tx, e, h, o)[t := t1, c := BClient.wr_obj(c, a, t1.mm[a])]
   }
 
   // The state of the transaction, which was c, after it locked the object k
@@ -336,10 +336,10 @@ module InodeFs[O: InodeContent] {
     ensures is_inode_obj(k) && !(k in t.s) ==>
       tree_at(k, t1.mc[k], t1.mg[k].tb, t1.mg[k].tset)
   {
-    c2 := c;
+    c2 := c
     if (!(k in t.s)) {
-      BClient.acquire(c, k, t1.mc[k], t1.mg[k]);
-      c2 := BClient.lock(c, k, t1.mc[k], t1.mg[k]);
+      BClient.acquire(c, k, t1.mc[k], t1.mg[k])
+      c2 := BClient.lock(c, k, t1.mc[k], t1.mg[k])
     }
   }
 
@@ -355,39 +355,39 @@ module InodeFs[O: InodeContent] {
       held(h, ino, iv, ok ? bm[bn := d] : bm, ok ? us ++ {bn} : us)
     ensures ok ==> 0 < bn && bn < e.max && blkno_ok(bn) && !(bn in us)
   {
-    val bal: Ref := get_balloc(fs, e.j, e.a, e.max);
-    val mx: Int := get_max(fs, e.j, e.a, e.max);
-    bn := A.alloc_num(bal, mx / 8);
-    ok := false;
+    val bal: Ref := get_balloc(fs, e.j, e.a, e.max)
+    val mx: Int := get_max(fs, e.j, e.a, e.max)
+    bn := A.alloc_num(bal, mx / 8)
+    ok := false
     if (bn != 0) {
-      ghost val a: Int := inode_id(ino);
-      ghost val k: Int := FsState.ba(bn);
-      unfold held(h, ino, iv, bm, us);
-      FsState.inode_obj(ino);
-      unfold txn(tx, e, h, o)[ghost val t := t, ghost val c := c];
-      var used: Bool;
-      ghost var t1: TS;
-      bit_in_data(bn);
-      used, t1 := J.read_bit(tx, data_bit_addr(bn), e.l, e.sh, e.b, t, e.w);
-      ghost var c2: St;
-      c2 := touch(c, k, t, t1);
+      ghost val a: Int := inode_id(ino)
+      ghost val k: Int := FsState.ba(bn)
+      unfold held(h, ino, iv, bm, us)
+      FsState.inode_obj(ino)
+      unfold txn(tx, e, h, o)[ghost val t := t, ghost val c := c]
+      var used: Bool
+      ghost var t1: TS
+      bit_in_data(bn)
+      used, t1 := J.read_bit(tx, data_bit_addr(bn), e.l, e.sh, e.b, t, e.w)
+      ghost var c2: St
+      c2 := touch(c, k, t, t1)
       if (used) {
-        fold txn(tx, e, h, o)[t := t1, c := c2];
-        fold held(h, ino, iv, bm, us);
-        A.free_num(bal, bn, mx / 8);
+        fold txn(tx, e, h, o)[t := t1, c := c2]
+        fold held(h, ino, iv, bm, us)
+        A.free_num(bal, bn, mx / 8)
       } else {
-        ghost var t2: TS;
-        bit_in_data(bn);
-        t2 := J.write_bit(tx, data_bit_addr(bn), true, e.l, e.sh, e.b, t1);
-        ghost val c3: St := BClient.set_bit(c2, a, bn);
+        ghost var t2: TS
+        bit_in_data(bn)
+        t2 := J.write_bit(tx, data_bit_addr(bn), true, e.l, e.sh, e.b, t1)
+        ghost val c3: St := BClient.set_bit(c2, a, bn)
         {!
-          BClient.alloc(c2, a, bn);
-          vl(h, a).Hvs.value := mk_v(iv, c3.g1[a].tb, c3.g1[a].tset);
+          BClient.alloc(c2, a, bn)
+          vl(h, a).Hvs.value := mk_v(iv, c3.g1[a].tb, c3.g1[a].tset)
         !}
-        d := c2.g1[k].fd;
-        ok := true;
-        fold txn(tx, e, h, o)[t := t2, c := c3];
-        fold held(h, ino, iv, bm[bn := d], us ++ {bn});
+        d := c2.g1[k].fd
+        ok := true
+        fold txn(tx, e, h, o)[t := t2, c := c3]
+        fold held(h, ino, iv, bm[bn := d], us ++ {bn})
       }
     }
   }
@@ -402,28 +402,28 @@ module InodeFs[O: InodeContent] {
     requires bn in us && blkno_ok(bn)
     ensures txn(tx, e, h, o) && held(h, ino, iv, bm, us -- {bn})
   {
-    ghost val a: Int := inode_id(ino);
-    ghost val k: Int := FsState.ba(bn);
-    unfold held(h, ino, iv, bm, us);
-    FsState.inode_obj(ino);
-    BClient.objs();
-    unfold txn(tx, e, h, o)[ghost val t := t, ghost val c := c];
-    ghost var t1: TS;
-    bit_in_data(bn);
-    t1 := J.write_bit(tx, data_bit_addr(bn), false, e.l, e.sh, e.b, t);
-    ghost var c2: St;
+    ghost val a: Int := inode_id(ino)
+    ghost val k: Int := FsState.ba(bn)
+    unfold held(h, ino, iv, bm, us)
+    FsState.inode_obj(ino)
+    BClient.objs()
+    unfold txn(tx, e, h, o)[ghost val t := t, ghost val c := c]
+    ghost var t1: TS
+    bit_in_data(bn)
+    t1 := J.write_bit(tx, data_bit_addr(bn), false, e.l, e.sh, e.b, t)
+    ghost var c2: St
     {!
-      c2 := touch(c, k, t, t1);
-      BClient.release(c2, a, bn);
-      vl(h, a).Hvs.value := mk_v(iv, bm, us -- {bn});
+      c2 := touch(c, k, t, t1)
+      BClient.release(c2, a, bn)
+      vl(h, a).Hvs.value := mk_v(iv, bm, us -- {bn})
     !}
-    fold txn(tx, e, h, o)[t := t1, c := BClient.clr_bit(c2, a, bn)];
-    fold held(h, ino, iv, bm, us -- {bn});
-    val mx: Int := get_max(fs, e.j, e.a, e.max);
+    fold txn(tx, e, h, o)[t := t1, c := BClient.clr_bit(c2, a, bn)]
+    fold held(h, ino, iv, bm, us -- {bn})
+    val mx: Int := get_max(fs, e.j, e.a, e.max)
     if (0 < bn && bn < mx) {
-      val bal: Ref := get_balloc(fs, e.j, e.a, e.max);
-      fold AnyNum.p(bn);
-      A.free_num(bal, bn, mx / 8);
+      val bal: Ref := get_balloc(fs, e.j, e.a, e.max)
+      fold AnyNum.p(bn)
+      A.free_num(bal, bn, mx / 8)
     }
   }
 
@@ -439,22 +439,22 @@ module InodeFs[O: InodeContent] {
     ensures own(bs.Bytes.bytes, bn == 0 ? Bytes.repeat(0, 4096) : bm[bn])
   {
     if (bn == 0) {
-      bs := Bytes.new_bytes(4096);
+      bs := Bytes.new_bytes(4096)
     } else {
-      ghost val a: Int := inode_id(ino);
-      ghost val k: Int := FsState.da(bn);
-      unfold held(h, ino, iv, bm, us);
-      FsState.inode_obj(ino);
-      unfold txn(tx, e, h, o)[ghost val t := t, ghost val c := c];
-      ghost var t1: TS;
-      ghost var c2: St;
-      bs, t1 := J.read(tx, data_blk(bn), 4096 * 8, e.l, e.sh, e.b, t, e.w);
+      ghost val a: Int := inode_id(ino)
+      ghost val k: Int := FsState.da(bn)
+      unfold held(h, ino, iv, bm, us)
+      FsState.inode_obj(ino)
+      unfold txn(tx, e, h, o)[ghost val t := t, ghost val c := c]
+      ghost var t1: TS
+      ghost var c2: St
+      bs, t1 := J.read(tx, data_blk(bn), 4096 * 8, e.l, e.sh, e.b, t, e.w)
       {!
-        c2 := touch(c, k, t, t1);
-        BClient.cur_dat(c2, a, bn);
+        c2 := touch(c, k, t, t1)
+        BClient.cur_dat(c2, a, bn)
       !}
-      fold txn(tx, e, h, o)[t := t1, c := c2];
-      fold held(h, ino, iv, bm, us);
+      fold txn(tx, e, h, o)[t := t1, c := c2]
+      fold held(h, ino, iv, bm, us)
     }
   }
 
@@ -470,20 +470,20 @@ module InodeFs[O: InodeContent] {
     ensures txn(tx, e, h, o) && held(h, ino, iv, bm[bn := d], us)
     ensures own(blk.Bytes.bytes, [])
   {
-    ghost val a: Int := inode_id(ino);
-    ghost val k: Int := FsState.da(bn);
-    unfold held(h, ino, iv, bm, us);
-    unfold txn(tx, e, h, o)[ghost val t := t, ghost val c := c];
-    ghost var t1: TS;
-    t1 := J.write(tx, data_blk(bn), blk, d, e.l, e.sh, e.b, t);
-    ghost var c2: St;
+    ghost val a: Int := inode_id(ino)
+    ghost val k: Int := FsState.da(bn)
+    unfold held(h, ino, iv, bm, us)
+    unfold txn(tx, e, h, o)[ghost val t := t, ghost val c := c]
+    ghost var t1: TS
+    t1 := J.write(tx, data_blk(bn), blk, d, e.l, e.sh, e.b, t)
+    ghost var c2: St
     {!
-      c2 := touch(c, k, t, t1);
-      BClient.write_dat(c2, a, bn, t1.mm[k]);
-      vl(h, a).Hvs.value := mk_v(iv, bm[bn := d], us);
+      c2 := touch(c, k, t, t1)
+      BClient.write_dat(c2, a, bn, t1.mm[k])
+      vl(h, a).Hvs.value := mk_v(iv, bm[bn := d], us)
     !}
-    fold txn(tx, e, h, o)[t := t1, c := BClient.wr_dat(c2, a, bn, t1.mm[k])];
-    fold held(h, ino, iv, bm[bn := d], us);
+    fold txn(tx, e, h, o)[t := t1, c := BClient.wr_dat(c2, a, bn, t1.mm[k])]
+    fold held(h, ino, iv, bm[bn := d], us)
   }
 
   // The n-th commit took the inodes o from v0 to v1, and changed no others.
@@ -526,36 +526,36 @@ module InodeFs[O: InodeContent] {
     opens is_fs(fs, e), FsHist.hist_inv(e.q), BClient.step, J.T.B.bor(_),
       J.T.Locks.shard_inv(_, _, _)
   {
-    unfold txn(tx, e, h, o)[ghost val t := t, ghost val c := c];
+    unfold txn(tx, e, h, o)[ghost val t := t, ghost val c := c]
     unfold forall ino: Int :: {v0[ino]} ino_ok(ino) && inode_id(ino) in o ==> found(h,
-      ino, v0[ino]);
+      ino, v0[ino])
     unfold forall ino: Int :: {v1[ino]} ino_ok(ino) && inode_id(ino) in o ==> closed(h,
-      ino, v1[ino].viv, v1[ino].vbm, v1[ino].vus);
+      ino, v1[ino].viv, v1[ino].vbm, v1[ino].vus)
     unfold forall ino: Int :: {v1[ino]} ino_ok(ino) && inode_id(ino) in o ==> held(h, ino,
-      v1[ino].viv, v1[ino].vbm, v1[ino].vus);
+      v1[ino].viv, v1[ino].vbm, v1[ino].vus)
     assert forall ino: Int :: {v0[ino]} {v1[ino]} ino_ok(ino) && inode_id(ino) in o ==>
       found_at(t, inode_id(ino)) == v0[ino] &&
       mk_v(inode_of(inode_id(ino), t.mm[inode_id(ino)]), c.g1[inode_id(ino)].tb,
-        c.g1[inode_id(ino)].tset) == v1[ino];
+        c.g1[inode_id(ino)].tset) == v1[ino]
     assert BClient.closed(c) with {
-      reveal tree_at;
-      reveal v_ok;
+      reveal tree_at
+      reveal v_ok
     }
-    ghost val p: BClient.P := BClient.par(c, k, e.q, w);
-    fold BClient.step(p, t.s, t.mc, t.mm, t.mg);
-    ok := J.commit(tx, true, e.l, e.sh, e.b, t, e.w, p);
+    ghost val p: BClient.P := BClient.par(c, k, e.q, w)
+    fold BClient.step(p, t.s, t.mc, t.mm, t.mg)
+    ok := J.commit(tx, true, e.l, e.sh, e.b, t, e.w, p)
     {!
       if (ok) {
-        unfold BClient.done(p, t.s, t.mc, t.mm, t.mg)[ghost val x := x];
-        n := x.n;
-        w1 := w is none ? w : Option.some(x.post);
+        unfold BClient.done(p, t.s, t.mc, t.mm, t.mg)[ghost val x := x]
+        n := x.n
+        w1 := w is none ? w : Option.some(x.post)
         assert forall ino: Int :: {inode_id(ino)} ino_ok(ino) && !(inode_id(ino) in o) ==>
           x.post[inode_id(ino)] == x.pre[inode_id(ino)]
           with {
-          FsState.inode_obj(ino);
-          assert !ino_in(t.s, inode_id(ino));
+          FsState.inode_obj(ino)
+          assert !ino_in(t.s, inode_id(ino))
         }
-        fold committed(n, o, v0, v1)[x := x];
+        fold committed(n, o, v0, v1)[x := x]
       }
     !}
   }
@@ -601,13 +601,13 @@ module InodeFs[O: InodeContent] {
     requires is_inode_obj(a)
     ensures inode_of(a, 0) == Inodes.inode_zero && tree_at(a, 0, bm, {})
   {
-    reveal tree_at;
-    Inodes.zero_encoding();
-    inode_in_data(FsState.ino_of(a));
-    FsState.ObjBytes.obj_bytes_0(a);
-    Inodes.dec_enc(Inodes.inode_zero);
-    O.ok_zero(bm);
-    FsTree.zero_tree(bm);
+    reveal tree_at
+    Inodes.zero_encoding()
+    inode_in_data(FsState.ino_of(a))
+    FsState.ObjBytes.obj_bytes_0(a)
+    Inodes.dec_enc(Inodes.inode_zero)
+    O.ok_zero(bm)
+    FsTree.zero_tree(bm)
   }
 
   // The object a of a disk of zeros, with its part of the durable ghost state.
@@ -625,29 +625,29 @@ module InodeFs[O: InodeContent] {
     requires J.T.B.covered(a) && zero_part(a)
     ensures J.T.B.crash(a)
   {
-    unfold zero_part(a);
-    ghost val g: BClient.G := FsState.mk_g({ b: Int :: [] }, {}, FsTree.zero_block());
-    FsState.sup_apart();
-    FsState.objs_apart(a);
-    fold BClient.ex(a, 0);
+    unfold zero_part(a)
+    ghost val g: BClient.G := FsState.mk_g({ b: Int :: [] }, {}, FsTree.zero_block())
+    FsState.sup_apart()
+    FsState.objs_apart(a)
+    fold BClient.ex(a, 0)
     if (is_inode_obj(a)) {
-      zero_inode(a, g.tb);
-      fold BClient.d_ino(a, {}, g.tb);
+      zero_inode(a, g.tb)
+      fold BClient.d_ino(a, {}, g.tb)
     }
     if (FsState.is_data_obj(a)) {
-      datablk_inbounds(FsState.data_bn(a));
-      FsState.ObjBytes.obj_bytes_0(a);
-      fold BClient.d_dat(FsState.data_bn(a), FsTree.zero_block());
+      datablk_inbounds(FsState.data_bn(a))
+      FsState.ObjBytes.obj_bytes_0(a)
+      fold BClient.d_dat(FsState.data_bn(a), FsTree.zero_block())
     }
     if (FsState.is_bit_obj(a)) {
-      fold BClient.d_bit(FsState.bit_bn(a), FsTree.zero_block());
+      fold BClient.d_bit(FsState.bit_bn(a), FsTree.zero_block())
     }
-    fold BClient.parts(a, 0, g);
-    fold BClient.value(a, 0, g);
-    fold BClient.format(a, 0);
-    fold BClient.lent(a, 0, g);
-    fold J.T.B.contents(a, 0, g);
-    fold J.T.B.crash(a)[v := 0, g := g];
+    fold BClient.parts(a, 0, g)
+    fold BClient.value(a, 0, g)
+    fold BClient.format(a, 0)
+    fold BClient.lent(a, 0, g)
+    fold J.T.B.contents(a, 0, g)
+    fold J.T.B.crash(a)[v := 0, g := g]
   }
 
   // Splits the client's state for a disk of zeros into the objects' and the history.
@@ -657,12 +657,12 @@ module InodeFs[O: InodeContent] {
     ensures FsHist.hist_at(m)
     ensures forall a: Int :: J.T.B.covered(a) ==> zero_part(a)
   {
-    unfold zero_state();
-    FsState.sup_apart();
-    BClient.objs();
-    assert FsHist.last([m]) == m;
-    fold FsHist.hist_at(m)[es := {}, hs := [m]];
-    fold forall a: Int :: J.T.B.covered(a) ==> zero_part(a);
+    unfold zero_state()
+    FsState.sup_apart()
+    BClient.objs()
+    assert FsHist.last([m]) == m
+    fold FsHist.hist_at(m)[es := {}, hs := [m]]
+    fold forall a: Int :: J.T.B.covered(a) ==> zero_part(a)
   }
 
   // A disk of zeros is one with zero inodes.
@@ -671,16 +671,16 @@ module InodeFs[O: InodeContent] {
     requires zero_disk()
     ensures disk_at(m) && FsHist.empty(m)
   {
-    unfold zero_disk();
-    J.T.Jrnl.format();
-    m := { a: Int :: FsHist.v_zero() };
-    zero_split(m);
+    unfold zero_disk()
+    J.T.Jrnl.format()
+    m := { a: Int :: FsHist.v_zero() }
+    zero_split(m)
     assert forall a: Int :: J.T.B.covered(a) ==> J.T.B.crash(a)
       requires zero_part(a)
       with {
-      zero_crash(a);
+      zero_crash(a)
     }
-    fold disk_at(m);
+    fold disk_at(m)
   }
 
   // NewJrnl, and the history, of which the caller is the only user.
@@ -693,33 +693,33 @@ module InodeFs[O: InodeContent] {
     opens Circ.circ_inv(_), JWal.wal_inv(_), JWal.lock_inv(_), J.T.B.bor(_),
       FsHist.hist_inv(_)
   {
-    unfold disk_at(m);
+    unfold disk_at(m)
     crash with {
-      fold FsHist.hist()[m := m];
-      fold disk();
+      fold FsHist.hist()[m := m]
+      fold disk()
     }
-    ghost var l: Ref;
-    ghost var sh: Map[Int, Ref];
-    ghost var w: Ref;
-    ghost var b: Ref;
-    jr, l, sh, w, c, b := J.new_jrnl();
+    ghost var l: Ref
+    ghost var sh: Map[Int, Ref]
+    ghost var w: Ref
+    ghost var b: Ref
+    jr, l, sh, w, c, b := J.new_jrnl()
     crash with {
-      crash from JWal.wal_inv(w)[WalSpec.wkey];
-      crash from Circ.circ_inv(c);
-      crash from J.T.B.bor(b);
-      fold FsHist.hist()[m := m];
-      fold disk();
+      crash from JWal.wal_inv(w)[WalSpec.wkey]
+      crash from Circ.circ_inv(c)
+      crash from J.T.B.bor(b)
+      fold FsHist.hist()[m := m]
+      fold disk()
     }
     ghost val q: Ref := new(FsHist.htok: true, FsHist.top: m,
-                            FsHist.sh: FsHist.Count.full(0));
-    fold FsHist.hist_inv(q)[m := m, d := 0, m0 := m];
-    e := env(jr, l, sh, w, null, 0, b, q);
+                            FsHist.sh: FsHist.Count.full(0))
+    fold FsHist.hist_inv(q)[m := m, d := 0, m0 := m]
+    e := env(jr, l, sh, w, null, 0, b, q)
     crash with {
-      crash from JWal.wal_inv(w)[WalSpec.wkey];
-      crash from Circ.circ_inv(c);
-      crash from J.T.B.bor(b);
-      crash from FsHist.hist_inv(q);
-      fold disk();
+      crash from JWal.wal_inv(w)[WalSpec.wkey]
+      crash from Circ.circ_inv(c)
+      crash from J.T.B.bor(b)
+      crash from FsHist.hist_inv(q)
+      fold disk()
     }
   }
 
@@ -730,9 +730,9 @@ module InodeFs[O: InodeContent] {
     requires A.alloc_lock(a, max / 8) && max_ok(max)
     ensures is_fs(fs, e) && e == env(jr, e0.l, e0.sh, e0.w, a, max, e0.b, e0.q)
   {
-    fs := new(jrnl: jr, balloc: a, balloc_actual_max: max);
-    fold fs_inv(fs, jr, a, max);
-    e := env(jr, e0.l, e0.sh, e0.w, a, max, e0.b, e0.q);
+    fs := new(jrnl: jr, balloc: a, balloc_actual_max: max)
+    fold fs_inv(fs, jr, a, max)
+    e := env(jr, e0.l, e0.sh, e0.w, a, max, e0.b, e0.q)
   }
 
   proc new_allocator(max: Int)
@@ -741,8 +741,8 @@ module InodeFs[O: InodeContent] {
     ensures A.alloc_lock(a, max / 8)
     opens A.alloc_lock(_, _)
   {
-    fold forall n: Int :: {AnyNum.p(n)} 0 < n && n < max ==> AnyNum.p(n);
-    a := A.mk_max_alloc(max);
+    fold forall n: Int :: {AnyNum.p(n)} 0 < n && n < max ==> AnyNum.p(n)
+    a := A.mk_max_alloc(max)
   }
 
   lemma open_disk()
@@ -750,9 +750,9 @@ module InodeFs[O: InodeContent] {
     requires disk()
     ensures disk_at(m)
   {
-    unfold disk();
-    unfold FsHist.hist()[m := m];
-    fold disk_at(m);
+    unfold disk()
+    unfold FsHist.hist()[m := m]
+    fold disk_at(m)
   }
 
   // Recover: mounts a formatted disk, whose used blocks the allocator learns.
@@ -765,23 +765,23 @@ module InodeFs[O: InodeContent] {
       FsHist.hist_inv(_), A.alloc_lock(_, _), J.jrnl_inv(_, _, _, _), J.Obj.is_obj(_, _),
       BClient.step, J.T.Locks.shard_inv(_, _, _), J.T.log_inv(_, _, _, _)
   {
-    var jr: Ref;
-    ghost var e0: Env;
-    ghost var m: Map[Int, V];
-    m := open_disk();
-    jr, e0, c := mount(m);
+    var jr: Ref
+    ghost var e0: Env
+    ghost var m: Map[Int, V]
+    m := open_disk()
+    jr, e0, c := mount(m)
     crash with {
-      crash from JWal.wal_inv(e0.w)[WalSpec.wkey];
-      crash from Circ.circ_inv(c);
-      crash from J.T.B.bor(e0.b);
-      crash from FsHist.hist_inv(e0.q);
-      fold disk();
+      crash from JWal.wal_inv(e0.w)[WalSpec.wkey]
+      crash from Circ.circ_inv(c)
+      crash from J.T.B.bor(e0.b)
+      crash from FsHist.hist_inv(e0.q)
+      fold disk()
     }
-    FsHist.share(e0.q, m);
-    var a: Ref;
-    var max: Int;
-    a, max := recover_balloc(jr, e0);
-    fs, e := make(jr, a, max, e0);
+    FsHist.share(e0.q, m)
+    var a: Ref
+    var max: Int
+    a, max := recover_balloc(jr, e0)
+    fs, e := make(jr, a, max, e0)
   }
 
   // The number of data blocks of a disk of num_blks blocks.
@@ -789,10 +789,10 @@ module InodeFs[O: InodeContent] {
     returns (max: Int)
     ensures max_ok(max)
   {
-    max := balloc_max;
+    max := balloc_max
     if (super_data_start + 8 < num_blks && num_blks <= max) {
       // roundup64(num_blks - super_data_start - 8, 8)
-      max := (num_blks - super_data_start - 8 + 7) / 8 * 8;
+      max := (num_blks - super_data_start - 8 + 7) / 8 * 8
     }
   }
 
@@ -809,29 +809,29 @@ module InodeFs[O: InodeContent] {
       FsHist.hist_inv(_), A.alloc_lock(_, _), J.jrnl_inv(_, _, _, _), J.Obj.is_obj(_, _),
       BClient.step, J.T.Locks.shard_inv(_, _, _), J.T.log_inv(_, _, _, _)
   {
-    ghost var m0: Map[Int, V];
-    m0 := format();
-    var jr: Ref;
-    ghost var e0: Env;
-    jr, e0, c := mount(m0);
+    ghost var m0: Map[Int, V]
+    m0 := format()
+    var jr: Ref
+    ghost var e0: Env
+    jr, e0, c := mount(m0)
     crash with {
-      crash from JWal.wal_inv(e0.w)[WalSpec.wkey];
-      crash from Circ.circ_inv(c);
-      crash from J.T.B.bor(e0.b);
-      crash from FsHist.hist_inv(e0.q);
-      fold disk();
+      crash from JWal.wal_inv(e0.w)[WalSpec.wkey]
+      crash from Circ.circ_inv(c)
+      crash from J.T.B.bor(e0.b)
+      crash from FsHist.hist_inv(e0.q)
+      fold disk()
     }
-    val max: Int := actual_max(num_blks);
+    val max: Int := actual_max(num_blks)
     crash with {
-      crash from JWal.wal_inv(e0.w)[WalSpec.wkey];
-      crash from Circ.circ_inv(c);
-      crash from J.T.B.bor(e0.b);
-      crash from FsHist.hist_inv(e0.q);
-      fold disk();
+      crash from JWal.wal_inv(e0.w)[WalSpec.wkey]
+      crash from Circ.circ_inv(c)
+      crash from J.T.B.bor(e0.b)
+      crash from FsHist.hist_inv(e0.q)
+      fold disk()
     }
-    ok, m := write_sup(jr, max, e0, m0);
-    val a: Ref := new_allocator(max);
-    fs, e := make(jr, a, max, e0);
+    ok, m := write_sup(jr, max, e0, m0)
+    val a: Ref := new_allocator(max)
+    fs, e := make(jr, a, max, e0)
   }
 
   // Formats the disk by writing the superblock.
@@ -844,30 +844,30 @@ module InodeFs[O: InodeContent] {
     opens J.jrnl_inv(_, _, _, _), J.Obj.is_obj(_, _), FsHist.hist_inv(_),
       J.T.log_inv(_, _, _, _), BClient.step, J.T.B.bor(_), J.T.Locks.shard_inv(_, _, _)
   {
-    super_ok();
-    ghost val d: Seq[Int] := sb_enc(mk_sb(fs_super(), max));
-    val b: Ref := sb_encode(mk_sb(fs_super(), max));
-    var tx: Ref;
-    ghost var t: TS;
-    tx, t := J.begin(jr, e.l, e.sh, e.b);
-    ghost var c: St := st0(t);
-    BClient.start(c);
-    super_block_inbounds();
-    ghost var t1: TS;
-    t1 := J.write(tx, super_blk_addr, b, d, e.l, e.sh, e.b, t);
-    BClient.acquire(c, sup(), t1.mc[sup()], t1.mg[sup()]);
-    c := BClient.lock(c, sup(), t1.mc[sup()], t1.mg[sup()]);
-    BClient.write_obj(c, sup(), t1.mm[sup()]);
-    c := BClient.wr_obj(c, sup(), t1.mm[sup()]);
-    sup_nonzero(max);
-    ghost val p: BClient.P := BClient.par(c, 0, e.q, Option.some(m0));
-    FsHist.since_0(e.q);
-    fold BClient.step(p, t1.s, t1.mc, t1.mm, t1.mg);
-    ok := J.commit(tx, true, e.l, e.sh, e.b, t1, e.w, p);
+    super_ok()
+    ghost val d: Seq[Int] := sb_enc(mk_sb(fs_super(), max))
+    val b: Ref := sb_encode(mk_sb(fs_super(), max))
+    var tx: Ref
+    ghost var t: TS
+    tx, t := J.begin(jr, e.l, e.sh, e.b)
+    ghost var c: St := st0(t)
+    BClient.start(c)
+    super_block_inbounds()
+    ghost var t1: TS
+    t1 := J.write(tx, super_blk_addr, b, d, e.l, e.sh, e.b, t)
+    BClient.acquire(c, sup(), t1.mc[sup()], t1.mg[sup()])
+    c := BClient.lock(c, sup(), t1.mc[sup()], t1.mg[sup()])
+    BClient.write_obj(c, sup(), t1.mm[sup()])
+    c := BClient.wr_obj(c, sup(), t1.mm[sup()])
+    sup_nonzero(max)
+    ghost val p: BClient.P := BClient.par(c, 0, e.q, Option.some(m0))
+    FsHist.since_0(e.q)
+    fold BClient.step(p, t1.s, t1.mc, t1.mm, t1.mg)
+    ok := J.commit(tx, true, e.l, e.sh, e.b, t1, e.w, p)
     {!
       if (ok) {
-        unfold BClient.done(p, t1.s, t1.mc, t1.mm, t1.mg)[ghost val x := x];
-        m := x.post;
+        unfold BClient.done(p, t1.s, t1.mc, t1.mm, t1.mg)[ghost val x := x]
+        m := x.post
       }
     !}
   }
@@ -880,14 +880,14 @@ module InodeFs[O: InodeContent] {
       J.ObjBytes.of_bytes(sb_enc(mk_sb(fs_super(), max))), sup()) ==
       sb_enc(mk_sb(fs_super(), max))
   {
-    ghost val d: Seq[Int] := sb_enc(mk_sb(fs_super(), max));
-    super_block_inbounds();
-    FsState.ObjBytes.obj_bytes_0(sup());
-    IntEncoding.lemma_enc_0();
-    assert d[0..8] == IntEncoding.le_enc64(magic);
-    assert Bytes.repeat(0, 4096)[0..8] == IntEncoding.le_enc64(0);
-    assert IntEncoding.le_dec64(IntEncoding.le_enc64(magic)) == magic;
-    assert IntEncoding.le_dec64(IntEncoding.le_enc64(0)) == 0;
+    ghost val d: Seq[Int] := sb_enc(mk_sb(fs_super(), max))
+    super_block_inbounds()
+    FsState.ObjBytes.obj_bytes_0(sup())
+    IntEncoding.lemma_enc_0()
+    assert d[0..8] == IntEncoding.le_enc64(magic)
+    assert Bytes.repeat(0, 4096)[0..8] == IntEncoding.le_enc64(0)
+    assert IntEncoding.le_dec64(IntEncoding.le_enc64(magic)) == magic
+    assert IntEncoding.le_dec64(IntEncoding.le_enc64(0)) == 0
   }
 
   // A transaction's state with nothing locked.
@@ -906,28 +906,28 @@ module InodeFs[O: InodeContent] {
       A.alloc_lock(_, _), J.T.log_inv(_, _, _, _), BClient.step, J.T.B.bor(_),
       J.T.Locks.shard_inv(_, _, _)
   {
-    var tx: Ref;
-    ghost var t: TS;
-    tx, t := J.begin(jr, e.l, e.sh, e.b);
-    ghost var c: St := st0(t);
-    BClient.start(c);
-    super_block_inbounds();
-    var b: Ref;
-    ghost var t1: TS;
-    b, t1 := J.read(tx, super_blk_addr, 4096 * 8, e.l, e.sh, e.b, t, e.w);
-    BClient.acquire(c, sup(), t1.mc[sup()], t1.mg[sup()]);
-    c := BClient.lock(c, sup(), t1.mc[sup()], t1.mg[sup()]);
-    t := t1;
-    fold BClient.asks(sup());
-    J.peek(tx, sup(), e.l, e.sh, e.b, t);
-    ghost var m: Int;
+    var tx: Ref
+    ghost var t: TS
+    tx, t := J.begin(jr, e.l, e.sh, e.b)
+    ghost var c: St := st0(t)
+    BClient.start(c)
+    super_block_inbounds()
+    var b: Ref
+    ghost var t1: TS
+    b, t1 := J.read(tx, super_blk_addr, 4096 * 8, e.l, e.sh, e.b, t, e.w)
+    BClient.acquire(c, sup(), t1.mc[sup()], t1.mg[sup()])
+    c := BClient.lock(c, sup(), t1.mc[sup()], t1.mg[sup()])
+    t := t1
+    fold BClient.asks(sup())
+    J.peek(tx, sup(), e.l, e.sh, e.b, t)
+    ghost var m: Int
     m :| max_ok(m) &&
-      FsState.ObjBytes.obj_bytes(t.mc[sup()], sup()) == sb_enc(mk_sb(fs_super(), m));
-    super_ok();
-    val sb: SuperBlock := sb_decode(b, mk_sb(fs_super(), m));
-    max := sb.actual_blocks;
-    a := new_allocator(max);
-    var bn: Int := 1;
+      FsState.ObjBytes.obj_bytes(t.mc[sup()], sup()) == sb_enc(mk_sb(fs_super(), m))
+    super_ok()
+    val sb: SuperBlock := sb_decode(b, mk_sb(fs_super(), m))
+    max := sb.actual_blocks
+    a := new_allocator(max)
+    var bn: Int := 1
     while (bn < max)
       invariant is_jrnl(jr, e.l, e.sh, e.b, e.w) && A.alloc_lock(a, max / 8)
       invariant 1 <= bn && bn <= max && max_ok(max)
@@ -936,22 +936,22 @@ module InodeFs[O: InodeContent] {
       invariant sup() in t.s && t.mm[sup()] == t.mc[sup()]
       invariant forall k: Int :: {ino_in(t.s, k)} !ino_in(t.s, k)
     {
-      ghost val k: Int := FsState.ba(bn);
-      bit_in_data(bn);
-      var used: Bool;
-      used, t1 := J.read_bit(tx, data_bit_addr(bn), e.l, e.sh, e.b, t, e.w);
-      c := touch(c, k, t, t1);
-      t := t1;
+      ghost val k: Int := FsState.ba(bn)
+      bit_in_data(bn)
+      var used: Bool
+      used, t1 := J.read_bit(tx, data_bit_addr(bn), e.l, e.sh, e.b, t, e.w)
+      c := touch(c, k, t, t1)
+      t := t1
       if (used) {
-        A.mark_used(a, bn, max / 8);
+        A.mark_used(a, bn, max / 8)
       }
-      bn := bn + 1;
+      bn := bn + 1
     }
-    ghost val p: BClient.P := BClient.par(c, 0, e.q, Option.none);
-    FsHist.since_0(e.q);
-    fold BClient.step(p, t.s, t.mc, t.mm, t.mg);
-    val ok: Bool := J.commit(tx, true, e.l, e.sh, e.b, t, e.w, p);
-    expect(ok);
+    ghost val p: BClient.P := BClient.par(c, 0, e.q, Option.none)
+    FsHist.since_0(e.q)
+    fold BClient.step(p, t.s, t.mc, t.mm, t.mg)
+    val ok: Bool := J.commit(tx, true, e.l, e.sh, e.b, t, e.w, p)
+    expect(ok)
   }
 
   // Abort: the transaction's objects go back to their committed values.
@@ -959,7 +959,7 @@ module InodeFs[O: InodeContent] {
              implicit ghost o: Set[Int])
     requires txn(tx, e, h, o)
   {
-    unfold txn(tx, e, h, o)[ghost val t := t, ghost val c := c];
-    J.abort(tx, e.l, e.sh, e.b, t);
+    unfold txn(tx, e, h, o)[ghost val t := t, ghost val c := c]
+    J.abort(tx, e.l, e.sh, e.b, t)
   }
 }

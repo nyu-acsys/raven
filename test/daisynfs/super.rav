@@ -107,11 +107,11 @@ module FsKinds : KindSchema {
     requires sb_valid(sb)
     ensures Bytes.valid(b, sb_enc(sb))
   {
-    b := Bytes.new_bytes(4096);
-    IntEncoding.uint64_put(magic, 0, b);
-    IntEncoding.uint64_put(sb.info.inode_blocks, 8, b);
-    IntEncoding.uint64_put(sb.info.data_bitmaps, 16, b);
-    IntEncoding.uint64_put(sb.actual_blocks, 24, b);
+    b := Bytes.new_bytes(4096)
+    IntEncoding.uint64_put(magic, 0, b)
+    IntEncoding.uint64_put(sb.info.inode_blocks, 8, b)
+    IntEncoding.uint64_put(sb.info.data_bitmaps, 16, b)
+    IntEncoding.uint64_put(sb.actual_blocks, 24, b)
   }
 
   proc correct_magic(b: Ref, implicit ghost d: Seq[Int])
@@ -119,8 +119,8 @@ module FsKinds : KindSchema {
     requires Bytes.valid(b, d) && Bytes.is_bytes(d) && Seq.length(d) == 4096
     ensures Bytes.valid(b, d) && ok == (d[0..8] == le_enc64(magic))
   {
-    val m: Int := IntEncoding.uint64_get(b, 0);
-    ok := magic == m;
+    val m: Int := IntEncoding.uint64_get(b, 0)
+    ok := magic == m
   }
 
   // Checks at runtime that the configuration has not changed.
@@ -129,16 +129,16 @@ module FsKinds : KindSchema {
     requires sb_valid(sb0) && Bytes.valid(b, sb_enc(sb0))
     ensures Bytes.valid(b, sb_enc(sb0)) && sb == sb0 && sb.info == fs_super()
   {
-    val m: Int := Marshal.uint64_decode(b, 0, magic);
+    val m: Int := Marshal.uint64_decode(b, 0, magic)
     if (m != magic) {
-      assert false;
+      assert false
     }
-    val inode_blocks: Int := Marshal.uint64_decode(b, 8, sb0.info.inode_blocks);
-    expect(inode_blocks == nr_inode_blocks);
-    val data_bitmaps: Int := Marshal.uint64_decode(b, 16, sb0.info.data_bitmaps);
-    expect(data_bitmaps == nr_data_bitmaps);
-    val actual_blocks: Int := Marshal.uint64_decode(b, 24, sb0.actual_blocks);
-    sb := mk_sb(mk_super(inode_blocks, data_bitmaps), actual_blocks);
+    val inode_blocks: Int := Marshal.uint64_decode(b, 8, sb0.info.inode_blocks)
+    expect(inode_blocks == nr_inode_blocks)
+    val data_bitmaps: Int := Marshal.uint64_decode(b, 16, sb0.info.data_bitmaps)
+    expect(data_bitmaps == nr_data_bitmaps)
+    val actual_blocks: Int := Marshal.uint64_decode(b, 24, sb0.actual_blocks)
+    sb := mk_sb(mk_super(inode_blocks, data_bitmaps), actual_blocks)
   }
 
   // Inode numbers (Ino) and block numbers.
@@ -151,7 +151,7 @@ module FsKinds : KindSchema {
     requires is_u64(ino)
     ensures ok == ino_ok(ino)
   {
-    ok := ino < nr_inodes;
+    ok := ino < nr_inodes
   }
 
   func blkno_ok(bn: Int) returns (r: Bool) {

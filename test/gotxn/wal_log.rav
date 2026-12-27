@@ -274,14 +274,14 @@ module WalLog[C: WalClient] {
     requires zeros() && Circ.fresh() && fresh() && C.res_crash(ls_zero())
     ensures wal_crash() && Circ.circ_crash()
   {
-    ghost val z: Map[Int, Int] := { a: Int :: 0 };
-    Circ.format();
-    unfold fresh();
-    fold homes(z);
-    assert crashed(ls_zero(), 0) == ls_zero();
+    ghost val z: Map[Int, Int] := { a: Int :: 0 }
+    Circ.format()
+    unfold fresh()
+    fold homes(z)
+    assert crashed(ls_zero(), 0) == ls_zero()
     fold wal_crash_at(wkey)[s := ls_zero(), lp := { a: Int :: -1 }, h := z, cs := 0,
                             ce := 0, cas := z, cvs := z, c := 0, gs := 0, grp := z,
-                            hi := z];
+                            hi := z]
   }
 
   // The in-memory state, under the lock: the circular log's handle; the sliding log
@@ -478,13 +478,13 @@ module WalLog[C: WalClient] {
     crashes forall k: Int :: (k == wkey ==> wal_crash_at(k)) && (0 <= k ==> C.res_key(k))
     with w.ctoks
     with {
-      ghost var s: LS;
-      ghost var cr: Int;
-      s :| log_state(w, s);
-      unfold log_state(w, s);
-      cr :| own(loc(whdr).lcr, cr);
-      C.crash_step(w, s, cr);
-      fold wal_crash_at(wkey);
+      ghost var s: LS
+      ghost var cr: Int
+      s :| log_state(w, s)
+      unfold log_state(w, s)
+      cr :| own(loc(whdr).lcr, cr)
+      C.crash_step(w, s, cr)
+      fold wal_crash_at(wkey)
     }
   {
     exists c: Ref, s: LS, lp: Map[Int, Int], h: Map[Int, Int],
@@ -513,20 +513,20 @@ module WalLog[C: WalClient] {
     requires lock_inv(w)
     ensures wal_rep(w)
   {
-    unfold lock_inv(w);
-    val ok: Bool := cas(w.held, false, true);
-    fold lock_inv(w);
+    unfold lock_inv(w)
+    val ok: Bool := cas(w.held, false, true)
+    fold lock_inv(w)
     if (!ok) {
-      acquire(w);
+      acquire(w)
     }
   }
 
   proc release(w: Ref)
     requires lock_inv(w) && wal_rep(w)
   {
-    unfold lock_inv(w);
-    w.held := false;
-    fold lock_inv(w);
+    unfold lock_inv(w)
+    w.held := false
+    fold lock_inv(w)
   }
 
   // sliding.memWrite on the log's maps: absorbs an update into the mutable part's
@@ -553,12 +553,12 @@ module WalLog[C: WalClient] {
     ensures forall a: Int :: {ap1[a]} {ap[a]}
       !(in_txn(a, k, xa, xi)) ==> ap1[a] == ap[a] && (ms <= ap[a] ==> mv1[ap[a]] == mv[ap[a]])
   {
-    me1 := me;
-    ma1 := ma;
-    mv1 := mv;
-    ap1 := ap;
-    xi := { a: Int :: -1 };
-    var j: Int := 0;
+    me1 := me
+    ma1 := ma
+    mv1 := mv
+    ap1 := ap
+    xi := { a: Int :: -1 }
+    var j: Int := 0
     while (j < k)
       invariant 0 <= j && j <= k && me <= me1 && me1 <= me + j && last_ix(j, xa, xi)
       invariant are_u64(ma1) && are_blocks(mv1)
@@ -574,18 +574,18 @@ module WalLog[C: WalClient] {
       invariant forall a: Int :: {ap1[a]} {ap[a]}
         !(in_txn(a, j, xa, xi)) ==> ap1[a] == ap[a] && (ms <= ap[a] ==> mv1[ap[a]] == mv[ap[a]])
     {
-      val a: Int := xa[j];
-      val oldpos: Int := ap1[a];
+      val a: Int := xa[j]
+      val oldpos: Int := ap1[a]
       if (oldpos != -1 && oldpos >= mu) {
-        mv1 := mv1[oldpos := xv[j]];
+        mv1 := mv1[oldpos := xv[j]]
       } else {
-        ma1 := ma1[me1 := a];
-        mv1 := mv1[me1 := xv[j]];
-        ap1 := ap1[a := me1];
-        me1 := me1 + 1;
+        ma1 := ma1[me1 := a]
+        mv1 := mv1[me1 := xv[j]]
+        ap1 := ap1[a := me1]
+        me1 := me1 + 1
       }
-      xi := xi[a := j];
-      j := j + 1;
+      xi := xi[a := j]
+      j := j + 1
     }
   }
 
@@ -599,7 +599,7 @@ module WalLog[C: WalClient] {
     ensures txn_pos(w, n, pos)
   {
     fpu(w.tpm, TP.auth_frag(TS.set(txns(n, tp)), TS.set(txns(n, tp))),
-        TP.auth_frag(TS.set(txns(n + 1, tp[n := pos])), TS.set(txns(n + 1, tp[n := pos]))));
+        TP.auth_frag(TS.set(txns(n + 1, tp[n := pos])), TS.set(txns(n + 1, tp[n := pos]))))
   }
 
   // The logical state's steps, with the client's.
@@ -614,11 +614,11 @@ module WalLog[C: WalClient] {
     ensures 0 <= d && own(w.ctoks, Keys.set({d})) && C.append_post(w, x, s.sn, pos, d)
     ensures txn_pos(w, s.sn, pos)
   {
-    unfold log_state(w, s);
-    loc(whdr).lst := appended(s, pos, apply(last(s), k, xa, xv, xi));
-    d := C.append_step(w, x, s, pos, k, xa, xv, xi);
-    tp_ext(w, s.sn, s.stp, pos);
-    fold log_state(w, appended(s, pos, apply(last(s), k, xa, xv, xi)));
+    unfold log_state(w, s)
+    loc(whdr).lst := appended(s, pos, apply(last(s), k, xa, xv, xi))
+    d := C.append_step(w, x, s, pos, k, xa, xv, xi)
+    tp_ext(w, s.sn, s.stp, pos)
+    fold log_state(w, appended(s, pos, apply(last(s), k, xa, xv, xi)))
   }
 
   lemma txn_known(w: Ref, s: LS, tid: Int, pos: Int)
@@ -626,9 +626,9 @@ module WalLog[C: WalClient] {
     ensures log_state(w, s) && txn_pos(w, tid, pos)
     ensures 0 <= tid && tid < s.sn && s.stp[tid] == pos
   {
-    unfold log_state(w, s);
-    assert (tid, pos) in txns(s.sn, s.stp);
-    fold log_state(w, s);
+    unfold log_state(w, s)
+    assert (tid, pos) in txns(s.sn, s.stp)
+    fold log_state(w, s)
   }
 
   lemma flush_lp(w: Ref, x: C.A, s: LS, tid: Int, nd: Int, d: Int)
@@ -637,19 +637,19 @@ module WalLog[C: WalClient] {
     requires s.sdl <= nd && tid <= nd && nd < s.sn
     ensures log_state(w, with_lbs(s, s.sil, nd)) && C.flush_post(w, x, tid)
   {
-    unfold log_state(w, s);
-    loc(whdr).lst := with_lbs(s, s.sil, nd);
-    C.flush_step(w, x, s, tid, nd, d);
-    fold log_state(w, with_lbs(s, s.sil, nd));
+    unfold log_state(w, s)
+    loc(whdr).lst := with_lbs(s, s.sil, nd)
+    C.flush_step(w, x, s, tid, nd, d)
+    fold log_state(w, with_lbs(s, s.sil, nd))
   }
 
   lemma hit_lp(w: Ref, x: C.A, s: LS, a: Int)
     requires log_state(w, s) && C.read_pre(w, x, a) && valid(a)
     ensures log_state(w, s) && C.read_post(w, x, a, last(s)[a], true)
   {
-    unfold log_state(w, s);
-    C.hit_step(w, x, s, a);
-    fold log_state(w, s);
+    unfold log_state(w, s)
+    C.hit_step(w, x, s, a)
+    fold log_state(w, s)
   }
 
   lemma miss_lp(w: Ref, x: C.A, s: LS, a: Int, ni: Int, nd: Int)
@@ -657,19 +657,19 @@ module WalLog[C: WalClient] {
     requires s.sdl <= nd && nd < s.sn && s.sil <= ni && ni <= nd && no_updates_since(s, a, ni)
     ensures log_state(w, with_lbs(s, ni, nd)) && C.read_post(w, x, a, 0, false)
   {
-    unfold log_state(w, s);
-    loc(whdr).lst := with_lbs(s, ni, nd);
-    C.miss_step(w, x, s, a, ni, nd);
-    fold log_state(w, with_lbs(s, ni, nd));
+    unfold log_state(w, s)
+    loc(whdr).lst := with_lbs(s, ni, nd)
+    C.miss_step(w, x, s, a, ni, nd)
+    fold log_state(w, with_lbs(s, ni, nd))
   }
 
   lemma installed_lp(w: Ref, x: C.A, s: LS, a: Int, i: Int)
     requires log_state(w, s) && C.installed_pre(w, x, a) && valid(a) && s.sil <= i && i < s.sn
     ensures log_state(w, s) && C.installed_post(w, x, a, s.sdk[i][a])
   {
-    unfold log_state(w, s);
-    C.installed_step(w, x, s, a, i);
-    fold log_state(w, s);
+    unfold log_state(w, s)
+    C.installed_step(w, x, s, a, i)
+    fold log_state(w, s)
   }
 
   // MemAppend keeps the in-memory state's relation to the logical state.
@@ -704,7 +704,7 @@ module WalLog[C: WalClient] {
     {!
       if (me1 == ce) {
         assert forall a: Int :: {ap1[a]} {in_txn(a, k, xa, xi)}
-          ap1[a] < em.emu || !(in_txn(a, k, xa, xi));
+          ap1[a] < em.emu || !(in_txn(a, k, xa, xi))
       }
     !}
   }
@@ -740,7 +740,7 @@ module WalLog[C: WalClient] {
     {!
       if (me1 == em.emu) {
         assert forall a: Int :: {ap1[a]} {in_txn(a, k, xa, xi)}
-          ap1[a] < em.emu || !(in_txn(a, k, xa, xi));
+          ap1[a] < em.emu || !(in_txn(a, k, xa, xi))
       }
     !}
   }
@@ -752,24 +752,24 @@ module WalLog[C: WalClient] {
     requires is_wal(w) && wal_rep(w)
     ensures ok ? wal_room(w, k) : wal_rep(w)
   {
-    unfold wal_rep(w);
-    val me: Int := w.mem_end;
+    unfold wal_rep(w)
+    val me: Int := w.mem_end
     // updatesOverflowU64.
     if (!is_u64(me + k)) {
-      fold wal_rep(w);
-      return false;
+      fold wal_rep(w)
+      return false
     }
-    val de: Int := w.disk_end;
+    val de: Int := w.disk_end
     if (me - de + k <= logsz) {
-      fold wal_room(w, k);
-      return true;
+      fold wal_room(w, k)
+      return true
     }
     // endGroupTxn, then condLogger.Wait.
-    w.need_flush := true;
-    fold wal_rep(w);
-    release(w);
-    acquire(w);
-    ok := wait_room(w, k);
+    w.need_flush := true
+    fold wal_rep(w)
+    release(w)
+    acquire(w)
+    ok := wait_room(w, k)
   }
 
   // GoJournal's MemAppend: appends the transaction to the in-memory log, unless it is
@@ -784,76 +784,76 @@ module WalLog[C: WalClient] {
         C.append_post(w, x, tid, pos, d)
       : C.append_pre(w, x, k, xa, xv)
     crashes C.append_crash(w, x)
-    crashes with { C.append_pre_crash(w, x, k, xa, xv); }
+    crashes with { C.append_pre_crash(w, x, k, xa, xv) }
   {
     if (k > logsz) {
-      return 0, false, 0, 0;
+      return 0, false, 0, 0
     }
-    acquire(w);
-    val room: Bool := wait_room(w, k);
+    acquire(w)
+    val room: Bool := wait_room(w, k)
     if (!room) {
-      release(w);
-      return 0, false, 0, 0;
+      release(w)
+      return 0, false, 0, 0
     }
-    unfold wal_room(w, k);
-    val ms: Int := w.mstart;
-    val mu: Int := w.mutable;
-    val me: Int := w.mem_end;
-    val ma: Map[Int, Int] := w.ma;
-    val mv: Map[Int, Int] := w.mv;
-    val ap: Map[Int, Int] := w.apos;
+    unfold wal_room(w, k)
+    val ms: Int := w.mstart
+    val mu: Int := w.mutable
+    val me: Int := w.mem_end
+    val ma: Map[Int, Int] := w.ma
+    val mv: Map[Int, Int] := w.mv
+    val ap: Map[Int, Int] := w.apos
     {!
-      unfold wal_inv(w);
-      fold wal_inv(w);
+      unfold wal_inv(w)
+      fold wal_inv(w)
     !}
-    var me1: Int;
-    var ma1: Map[Int, Int];
-    var mv1: Map[Int, Int];
-    var ap1: Map[Int, Int];
-    ghost var xi: Map[Int, Int];
-    me1, ma1, mv1, ap1, xi := mem_write(ms, mu, me, ma, mv, ap, k, xa, xv);
-    w.mem_end := me1;
-    w.ma := ma1;
-    w.mv := mv1;
-    w.apos := ap1;
-    pos := me1;
+    var me1: Int
+    var ma1: Map[Int, Int]
+    var mv1: Map[Int, Int]
+    var ap1: Map[Int, Int]
+    ghost var xi: Map[Int, Int]
+    me1, ma1, mv1, ap1, xi := mem_write(ms, mu, me, ma, mv, ap, k, xa, xv)
+    w.mem_end := me1
+    w.ma := ma1
+    w.mv := mv1
+    w.apos := ap1
+    pos := me1
     // The linearization point.
-    ghost var cas: Map[Int, Int];
-    ghost var it: Ins;
+    ghost var cas: Map[Int, Int]
+    ghost var it: Ins
     unfold wal_inv(w)[ghost val s0 := s, ghost val em := em, ghost val cr := cr,
                       ghost val ce := ce, ghost val h := h, ghost val lp := lp,
                       ghost val cs := cs, cas := cas, ghost val cvs := cvs,
                       ghost val gs := gs, ghost val grp := grp, ghost val hi := hi,
-                      ghost val lt := lt, it := it];
-    ghost val n: Int := s0.sn;
-    ghost val m1: Map[Int, Int] := apply(last(s0), k, xa, xv, xi);
-    ghost val s1: LS := appended(s0, pos, m1);
-    ghost val td1: Int := me1 == em.ede ? n : em.etd;
-    ghost val tm1: Int := me1 == em.emu ? n : em.etm;
-    ghost val cr1: Int := me1 == ce ? n : cr;
+                      ghost val lt := lt, it := it]
+    ghost val n: Int := s0.sn
+    ghost val m1: Map[Int, Int] := apply(last(s0), k, xa, xv, xi)
+    ghost val s1: LS := appended(s0, pos, m1)
+    ghost val td1: Int := me1 == em.ede ? n : em.etd
+    ghost val tm1: Int := me1 == em.emu ? n : em.etm
+    ghost val cr1: Int := me1 == ce ? n : cr
     {!
       if (me1 == ce) {
-        loc(whdr).lcr := n;
+        loc(whdr).lcr := n
       }
     !}
-    w.gmem := mem(ms, me1, mu, em.ede, ma1, mv1, ap1, em.ets, tm1, td1, em.elpm, em.elpd);
+    w.gmem := mem(ms, me1, mu, em.ede, ma1, mv1, ap1, em.ets, tm1, td1, em.elpm, em.elpd)
     append_durable(s0, em, h, lp, cs, ce, cas, cvs, cr, gs, grp, hi, lt, it, k, xa, xv, xi, me1,
-                   ma1, mv1, ap1, cr1, tm1, td1);
+                   ma1, mv1, ap1, cr1, tm1, td1)
     append_mem(s0, em, h, lp, cs, ce, cas, cvs, cr, gs, grp, hi, lt, it, k, xa, xv, xi, me1, ma1,
-               mv1, ap1, cr1, tm1, td1);
-    d := append_lp(w, x, s0, pos, k, xa, xv, xi);
-    fold wal_inv(w)[s := s1, it := it];
-    tid := n;
-    ok := true;
-    fold wal_rep(w);
+               mv1, ap1, cr1, tm1, td1)
+    d := append_lp(w, x, s0, pos, k, xa, xv, xi)
+    fold wal_inv(w)[s := s1, it := it]
+    tid := n
+    ok := true
+    fold wal_rep(w)
     crash with {
-      crash from wal_inv(w)[d];
-      C.append_key_crash(w, x, tid, pos, d);
+      crash from wal_inv(w)[d]
+      C.append_key_crash(w, x, tid, pos, d)
     }
-    release(w);
+    release(w)
     crash with {
-      crash from wal_inv(w)[d];
-      C.append_key_crash(w, x, tid, pos, d);
+      crash from wal_inv(w)[d]
+      C.append_key_crash(w, x, tid, pos, d)
     }
   }
 
@@ -862,16 +862,16 @@ module WalLog[C: WalClient] {
     requires is_wal(w) && wal_rep(w)
     ensures wal_durable(w, pos)
   {
-    unfold wal_rep(w);
-    val de: Int := w.disk_end;
+    unfold wal_rep(w)
+    val de: Int := w.disk_end
     if (pos <= de) {
-      fold wal_durable(w, pos);
-      return;
+      fold wal_durable(w, pos)
+      return
     }
-    fold wal_rep(w);
-    release(w);
-    acquire(w);
-    wait_durable(w, pos);
+    fold wal_rep(w)
+    release(w)
+    acquire(w)
+    wait_durable(w, pos)
   }
 
   // GoJournal's Flush: waits until the transaction at pos is durable. It hands back the
@@ -886,41 +886,41 @@ module WalLog[C: WalClient] {
     crashes with {
       {!
         if (0 <= d) {
-          crash from wal_inv(w)[d];
-          C.flush_key_crash(w, x, tid, d);
+          crash from wal_inv(w)[d]
+          C.flush_key_crash(w, x, tid, d)
         }
       !}
     }
   {
-    acquire(w);
-    unfold wal_rep(w);
-    val mu: Int := w.mutable;
+    acquire(w)
+    unfold wal_rep(w)
+    val mu: Int := w.mutable
     if (pos > mu) {
-      w.need_flush := true;
+      w.need_flush := true
     }
-    fold wal_rep(w);
-    wait_durable(w, pos);
-    unfold wal_durable(w, pos);
+    fold wal_rep(w)
+    wait_durable(w, pos)
+    unfold wal_durable(w, pos)
     {!
       if (0 <= d) {
         // The linearization point.
-        unfold wal_inv(w)[ghost val s0 := s, ghost val em := em];
-        txn_known(w, s0, tid, pos);
-        ghost val nd: Int := em.etd;
-        flush_lp(w, x, s0, tid, nd, d);
-        fold wal_inv(w)[s := with_lbs(s0, s0.sil, nd)];
+        unfold wal_inv(w)[ghost val s0 := s, ghost val em := em]
+        txn_known(w, s0, tid, pos)
+        ghost val nd: Int := em.etd
+        flush_lp(w, x, s0, tid, nd, d)
+        fold wal_inv(w)[s := with_lbs(s0, s0.sil, nd)]
       }
     !}
-    fold wal_rep(w);
+    fold wal_rep(w)
     crash with {
       if (0 <= d) {
-        C.flush_post_crash(w, x, tid);
+        C.flush_post_crash(w, x, tid)
       }
     }
-    release(w);
+    release(w)
     crash with {
       if (0 <= d) {
-        C.flush_post_crash(w, x, tid);
+        C.flush_post_crash(w, x, tid)
       }
     }
   }
@@ -939,7 +939,7 @@ module WalLog[C: WalClient] {
     ensures mem_ok(with_lbs(s, em.ets, em.etd), em, h, cs, ce, cr, gs, grp, hi, lp, lt, it)
   {
     assert forall j: Int :: {s.sdk[j]} em.ets <= j && j < s.sn ==>
-      s.sdk[j][a] == s.sdk[s.sn - 1][a];
+      s.sdk[j][a] == s.sdk[s.sn - 1][a]
   }
 
   // GoJournal's ReadMem: the address's latest update in the in-memory log. On a miss, the
@@ -949,45 +949,45 @@ module WalLog[C: WalClient] {
     requires is_wal(w) && valid(a) && C.read_pre(w, x, a)
     ensures C.read_post(w, x, a, v, ok) && is_block(v)
     crashes C.read_crash(w, x, a)
-    crashes with { C.read_pre_crash(w, x, a); }
+    crashes with { C.read_pre_crash(w, x, a) }
   {
-    acquire(w);
-    unfold wal_rep(w);
-    val ap: Map[Int, Int] := w.apos;
-    val pos: Int := ap[a];
-    ghost var cvs: Map[Int, Int];
+    acquire(w)
+    unfold wal_rep(w)
+    val ap: Map[Int, Int] := w.apos
+    val pos: Int := ap[a]
+    ghost var cvs: Map[Int, Int]
     if (pos != -1) {
-      val mv: Map[Int, Int] := w.mv;
-      v := mv[pos];
-      ok := true;
+      val mv: Map[Int, Int] := w.mv
+      v := mv[pos]
+      ok := true
     } else {
-      v := 0;
-      ok := false;
+      v := 0
+      ok := false
     }
     // The linearization point.
     unfold wal_inv(w)[ghost val s0 := s, ghost val em := em, ghost val h := h,
                       ghost val lp := lp, ghost val cs := cs, ghost val ce := ce,
                       ghost val cas := cas, cvs := cvs, ghost val cr := cr,
                       ghost val gs := gs, ghost val grp := grp, ghost val hi := hi,
-                      ghost val lt := lt, ghost val it := it];
-    ghost val nd: Int := em.etd;
-    ghost val ni: Int := em.ets;
-    ghost val s1: LS := ok ? s0 : with_lbs(s0, ni, nd);
+                      ghost val lt := lt, ghost val it := it]
+    ghost val nd: Int := em.etd
+    ghost val ni: Int := em.ets
+    ghost val s1: LS := ok ? s0 : with_lbs(s0, ni, nd)
     {!
       if (ok) {
-        assert em.ems <= em.eap[a];
-        assert last(s0)[a] == v;
-        hit_lp(w, x, s0, a);
+        assert em.ems <= em.eap[a]
+        assert last(s0)[a] == v
+        hit_lp(w, x, s0, a)
       } else {
-        read_miss(s0, em, h, lp, cs, ce, cas, cvs, cr, gs, grp, hi, lt, it, a);
-        miss_lp(w, x, s0, a, ni, nd);
+        read_miss(s0, em, h, lp, cs, ce, cas, cvs, cr, gs, grp, hi, lt, it, a)
+        miss_lp(w, x, s0, a, ni, nd)
       }
     !}
-    fold wal_inv(w)[s := s1, it := it];
-    fold wal_rep(w);
-    crash with { C.read_post_crash(w, x, a, v, ok); }
-    release(w);
-    crash with { C.read_post_crash(w, x, a, v, ok); }
+    fold wal_inv(w)[s := s1, it := it]
+    fold wal_rep(w)
+    crash with { C.read_post_crash(w, x, a, v, ok) }
+    release(w)
+    crash with { C.read_post_crash(w, x, a, v, ok) }
   }
 
   // GoJournal's ReadInstalled: the address's home block, the value at the transaction the
@@ -997,15 +997,15 @@ module WalLog[C: WalClient] {
     requires is_wal(w) && valid(a) && C.installed_pre(w, x, a)
     ensures C.installed_post(w, x, a, v) && is_block(v)
     crashes C.installed_crash(w, x, a)
-    crashes with { C.installed_pre_crash(w, x, a); }
+    crashes with { C.installed_pre_crash(w, x, a) }
   {
-    unfold wal_inv(w)[ghost val s0 := s, ghost val h := h, ghost val hi := hi];
-    unfold homes(h);
-    v := Disk.read(a);
-    fold homes(h);
-    installed_lp(w, x, s0, a, hi[a]);
-    fold wal_inv(w);
-    crash with { C.installed_post_crash(w, x, a, v); }
+    unfold wal_inv(w)[ghost val s0 := s, ghost val h := h, ghost val hi := hi]
+    unfold homes(h)
+    v := Disk.read(a)
+    fold homes(h)
+    installed_lp(w, x, s0, a, hi[a])
+    fold wal_inv(w)
+    crash with { C.installed_post_crash(w, x, a, v) }
   }
 
   func cmap(x: Int) returns (m: Map[Int, Int]) {
@@ -1076,17 +1076,17 @@ module WalLog[C: WalClient] {
     requires is_wal(w) && wal_rep(w)
     ensures wal_fits(w)
   {
-    unfold wal_rep(w);
-    val ms: Int := w.mstart;
-    val me: Int := w.mem_end;
+    unfold wal_rep(w)
+    val ms: Int := w.mstart
+    val me: Int := w.mem_end
     if (me - ms <= logsz) {
-      fold wal_fits(w);
-      return;
+      fold wal_fits(w)
+      return
     }
-    fold wal_rep(w);
-    release(w);
-    acquire(w);
-    wait_space(w);
+    fold wal_rep(w)
+    release(w)
+    acquire(w)
+    wait_space(w)
   }
 
   // The logger out with the in-memory log's positions [de, mu), committed or not.
@@ -1104,32 +1104,32 @@ module WalLog[C: WalClient] {
     requires is_wal(w) && wal_fits(w) && logger_tok(w, c)
     ensures wal_fits(w) && logger_tok(w, c)
   {
-    unfold wal_fits(w);
-    unfold logger_tok(w, c);
-    val nf: Bool := w.need_flush;
+    unfold wal_fits(w)
+    unfold logger_tok(w, c)
+    val nf: Bool := w.need_flush
     if (nf) {
-      val me0: Int := w.mem_end;
-      w.mutable := me0;
-      w.need_flush := false;
+      val me0: Int := w.mem_end
+      w.mutable := me0
+      w.need_flush := false
       {!
-        ghost var cvs: Map[Int, Int];
-        ghost var it: Ins;
+        ghost var cvs: Map[Int, Int]
+        ghost var it: Ins
         unfold wal_inv(w)[ghost val s0 := s, ghost val em := em, ghost val h := h,
                           ghost val lp := lp, ghost val cs := cs, ghost val ce := ce,
                           ghost val cas := cas, cvs := cvs, ghost val cr := cr,
                           ghost val gs := gs, ghost val grp := grp, ghost val hi := hi,
-                          ghost val lt := lt, it := it];
-        clear_ok(s0, em, h, lp, cs, ce, cas, cvs, cr, gs, grp, hi, lt, it);
-        ghost val grp1: Map[Int, Int] := regroup(grp, em.emu, em.eme, s0.sn - 1);
+                          ghost val lt := lt, it := it]
+        clear_ok(s0, em, h, lp, cs, ce, cas, cvs, cr, gs, grp, hi, lt, it)
+        ghost val grp1: Map[Int, Int] := regroup(grp, em.emu, em.eme, s0.sn - 1)
         ghost val em1: Mem := mem(em.ems, em.eme, em.eme, em.ede, em.ema, em.emv, em.eap,
-                                  em.ets, s0.sn - 1, em.etd, em.eap, em.elpd);
-        loc(whdr).lgrp := grp1;
-        w.gmem := em1;
-        fold wal_inv(w);
+                                  em.ets, s0.sn - 1, em.etd, em.eap, em.elpd)
+        loc(whdr).lgrp := grp1
+        w.gmem := em1
+        fold wal_inv(w)
       !}
     }
-    fold wal_fits(w);
-    fold logger_tok(w, c);
+    fold wal_fits(w)
+    fold logger_tok(w, c)
   }
 
   // Takes the in-memory log's positions [de, mu) for the circular log, unless empty.
@@ -1138,25 +1138,25 @@ module WalLog[C: WalClient] {
     requires is_wal(w) && wal_fits(w) && logger_tok(w, c)
     ensures de == mu ? wal_rep(w) && logger_tok(w, c) : logger_out(w, c, de, mu, ms, ma, mv, false)
   {
-    unfold wal_fits(w);
-    unfold logger_tok(w, c);
-    de := w.disk_end;
-    mu := w.mutable;
-    ms := w.mstart;
-    ma := w.ma;
-    mv := w.mv;
+    unfold wal_fits(w)
+    unfold logger_tok(w, c)
+    de := w.disk_end
+    mu := w.mutable
+    ms := w.mstart
+    ma := w.ma
+    mv := w.mv
     if (mu - de == 0) {
-      fold wal_rep(w);
-      fold logger_tok(w, c);
-      return;
+      fold wal_rep(w)
+      fold logger_tok(w, c)
+      return
     }
     {!
-      unfold wal_inv(w);
-      w.lgst := lg(true, false, de, mu, ma, mv);
-      fold wal_inv(w);
+      unfold wal_inv(w)
+      w.lgst := lg(true, false, de, mu, ma, mv)
+      fold wal_inv(w)
     !}
-    fold wal_rep(w);
-    release(w);
+    fold wal_rep(w)
+    release(w)
   }
 
   // The circular log's append, committing the group at its commit point.
@@ -1165,21 +1165,21 @@ module WalLog[C: WalClient] {
     requires is_wal(w) && logger_out(w, c, de, mu, ms, ma, mv, false)
     ensures logger_out(w, c, de, mu, ms, ma, mv, true)
   {
-    ghost var cvs: Map[Int, Int];
+    ghost var cvs: Map[Int, Int]
     unfold wal_inv(w)[ghost val s0 := s, ghost val em := em, ghost val h := h,
                       ghost val lp := lp, ghost val cs := cs, ghost val ce := ce,
                       ghost val cas := cas, cvs := cvs, ghost val cr := cr,
                       ghost val gs := gs, ghost val grp := grp, ghost val hi := hi,
-                      ghost val it := it];
-    Circ.append(c, de, ms, mu - de, shift(ma, de), shift(mv, de));
-    commit_ok(s0, em, h, lp, cs, ce, cas, cvs, cr, gs, grp, hi, de, mu, ma, mv, it);
-    ghost val cas2: Map[Int, Int] := ext(cas, de, mu - de, shift(ma, de));
-    ghost val cvs2: Map[Int, Int] := ext(cvs, de, mu - de, shift(mv, de));
-    loc(whdr).lcr := em.etm;
-    loc(whdr).llp := em.elpm;
-    w.lgst := lg(true, true, de, mu, ma, mv);
-    fold wal_inv(w)[cas := cas2, cvs := cvs2, it := it];
-    Circ.end_bound(c, mu);
+                      ghost val it := it]
+    Circ.append(c, de, ms, mu - de, shift(ma, de), shift(mv, de))
+    commit_ok(s0, em, h, lp, cs, ce, cas, cvs, cr, gs, grp, hi, de, mu, ma, mv, it)
+    ghost val cas2: Map[Int, Int] := ext(cas, de, mu - de, shift(ma, de))
+    ghost val cvs2: Map[Int, Int] := ext(cvs, de, mu - de, shift(mv, de))
+    loc(whdr).lcr := em.etm
+    loc(whdr).llp := em.elpm
+    w.lgst := lg(true, true, de, mu, ma, mv)
+    fold wal_inv(w)[cas := cas2, cvs := cvs2, it := it]
+    Circ.end_bound(c, mu)
   }
 
   // The logger back under the lock: the disk end moves to the group's end.
@@ -1187,26 +1187,26 @@ module WalLog[C: WalClient] {
     requires is_wal(w) && logger_out(w, c, de, mu, ms, ma, mv, true)
     ensures wal_rep(w) && logger_tok(w, c)
   {
-    acquire(w);
-    unfold wal_rep(w);
-    w.disk_end := mu;
+    acquire(w)
+    unfold wal_rep(w)
+    w.disk_end := mu
     {!
-      ghost var cvs: Map[Int, Int];
+      ghost var cvs: Map[Int, Int]
       unfold wal_inv(w)[ghost val s0 := s, ghost val em := em, ghost val h := h,
                         ghost val lp := lp, ghost val cs := cs, ghost val ce := ce,
                         ghost val cas := cas, cvs := cvs, ghost val cr := cr,
                         ghost val gs := gs, ghost val grp := grp, ghost val hi := hi,
-                        ghost val it := it];
-      relock_ok(s0, em, h, lp, cs, ce, cas, cvs, cr, gs, grp, hi, de, mu, ma, mv, it);
+                        ghost val it := it]
+      relock_ok(s0, em, h, lp, cs, ce, cas, cvs, cr, gs, grp, hi, de, mu, ma, mv, it)
       ghost val em1: Mem := mem(em.ems, em.eme, em.emu, em.emu, em.ema, em.emv, em.eap, em.ets,
-                                em.etm, em.etm, em.elpm, em.elpm);
-      w.gmem := em1;
-      w.lde := mu;
-      w.lgst := lg(false, false, de, mu, ma, mv);
-      fold wal_inv(w);
+                                em.etm, em.etm, em.elpm, em.elpm)
+      w.gmem := em1
+      w.lde := mu
+      w.lgst := lg(false, false, de, mu, ma, mv)
+      fold wal_inv(w)
     !}
-    fold wal_rep(w);
-    fold logger_tok(w, c);
+    fold wal_rep(w)
+    fold logger_tok(w, c)
   }
 
   // The logger's logAppend, under the lock: ends the group if a flush is due, then appends
@@ -1217,20 +1217,20 @@ module WalLog[C: WalClient] {
     requires is_wal(w) && logger_tok(w, c) && wal_rep(w)
     ensures logger_tok(w, c) && wal_rep(w)
   {
-    wait_space(w);
-    flush_if_needed(w, c);
-    var de: Int;
-    var mu: Int;
-    var ms: Int;
-    var ma: Map[Int, Int];
-    var mv: Map[Int, Int];
-    de, mu, ms, ma, mv := take(w, c);
+    wait_space(w)
+    flush_if_needed(w, c)
+    var de: Int
+    var mu: Int
+    var ms: Int
+    var ma: Map[Int, Int]
+    var mv: Map[Int, Int]
+    de, mu, ms, ma, mv := take(w, c)
     if (de == mu) {
-      return false;
+      return false
     }
-    append_commit(w, c, de, mu, ms, ma, mv);
-    relock(w, c, de, mu, ms, ma, mv);
-    progress := true;
+    append_commit(w, c, de, mu, ms, ma, mv)
+    relock(w, c, de, mu, ms, ma, mv)
+    progress := true
   }
 
   // The installer's resources.
@@ -1296,8 +1296,8 @@ module WalLog[C: WalClient] {
   {
     assert forall a: Int :: {s.sdk[itx][a]}
       valid(a) ==> (em.ems <= ilp[a] ? s.sdk[grp[ilp[a]]][a] == s.sdk[itx][a]
-                                     : s.sdk[hi[a]][a] == s.sdk[itx][a]);
-    assert forall a: Int :: {s.sdk[itx][a]} valid(a) ==> s.sdk[itx][a] == h[a];
+                                     : s.sdk[hi[a]][a] == s.sdk[itx][a])
+    assert forall a: Int :: {s.sdk[itx][a]} valid(a) ==> s.sdk[itx][a] == h[a]
   }
 
   // The installer drops the installed positions from the in-memory log.
@@ -1326,8 +1326,8 @@ module WalLog[C: WalClient] {
     requires forall p: Int :: {ma[p]} ms <= p && p < ns ==> p <= ap[ma[p]]
     ensures forall a: Int :: {ap1[a]} {ap[a]} ap1[a] == (ap[a] != -1 && ap[a] < ns ? -1 : ap[a])
   {
-    ap1 := ap;
-    var pos: Int := ms;
+    ap1 := ap
+    var pos: Int := ms
     while (pos < ns)
       invariant ms <= pos && pos <= ns
       invariant forall a: Int :: {ap[a]} ap[a] == -1 || ms <= ap[a]
@@ -1336,12 +1336,12 @@ module WalLog[C: WalClient] {
       invariant forall a: Int :: {ap1[a]} {ap[a]}
         ap1[a] == (ap[a] != -1 && ap[a] < pos ? -1 : ap[a])
     {
-      val blkno: Int := ma[pos];
-      val oldpos: Int := ap1[blkno];
+      val blkno: Int := ma[pos]
+      val oldpos: Int := ap1[blkno]
       if (oldpos != -1 && oldpos <= pos) {
-        ap1 := ap1[blkno := -1];
+        ap1 := ap1[blkno := -1]
       }
-      pos := pos + 1;
+      pos := pos + 1
     }
   }
 
@@ -1353,34 +1353,34 @@ module WalLog[C: WalClient] {
     ensures ms == ie ? wal_rep(w) && installer_tok(w, c)
       : installer_out(w, c, ms, ie, itx, ilp, ma, mv, ms, false)
   {
-    unfold wal_rep(w);
-    unfold installer_tok(w, c);
-    ie := w.disk_end;
-    ms := w.mstart;
-    ma := w.ma;
-    mv := w.mv;
+    unfold wal_rep(w)
+    unfold installer_tok(w, c)
+    ie := w.disk_end
+    ms := w.mstart
+    ma := w.ma
+    mv := w.mv
     if (ie - ms == 0) {
-      fold wal_rep(w);
-      fold installer_tok(w, c);
-      return;
+      fold wal_rep(w)
+      fold installer_tok(w, c)
+      return
     }
     {!
-      ghost var cvs: Map[Int, Int];
-      ghost var it: Ins;
+      ghost var cvs: Map[Int, Int]
+      ghost var it: Ins
       unfold wal_inv(w)[ghost val s0 := s, ghost val em := em, ghost val h := h,
                         ghost val lp := lp, ghost val cs := cs, ghost val ce := ce,
                         ghost val cas := cas, cvs := cvs, ghost val cr := cr,
                         ghost val gs := gs, ghost val grp := grp, ghost val hi := hi,
-                        ghost val lt := lt, it := it];
-      install_start_ok(s0, em, h, lp, cs, ce, cas, cvs, cr, gs, grp, hi, lt, it);
-      itx := em.etd;
-      ilp := em.elpd;
-      ghost val it1: Ins := ins(true, false, ms, ms, ie, itx, ilp, ma, mv);
-      w.igst := it1;
-      fold wal_inv(w);
+                        ghost val lt := lt, it := it]
+      install_start_ok(s0, em, h, lp, cs, ce, cas, cvs, cr, gs, grp, hi, lt, it)
+      itx := em.etd
+      ilp := em.elpd
+      ghost val it1: Ins := ins(true, false, ms, ms, ie, itx, ilp, ma, mv)
+      w.igst := it1
+      fold wal_inv(w)
     !}
-    fold wal_rep(w);
-    release(w);
+    fold wal_rep(w)
+    release(w)
   }
 
   // Writes position p's update to its home block.
@@ -1390,22 +1390,22 @@ module WalLog[C: WalClient] {
     requires is_wal(w) && installer_out(w, c, ms, ie, itx, ilp, ia, iv, p, false) && p < ie
     ensures installer_out(w, c, ms, ie, itx, ilp, ia, iv, p + 1, false)
   {
-    ghost var cvs: Map[Int, Int];
+    ghost var cvs: Map[Int, Int]
     unfold wal_inv(w)[ghost val s0 := s, ghost val em := em, ghost val h := h,
                       ghost val lp := lp, ghost val cs := cs, ghost val ce := ce,
                       ghost val cas := cas, cvs := cvs, ghost val cr := cr,
                       ghost val gs := gs, ghost val grp := grp, ghost val hi := hi,
-                      ghost val lt := lt];
+                      ghost val lt := lt]
     install_one_ok(s0, em, h, lp, cs, ce, cas, cvs, cr, gs, grp, hi, lt, ms, p, ie, itx, ilp, ia,
-                   iv);
-    unfold homes(h);
-    Disk.write(ia[p], iv[p]);
-    fold homes(h[ia[p] := iv[p]]);
-    ghost val hi1: Map[Int, Int] := hi[ia[p] := grp[p]];
-    loc(whdr).lhi := hi1;
-    ghost val it1: Ins := ins(true, false, ms, p + 1, ie, itx, ilp, ia, iv);
-    w.igst := it1;
-    fold wal_inv(w)[h := h[ia[p] := iv[p]], it := it1];
+                   iv)
+    unfold homes(h)
+    Disk.write(ia[p], iv[p])
+    fold homes(h[ia[p] := iv[p]])
+    ghost val hi1: Map[Int, Int] := hi[ia[p] := grp[p]]
+    loc(whdr).lhi := hi1
+    ghost val it1: Ins := ins(true, false, ms, p + 1, ie, itx, ilp, ia, iv)
+    w.igst := it1
+    fold wal_inv(w)[h := h[ia[p] := iv[p]], it := it1]
   }
 
   // GoJournal's installBlocks: writes the updates [ms, ie) to their home blocks, in order.
@@ -1414,12 +1414,12 @@ module WalLog[C: WalClient] {
     requires is_wal(w) && installer_out(w, c, ms, ie, itx, ilp, ia, iv, ms, false)
     ensures installer_out(w, c, ms, ie, itx, ilp, ia, iv, ie, false)
   {
-    var p: Int := ms;
+    var p: Int := ms
     while (p < ie)
       invariant is_wal(w) && installer_out(w, c, ms, ie, itx, ilp, ia, iv, p, false)
     {
-      install_one(w, c, ms, p, ie, itx, ilp, ia, iv);
-      p := p + 1;
+      install_one(w, c, ms, p, ie, itx, ilp, ia, iv)
+      p := p + 1
     }
   }
 
@@ -1429,20 +1429,20 @@ module WalLog[C: WalClient] {
     requires is_wal(w) && installer_out(w, c, ms, ie, itx, ilp, ia, iv, ie, false)
     ensures installer_out(w, c, ms, ie, itx, ilp, ia, iv, ie, true)
   {
-    ghost var cvs: Map[Int, Int];
+    ghost var cvs: Map[Int, Int]
     unfold wal_inv(w)[ghost val s0 := s, ghost val em := em, ghost val h := h,
                       ghost val lp := lp, ghost val cs := cs, ghost val ce := ce,
                       ghost val cas := cas, cvs := cvs, ghost val cr := cr,
                       ghost val gs := gs, ghost val grp := grp, ghost val hi := hi,
-                      ghost val lt := lt];
-    advance_ok(s0, em, h, lp, cs, ce, cas, cvs, cr, gs, grp, hi, lt, ms, ie, itx, ilp, ia, iv);
-    Circ.advance(c, ms, ie, ie);
-    loc(whdr).lgs := itx;
-    loc(whdr).lhi := cmap(itx);
-    w.istart := ie;
-    ghost val it1: Ins := ins(true, true, ms, ie, ie, itx, ilp, ia, iv);
-    w.igst := it1;
-    fold wal_inv(w);
+                      ghost val lt := lt]
+    advance_ok(s0, em, h, lp, cs, ce, cas, cvs, cr, gs, grp, hi, lt, ms, ie, itx, ilp, ia, iv)
+    Circ.advance(c, ms, ie, ie)
+    loc(whdr).lgs := itx
+    loc(whdr).lhi := cmap(itx)
+    w.istart := ie
+    ghost val it1: Ins := ins(true, true, ms, ie, ie, itx, ilp, ia, iv)
+    w.igst := it1
+    fold wal_inv(w)
   }
 
   // Back under the lock, GoJournal's cutMemLog: drops the installed positions.
@@ -1451,42 +1451,42 @@ module WalLog[C: WalClient] {
     requires is_wal(w) && installer_out(w, c, ms, ie, itx, ilp, ia, iv, ie, true)
     ensures wal_rep(w) && installer_tok(w, c)
   {
-    acquire(w);
-    unfold wal_rep(w);
-    val ma: Map[Int, Int] := w.ma;
-    val ap: Map[Int, Int] := w.apos;
-    ghost var s0: LS;
-    ghost var em: Mem;
-    ghost var h: Map[Int, Int];
-    ghost var lp: Map[Int, Int];
-    ghost var cs: Int;
-    ghost var ce: Int;
-    ghost var cas: Map[Int, Int];
-    ghost var cvs: Map[Int, Int];
-    ghost var cr: Int;
-    ghost var gs: Int;
-    ghost var grp: Map[Int, Int];
-    ghost var hi: Map[Int, Int];
-    ghost var lt: Lg;
+    acquire(w)
+    unfold wal_rep(w)
+    val ma: Map[Int, Int] := w.ma
+    val ap: Map[Int, Int] := w.apos
+    ghost var s0: LS
+    ghost var em: Mem
+    ghost var h: Map[Int, Int]
+    ghost var lp: Map[Int, Int]
+    ghost var cs: Int
+    ghost var ce: Int
+    ghost var cas: Map[Int, Int]
+    ghost var cvs: Map[Int, Int]
+    ghost var cr: Int
+    ghost var gs: Int
+    ghost var grp: Map[Int, Int]
+    ghost var hi: Map[Int, Int]
+    ghost var lt: Lg
     {!
       unfold wal_inv(w)[s0 := s, em := em, h := h, lp := lp, cs := cs, ce := ce, cas := cas,
-                        cvs := cvs, cr := cr, gs := gs, grp := grp, hi := hi, lt := lt];
-      fold wal_inv(w);
+                        cvs := cvs, cr := cr, gs := gs, grp := grp, hi := hi, lt := lt]
+      fold wal_inv(w)
     !}
-    val ap1: Map[Int, Int] := delete_from(ms, ie, ma, ap);
-    w.apos := ap1;
-    w.mstart := ie;
+    val ap1: Map[Int, Int] := delete_from(ms, ie, ma, ap)
+    w.apos := ap1
+    w.mstart := ie
     unfold wal_inv(w)[s0 := s, em := em, h := h, lp := lp, cs := cs, ce := ce, cas := cas,
-                      cvs := cvs, cr := cr, gs := gs, grp := grp, hi := hi, lt := lt];
-    cut_ok(s0, em, h, lp, cs, ce, cas, cvs, cr, gs, grp, hi, lt, ms, ie, itx, ilp, ia, iv, ap1);
+                      cvs := cvs, cr := cr, gs := gs, grp := grp, hi := hi, lt := lt]
+    cut_ok(s0, em, h, lp, cs, ce, cas, cvs, cr, gs, grp, hi, lt, ms, ie, itx, ilp, ia, iv, ap1)
     ghost val em1: Mem := mem(ie, em.eme, em.emu, em.ede, em.ema, em.emv, ap1, itx, em.etm,
-                              em.etd, em.elpm, em.elpd);
-    w.gmem := em1;
-    ghost val it1: Ins := ins(false, false, ie, ie, ie, itx, ilp, ia, iv);
-    w.igst := it1;
-    fold wal_inv(w);
-    fold wal_rep(w);
-    fold installer_tok(w, c);
+                              em.etd, em.elpm, em.elpd)
+    w.gmem := em1
+    ghost val it1: Ins := ins(false, false, ie, ie, ie, itx, ilp, ia, iv)
+    w.igst := it1
+    fold wal_inv(w)
+    fold wal_rep(w)
+    fold installer_tok(w, c)
   }
 
   // The installer's logInstall, under the lock: installs the in-memory log up to the disk
@@ -1497,53 +1497,53 @@ module WalLog[C: WalClient] {
     requires is_wal(w) && installer_tok(w, c) && wal_rep(w)
     ensures installer_tok(w, c) && wal_rep(w)
   {
-    var ms: Int;
-    var ia: Map[Int, Int];
-    var iv: Map[Int, Int];
-    ghost var itx: Int;
-    ghost var ilp: Map[Int, Int];
-    ms, ie, ia, iv, itx, ilp := install_take(w, c);
-    n := ie - ms;
+    var ms: Int
+    var ia: Map[Int, Int]
+    var iv: Map[Int, Int]
+    ghost var itx: Int
+    ghost var ilp: Map[Int, Int]
+    ms, ie, ia, iv, itx, ilp := install_take(w, c)
+    n := ie - ms
     if (n == 0) {
-      return;
+      return
     }
-    install_blocks(w, c, ms, ie, itx, ilp, ia, iv);
+    install_blocks(w, c, ms, ie, itx, ilp, ia, iv)
     // The disk barrier, then Advance.
-    install_advance(w, c, ms, ie, itx, ilp, ia, iv);
-    install_cut(w, c, ms, ie, itx, ilp, ia, iv);
+    install_advance(w, c, ms, ie, itx, ilp, ia, iv)
+    install_cut(w, c, ms, ie, itx, ilp, ia, iv)
   }
 
   // GoJournal's logger thread: appends until shutdown, waiting when there is nothing to do.
   proc logger(w: Ref, c: Ref)
     requires is_wal(w) && logger_tok(w, c)
   {
-    acquire(w);
-    unfold wal_rep(w);
-    val nt: Int := w.nthread;
-    w.nthread := nt + 1;
-    fold wal_rep(w);
-    logger_loop(w, c);
+    acquire(w)
+    unfold wal_rep(w)
+    val nt: Int := w.nthread
+    w.nthread := nt + 1
+    fold wal_rep(w)
+    logger_loop(w, c)
   }
 
   proc logger_loop(w: Ref, c: Ref)
     requires is_wal(w) && logger_tok(w, c) && wal_rep(w)
   {
-    unfold wal_rep(w);
-    val sd: Bool := w.shutdown;
+    unfold wal_rep(w)
+    val sd: Bool := w.shutdown
     if (sd) {
-      val nt: Int := w.nthread;
-      w.nthread := nt - 1;
-      fold wal_rep(w);
-      release(w);
-      return;
+      val nt: Int := w.nthread
+      w.nthread := nt - 1
+      fold wal_rep(w)
+      release(w)
+      return
     }
-    fold wal_rep(w);
-    val progress: Bool := log_append(w, c);
+    fold wal_rep(w)
+    val progress: Bool := log_append(w, c)
     if (!progress) {
-      release(w);
-      acquire(w);
+      release(w)
+      acquire(w)
     }
-    logger_loop(w, c);
+    logger_loop(w, c)
   }
 
   // GoJournal's installer thread: installs until shutdown, waiting when there is nothing
@@ -1551,35 +1551,35 @@ module WalLog[C: WalClient] {
   proc installer(w: Ref, c: Ref)
     requires is_wal(w) && installer_tok(w, c)
   {
-    acquire(w);
-    unfold wal_rep(w);
-    val nt: Int := w.nthread;
-    w.nthread := nt + 1;
-    fold wal_rep(w);
-    installer_loop(w, c);
+    acquire(w)
+    unfold wal_rep(w)
+    val nt: Int := w.nthread
+    w.nthread := nt + 1
+    fold wal_rep(w)
+    installer_loop(w, c)
   }
 
   proc installer_loop(w: Ref, c: Ref)
     requires is_wal(w) && installer_tok(w, c) && wal_rep(w)
   {
-    unfold wal_rep(w);
-    val sd: Bool := w.shutdown;
+    unfold wal_rep(w)
+    val sd: Bool := w.shutdown
     if (sd) {
-      val nt: Int := w.nthread;
-      w.nthread := nt - 1;
-      fold wal_rep(w);
-      release(w);
-      return;
+      val nt: Int := w.nthread
+      w.nthread := nt - 1
+      fold wal_rep(w)
+      release(w)
+      return
     }
-    fold wal_rep(w);
-    var n: Int;
-    var ie: Int;
-    n, ie := log_install(w, c);
+    fold wal_rep(w)
+    var n: Int
+    var ie: Int
+    n, ie := log_install(w, c)
     if (n <= 0) {
-      release(w);
-      acquire(w);
+      release(w)
+      acquire(w)
     }
-    installer_loop(w, c);
+    installer_loop(w, c)
   }
 
   // Waits until the logger and installer have stopped.
@@ -1587,28 +1587,28 @@ module WalLog[C: WalClient] {
     requires is_wal(w) && wal_rep(w)
     ensures wal_rep(w)
   {
-    unfold wal_rep(w);
-    val nt: Int := w.nthread;
+    unfold wal_rep(w)
+    val nt: Int := w.nthread
     if (nt <= 0) {
-      fold wal_rep(w);
-      return;
+      fold wal_rep(w)
+      return
     }
-    fold wal_rep(w);
-    release(w);
-    acquire(w);
-    wait_threads(w);
+    fold wal_rep(w)
+    release(w)
+    acquire(w)
+    wait_threads(w)
   }
 
   // GoJournal's Shutdown: stops the logger and installer.
   proc shut_down(w: Ref)
     requires is_wal(w)
   {
-    acquire(w);
-    unfold wal_rep(w);
-    w.shutdown := true;
-    fold wal_rep(w);
-    wait_threads(w);
-    release(w);
+    acquire(w)
+    unfold wal_rep(w)
+    w.shutdown := true
+    fold wal_rep(w)
+    wait_threads(w)
+    release(w)
   }
 
   // mkSliding's addrPos: each address's latest position in [s, e), -1 if none.
@@ -1619,16 +1619,16 @@ module WalLog[C: WalClient] {
     ensures forall a: Int :: {ap[a]} s <= ap[a] ==> ap[a] < e && xa[ap[a]] == a
     ensures forall q: Int :: {xa[q]} s <= q && q < e ==> q <= ap[xa[q]]
   {
-    ap := { a: Int :: -1 };
-    var p: Int := s;
+    ap := { a: Int :: -1 }
+    var p: Int := s
     while (p < e)
       invariant s <= p && p <= e
       invariant forall a: Int :: {ap[a]} ap[a] == -1 || s <= ap[a]
       invariant forall a: Int :: {ap[a]} s <= ap[a] ==> ap[a] < p && xa[ap[a]] == a
       invariant forall q: Int :: {xa[q]} s <= q && q < p ==> q <= ap[xa[q]]
     {
-      ap := ap[xa[p] := p];
-      p := p + 1;
+      ap := ap[xa[p] := p]
+      p := p + 1
     }
   }
 
@@ -1651,7 +1651,7 @@ module WalLog[C: WalClient] {
                    ins(false, false, cs, cs, cs, gs, lp, xa, xv))
   {
     assert forall a: Int :: {ap[a]} {lp[a]}
-      (cs <= ap[a] ==> ap[a] == lp[a]) && (cs <= lp[a] ==> ap[a] == lp[a]);
+      (cs <= ap[a] ==> ap[a] == lp[a]) && (cs <= lp[a] ==> ap[a] == lp[a])
   }
 
   // GoJournal's mkLog: reads the circular log back into the in-memory log, after the crash
@@ -1666,55 +1666,55 @@ module WalLog[C: WalClient] {
     crashes wal_crash() && Circ.circ_crash()
     opens Circ.circ_inv(_), wal_inv(_)
     crashes with {
-      fold wal_crash_at(wkey);
-      crash from Circ.circ_inv(c);
+      fold wal_crash_at(wkey)
+      crash from Circ.circ_inv(c)
     }
   {
-    ghost var s: LS;
-    ghost var lp: Map[Int, Int];
-    ghost var h: Map[Int, Int];
-    ghost var cs: Int;
-    ghost var ce: Int;
-    ghost var cas: Map[Int, Int];
-    ghost var cvs: Map[Int, Int];
-    ghost var cr: Int;
-    ghost var gs: Int;
-    ghost var grp: Map[Int, Int];
-    ghost var hi: Map[Int, Int];
+    ghost var s: LS
+    ghost var lp: Map[Int, Int]
+    ghost var h: Map[Int, Int]
+    ghost var cs: Int
+    ghost var ce: Int
+    ghost var cas: Map[Int, Int]
+    ghost var cvs: Map[Int, Int]
+    ghost var cr: Int
+    ghost var gs: Int
+    ghost var grp: Map[Int, Int]
+    ghost var hi: Map[Int, Int]
     unfold wal_crash_at(wkey)[s := s, lp := lp, h := h, cs := cs, ce := ce, cas := cas,
-                              cvs := cvs, cr := c, gs := gs, grp := grp, hi := hi];
-    var s1: Int;
-    var e1: Int;
-    var xa: Map[Int, Int];
-    var xv: Map[Int, Int];
-    crash with { fold wal_crash_at(wkey); }
-    c, s1, e1, xa, xv := Circ.recover();
-    Circ.end_bound(c, e1);
-    val ap: Map[Int, Int] := build_index(xa, s1, e1);
-    recover_ok(s, lp, h, cs, ce, cas, cvs, cr, gs, grp, hi, xa, xv, ap);
-    ghost val s2: LS := crashed(s, cr);
-    ghost val em: Mem := mem(s1, e1, e1, e1, xa, xv, ap, gs, cr, cr, lp, lp);
+                              cvs := cvs, cr := c, gs := gs, grp := grp, hi := hi]
+    var s1: Int
+    var e1: Int
+    var xa: Map[Int, Int]
+    var xv: Map[Int, Int]
+    crash with { fold wal_crash_at(wkey) }
+    c, s1, e1, xa, xv := Circ.recover()
+    Circ.end_bound(c, e1)
+    val ap: Map[Int, Int] := build_index(xa, s1, e1)
+    recover_ok(s, lp, h, cs, ce, cas, cvs, cr, gs, grp, hi, xa, xv, ap)
+    ghost val s2: LS := crashed(s, cr)
+    ghost val em: Mem := mem(s1, e1, e1, e1, xa, xv, ap, gs, cr, cr, lp, lp)
     w := new(circ: c, held: false, mstart: s1, mem_end: e1, mutable: e1, need_flush: false,
              ma: xa, mv: xv, apos: ap, disk_end: e1, shutdown: false, nthread: 0, gmem: em,
              lgst: lg(false, false, e1, e1, xa, xv), lde: e1,
              igst: ins(false, false, s1, s1, s1, gs, lp, xa, xv), istart: s1,
              tpm: TP.auth_frag(TS.set(txns(s2.sn, s2.stp)), TS.set(txns(s2.sn, s2.stp))),
              ctoks: Keys.set({ k: Int :: k == wkey || 0 <= k }),
-             cpin: pin({ a: Int :: 0 }, { a: Int :: 0 }));
-    loc(whdr).lst := s2;
-    C.restore(w, s2);
-    fold log_state(w, s2);
+             cpin: pin({ a: Int :: 0 }, { a: Int :: 0 }))
+    loc(whdr).lst := s2
+    C.restore(w, s2)
+    fold log_state(w, s2)
     fold wal_inv(w)[s := s2, em := em, h := h, lp := lp, cs := cs, ce := ce, cas := cas,
                     cvs := cvs, cr := cr, gs := gs, grp := grp, hi := hi,
                     lt := lg(false, false, e1, e1, xa, xv),
-                    it := ins(false, false, s1, s1, s1, gs, lp, xa, xv)];
-    fold wal_rep(w);
-    fold lock_inv(w);
-    fold logger_tok(w, c);
-    fold installer_tok(w, c);
+                    it := ins(false, false, s1, s1, s1, gs, lp, xa, xv)]
+    fold wal_rep(w)
+    fold lock_inv(w)
+    fold logger_tok(w, c)
+    fold installer_tok(w, c)
     crash with {
-      crash from wal_inv(w)[wkey];
-      crash from Circ.circ_inv(c);
+      crash from wal_inv(w)[wkey]
+      crash from Circ.circ_inv(c)
     }
   }
 
@@ -1728,18 +1728,18 @@ module WalLog[C: WalClient] {
     crashes wal_crash() && Circ.circ_crash()
     opens Circ.circ_inv(_), wal_inv(_), lock_inv(_)
   {
-    var c: Ref;
-    w, c := recover();
-    cg := c;
+    var c: Ref
+    w, c := recover()
+    cg := c
     crash with {
-      crash from wal_inv(w)[wkey];
-      crash from Circ.circ_inv(c);
+      crash from wal_inv(w)[wkey]
+      crash from Circ.circ_inv(c)
     }
-    spawn logger(w, c);
+    spawn logger(w, c)
     crash with {
-      crash from wal_inv(w)[wkey];
-      crash from Circ.circ_inv(c);
+      crash from wal_inv(w)[wkey]
+      crash from Circ.circ_inv(c)
     }
-    spawn installer(w, c);
+    spawn installer(w, c)
   }
 }

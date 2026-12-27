@@ -60,29 +60,29 @@ module Wal {
     atomic requires contents(s0, s1)
     atomic ensures contents(v0, v1)
   {
-    u64_block(1);
-    Disk.write(log0, v0);
-    assert wal_crash();
-    Disk.write(log1, v1);
-    assert wal_crash();
+    u64_block(1)
+    Disk.write(log0, v0)
+    assert wal_crash()
+    Disk.write(log1, v1)
+    assert wal_crash()
     // The commit point.
-    ghost val phi := bindAU();
-    ghost var a0: Int;
-    ghost var a1: Int;
-    a0, a1 := openAU(phi);
-    unfold contents(a0, a1);
-    Disk.write(hdr, 1);
-    loc(hdr).c0 := v0;
-    loc(hdr).c1 := v1;
-    fold contents(v0, v1);
-    commitAU(phi, ());
-    assert wal_crash();
-    Disk.write(data0, v0);
-    assert wal_crash();
-    Disk.write(data1, v1);
-    assert wal_crash();
-    Disk.write(hdr, 0);
-    assert wal_crash();
+    ghost val phi := bindAU()
+    ghost var a0: Int
+    ghost var a1: Int
+    a0, a1 := openAU(phi)
+    unfold contents(a0, a1)
+    Disk.write(hdr, 1)
+    loc(hdr).c0 := v0
+    loc(hdr).c1 := v1
+    fold contents(v0, v1)
+    commitAU(phi, ())
+    assert wal_crash()
+    Disk.write(data0, v0)
+    assert wal_crash()
+    Disk.write(data1, v1)
+    assert wal_crash()
+    Disk.write(hdr, 0)
+    assert wal_crash()
   }
 
   // Installs a committed entry. Idempotent: its crash condition is its precondition.
@@ -91,16 +91,16 @@ module Wal {
     requires wal_crash()
     ensures wal()
   {
-    var h: Int := Disk.read(hdr);
+    var h: Int := Disk.read(hdr)
     if (h != 0) {
-      var l0: Int := Disk.read(log0);
-      var l1: Int := Disk.read(log1);
-      Disk.write(data0, l0);
-      assert wal_crash();
-      Disk.write(data1, l1);
-      assert wal_crash();
-      Disk.write(hdr, 0);
-      assert wal_crash();
+      var l0: Int := Disk.read(log0)
+      var l1: Int := Disk.read(log1)
+      Disk.write(data0, l0)
+      assert wal_crash()
+      Disk.write(data1, l1)
+      assert wal_crash()
+      Disk.write(hdr, 0)
+      assert wal_crash()
     }
   }
 
@@ -109,17 +109,17 @@ module Wal {
     requires wal() && contents(1, 2)
     ensures wal() && contents(3, 4)
   {
-    u64_block(3);
-    u64_block(4);
-    write(3, 4);
+    u64_block(3)
+    u64_block(4)
+    write(3, 4)
   }
 
   proc restart(a0: Int, a1: Int)
     requires wal_crash() && contents(a0, a1)
     ensures clean(a0, a1) && half(a0, a1) && contents(a0, a1)
   {
-    recover();
-    unfold contents(a0, a1);
-    fold contents(a0, a1);
+    recover()
+    unfold contents(a0, a1)
+    fold contents(a0, a1)
   }
 }

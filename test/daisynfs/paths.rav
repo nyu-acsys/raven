@@ -11,20 +11,20 @@ module Paths {
     requires Bytes.valid(bs, d)
     ensures Bytes.valid(bs, d) && p == is_pathc(d)
   {
-    val len: Int := Bytes.len(bs);
-    p := len <= path_len;
-    var i: Int := 0;
+    val len: Int := Bytes.len(bs)
+    p := len <= path_len
+    var i: Int := 0
     while (p && i < len)
       invariant Bytes.valid(bs, d) && len == Seq.length(d) && 0 <= i && i <= len
       invariant p ==> len <= path_len
       invariant forall k: Int :: {d[k]} 0 <= k && k < i ==> d[k] != 0
       invariant !p ==> !is_pathc(d)
     {
-      val b: Int := Bytes.get(bs, i);
+      val b: Int := Bytes.get(bs, i)
       if (b == 0) {
-        p := false;
+        p := false
       } else {
-        i := i + 1;
+        i := i + 1
       }
     }
   }
@@ -39,11 +39,11 @@ module Paths {
     ensures Bytes.valid(bs1, d1) && Bytes.valid(bs2, d2)
     ensures p == (decode_null_terminated(d1) == decode_null_terminated(d2))
   {
-    val len: Int := Bytes.len(bs1);
-    val len2: Int := Bytes.len(bs2);
-    var i: Int := 0;
-    var b1: Int := 1;
-    var b2: Int := 1;
+    val len: Int := Bytes.len(bs1)
+    val len2: Int := Bytes.len(bs2)
+    var i: Int := 0
+    var b1: Int := 1
+    var b2: Int := 1
     // Stops at the first null or difference.
     while (i < len && b1 != 0 && b1 == b2)
       invariant Bytes.valid(bs1, d1) && Bytes.valid(bs2, d2)
@@ -52,22 +52,22 @@ module Paths {
         0 <= k && k < i ==> d1[k] == d2[k] && d1[k] != 0
       invariant b1 != 0 && b1 == b2 || i < len && b1 == d1[i] && b2 == d2[i]
     {
-      b1 := Bytes.get(bs1, i);
-      b2 := Bytes.get(bs2, i);
+      b1 := Bytes.get(bs1, i)
+      b2 := Bytes.get(bs2, i)
       if (b1 != 0 && b1 == b2) {
-        i := i + 1;
+        i := i + 1
       }
     }
     if (i < len) {
-      p := b1 == b2;
-      prefix_eq(d1, d2, i);
+      p := b1 == b2
+      prefix_eq(d1, d2, i)
     } else if (len == len2) {
-      p := true;
-      assert d1 == d2;
+      p := true
+      assert d1 == d2
     } else {
-      val last: Int := Bytes.get(bs2, len);
-      p := last == 0;
-      prefix_eq(d1, d2, i);
+      val last: Int := Bytes.get(bs2, len)
+      p := last == 0
+      prefix_eq(d1, d2, i)
     }
   }
 
@@ -81,14 +81,14 @@ module Paths {
     ensures (decode_null_terminated(d1) == decode_null_terminated(d2)) ==
       ((n == Seq.length(d1) || d1[n] == 0) && d2[n] == 0)
   {
-    val m1: Int := null_pos(d1, 0);
-    val m2: Int := null_pos(d2, 0);
-    assert m1 < n ==> d1[m1] != 0;
-    assert m2 < n ==> d2[m2] != 0;
-    assert n < m1 ==> d1[..m1][n] == d1[n] && d1[n] != 0;
-    assert n < m2 ==> d2[..m2][n] == d2[n] && d2[n] != 0;
+    val m1: Int := null_pos(d1, 0)
+    val m2: Int := null_pos(d2, 0)
+    assert m1 < n ==> d1[m1] != 0
+    assert m2 < n ==> d2[m2] != 0
+    assert n < m1 ==> d1[..m1][n] == d1[n] && d1[n] != 0
+    assert n < m2 ==> d2[..m2][n] == d2[n] && d2[n] != 0
     if (m1 == n && m2 == n) {
-      assert d1[..n] == d2[..n];
+      assert d1[..n] == d2[..n]
     }
   }
 
@@ -97,25 +97,25 @@ module Paths {
     requires Bytes.valid(bs, d)
     ensures Bytes.valid(bs, decode_null_terminated(d))
   {
-    var i: Int := 0;
-    val len: Int := Bytes.len(bs);
-    var b: Int := 1;
+    var i: Int := 0
+    val len: Int := Bytes.len(bs)
+    var b: Int := 1
     while (i < len && b != 0)
       invariant Bytes.valid(bs, d) && len == Seq.length(d) && 0 <= i && i <= len
       invariant forall k: Int :: {d[k]} 0 <= k && k < i ==> d[k] != 0
       invariant b != 0 || i < len && d[i] == 0
     {
-      b := Bytes.get(bs, i);
+      b := Bytes.get(bs, i)
       if (b != 0) {
-        i := i + 1;
+        i := i + 1
       }
     }
-    null_pos_is(d, i);
+    null_pos_is(d, i)
     if (b == 0) {
-      Bytes.subslice(bs, 0, i);
-      assert d[0..i] == d[..i];
+      Bytes.subslice(bs, 0, i)
+      assert d[0..i] == d[..i]
     } else {
-      assert d[..i] == d;
+      assert d[..i] == d
     }
   }
 
@@ -125,8 +125,8 @@ module Paths {
     requires Bytes.valid(bs, p) && is_pathc(p)
     ensures Bytes.valid(bs, p) && Bytes.valid(bs1, encode_pathc(p))
   {
-    bs1 := Bytes.new_bytes(path_len);
-    ByteHelpers.copy_to(bs1, 0, bs);
-    assert Collections.splice(Bytes.repeat(0, path_len), 0, p) == encode_pathc(p);
+    bs1 := Bytes.new_bytes(path_len)
+    ByteHelpers.copy_to(bs1, 0, bs)
+    assert Collections.splice(Bytes.repeat(0, path_len), 0, p) == encode_pathc(p)
   }
 }

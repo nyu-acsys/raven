@@ -14,9 +14,9 @@ module Time {
     returns (x: Int)
     ensures Machine.is_u64(x)
   {
-    havoc x;
+    havoc x
     if (!Machine.is_u64(x)) {
-      x := 0;
+      x := 0
     }
   }
 }
@@ -153,9 +153,9 @@ module DirFs {
     requires is_tfs(t, g)
     ensures txn(tx, g.e, h, { ino: Int :: unseen })
   {
-    val fs: Ref := TypedFs.get_bfs(t, g.fs, g.a);
-    tx, h := F.begin(fs, g.e);
-    fold files(h, {}, { ino: Int :: unseen });
+    val fs: Ref := TypedFs.get_bfs(t, g.fs, g.a)
+    tx, h := F.begin(fs, g.e)
+    fold files(h, {}, { ino: Int :: unseen })
   }
 
   // The closed inode ino joins the files, as f.
@@ -165,11 +165,11 @@ module DirFs {
     requires txn_open(tx, e, h, o, m, ino) && ino_ok(ino) && closed(h, ino, st)
     ensures txn(tx, e, h, put(m, ino, no_file, file_of(st)))
   {
-    ghost val m1: Files := put(m, ino, no_file, file_of(st));
-    unfold files(h, o -- {inode_id(ino)}, m[ino := unseen]);
-    FsState.inode_obj(ino);
-    fold file(h, ino, m1[ino].value);
-    fold files(h, o, m1);
+    ghost val m1: Files := put(m, ino, no_file, file_of(st))
+    unfold files(h, o -- {inode_id(ino)}, m[ino := unseen])
+    FsState.inode_obj(ino)
+    fold file(h, ino, m1[ino].value)
+    fold files(h, o, m1)
   }
 
   // The inode ino leaves the files, closed with the view st0 if it is one of them.
@@ -183,13 +183,13 @@ module DirFs {
     ensures m[ino] is some ==>
       file_of(st0) == m[ino].value.now && origin(h, ino, m[ino].value.was)
   {
-    o := o1;
-    unfold files(h, o, m);
-    FsState.inode_obj(ino);
+    o := o1
+    unfold files(h, o, m)
+    FsState.inode_obj(ino)
     if (m[ino] is some) {
-      unfold file(h, ino, m[ino].value)[st0 := st];
+      unfold file(h, ino, m[ino].value)[st0 := st]
     }
-    fold files(h, o ++ {inode_id(ino)} -- {inode_id(ino)}, m[ino := unseen]);
+    fold files(h, o ++ {inode_id(ino)} -- {inode_id(ino)}, m[ino := unseen])
   }
 
   // The transaction has seen the inode ino, taken from the files and then opened with the
@@ -206,7 +206,7 @@ module DirFs {
     ensures finds(m, ino, file_of(st))
   {
     if (m[ino] is none) {
-      fold origin(h, ino, file_of(st));
+      fold origin(h, ino, file_of(st))
     }
   }
 
@@ -221,15 +221,15 @@ module DirFs {
                  DirContent.ok(ty(st), file_data(st))
                : txn(tx, g.e, h, with_file(m, ino, no_file))
   {
-    ghost var o0: Set[Int];
-    ghost var st0: View;
-    o0, st0 := take(ino);
-    o := o0 ++ {inode_id(ino)};
-    ok, i, st := TypedFs.start_inode(t, tx, ino, h, o0, g, st0);
-    see(ino, tx, g.e, h, m, o0, st0, st);
+    ghost var o0: Set[Int]
+    ghost var st0: View
+    o0, st0 := take(ino)
+    o := o0 ++ {inode_id(ino)}
+    ok, i, st := TypedFs.start_inode(t, tx, ino, h, o0, g, st0)
+    see(ino, tx, g.e, h, m, o0, st0, st)
     {!
       if (!ok) {
-        close(ino);
+        close(ino)
       }
     !}
   }
@@ -241,9 +241,9 @@ module DirFs {
     requires valid_ino(h, ino, i, st)
     ensures valid_ino(h, ino, i, st) && is_file_attrs(file_of(st), a)
   {
-    TypedFs.ByteFs.sz_bound(ino);
-    val mt: Inodes.Meta := MemInodes.meta(i);
-    a := fattr3(mt.attrs.ty == dir_type ? nfs3_dir : nfs3_reg, mt.sz, mt.attrs);
+    TypedFs.ByteFs.sz_bound(ino)
+    val mt: Inodes.Meta := MemInodes.meta(i)
+    a := fattr3(mt.attrs.ty == dir_type ? nfs3_dir : nfs3_reg, mt.sz, mt.attrs)
   }
 
   // GETATTR: the attributes of the file f at ino.
@@ -255,20 +255,20 @@ module DirFs {
     ensures r == Result.err(bad_handle) ==> f == no_file
     ensures r is ok ==> is_file_attrs(f, r.v)
   {
-    f := no_file;
-    r := Result.err(bad_handle);
-    val bounds_ok: Bool := FsKinds.is_ino_ok(ino);
+    f := no_file
+    r := Result.err(bad_handle)
+    val bounds_ok: Bool := FsKinds.is_ino_ok(ino)
     if (bounds_ok) {
-      var ok: Bool;
-      var i: Ref;
-      ghost var st: View;
-      ok, i, st := start_inode(t, tx, ino);
-      f := file_of(st);
+      var ok: Bool
+      var i: Ref
+      ghost var st: View
+      ok, i, st := start_inode(t, tx, ino)
+      f := file_of(st)
       if (ok) {
-        val a: Fattr3 := inode_fattr3(ino, i);
-        TypedFs.finish_inode_readonly(ino, i);
-        close(ino);
-        r := Result.ok(a);
+        val a: Fattr3 := inode_fattr3(ino, i)
+        TypedFs.finish_inode_readonly(ino, i)
+        close(ino)
+        r := Result.ok(a)
       }
     }
   }
@@ -286,19 +286,19 @@ module DirFs {
     ensures r == Result.err(bad_handle) ==> file_of(st) == no_file
     ensures r == Result.err(is_dir) ==> file_of(st) is dir_file
   {
-    var ok: Bool;
-    var i: Ref;
-    ok, i, st, o := start_inode(t, tx, ino);
+    var ok: Bool
+    var i: Ref
+    ok, i, st, o := start_inode(t, tx, ino)
     if (!ok) {
-      r := Result.err(bad_handle);
+      r := Result.err(bad_handle)
     } else {
-      val ty0: InodeType := MemInodes.ty(i);
+      val ty0: InodeType := MemInodes.ty(i)
       if (ty0 == dir_type) {
-        TypedFs.finish_inode_readonly(ino, i);
-        close(ino);
-        r := Result.err(is_dir);
+        TypedFs.finish_inode_readonly(ino, i)
+        close(ino)
+        r := Result.err(is_dir)
       } else {
-        r := Result.ok(i);
+        r := Result.ok(i)
       }
     }
   }
@@ -316,31 +316,31 @@ module DirFs {
     ensures r is ok ==> f is byte_file && own(r.v.buf.Bytes.bytes, d) &&
       is_read_data(f.bytes, off, len, d, r.v.eof)
   {
-    f := no_file;
-    val bounds_ok: Bool := FsKinds.is_ino_ok(ino);
+    f := no_file
+    val bounds_ok: Bool := FsKinds.is_ino_ok(ino)
     if (len > TypedFs.rd_max) {
-      r := Result.err(server_fault);
+      r := Result.err(server_fault)
     } else if (!bounds_ok) {
-      r := Result.err(bad_handle);
+      r := Result.err(bad_handle)
     } else {
-      var i_r: Result[Ref];
-      ghost var st: View;
-      i_r, st := open_file(t, tx, ino);
-      f := file_of(st);
-      i_r := Result.is_dir_to_inval(i_r);
+      var i_r: Result[Ref]
+      ghost var st: View
+      i_r, st := open_file(t, tx, ino)
+      f := file_of(st)
+      i_r := Result.is_dir_to_inval(i_r)
       if (i_r is err) {
-        r := Result.err(i_r.e);
+        r := Result.err(i_r.e)
       } else {
-        var bs: Ref;
-        var ok: Bool;
-        var eof: Bool;
-        bs, ok, eof, d := TypedFs.read(t, tx, ino, i_r.v, off, len);
-        TypedFs.finish_inode_readonly(ino, i_r.v);
-        close(ino);
+        var bs: Ref
+        var ok: Bool
+        var eof: Bool
+        bs, ok, eof, d := TypedFs.read(t, tx, ino, i_r.v, off, len)
+        TypedFs.finish_inode_readonly(ino, i_r.v)
+        close(ino)
         if (ok) {
-          r := Result.ok(read_result(bs, eof));
+          r := Result.ok(read_result(bs, eof))
         } else {
-          r := Result.err(server_fault);
+          r := Result.err(server_fault)
         }
       }
     }
@@ -351,8 +351,8 @@ module DirFs {
     returns (t: NfsTime)
     ensures Inodes.time_valid(t)
   {
-    val nano: Int := Time.time_unix_nano();
-    t := Inodes.nfs_time(nano / 1000000000 % 4294967296, nano % 1000000000);
+    val nano: Int := Time.time_unix_nano()
+    t := Inodes.nfs_time(nano / 1000000000 % 4294967296, nano % 1000000000)
   }
 
   // SetattrAttributes
@@ -361,14 +361,14 @@ module DirFs {
     requires sattr_valid(s) && Inodes.attrs_valid(a0)
     ensures has_set_attrs(a0, a, s) && Inodes.attrs_valid(a)
   {
-    var mtime: NfsTime := a0.mtime;
+    var mtime: NfsTime := a0.mtime
     if (s.smtime is set_to_client_time) {
-      mtime := s.smtime.time;
+      mtime := s.smtime.time
     } else if (s.smtime == set_to_server_time) {
-      mtime := server_time();
+      mtime := server_time()
     }
     a := Inodes.mk_attrs(a0.ty, get_default(s.smode, a0.mode),
-                         get_default(s.suid, a0.uid), get_default(s.sgid, a0.gid), mtime);
+                         get_default(s.suid, a0.uid), get_default(s.sgid, a0.gid), mtime)
   }
 
   // ModifyAttrs
@@ -377,8 +377,8 @@ module DirFs {
     requires Inodes.attrs_valid(a0)
     ensures has_modify_attrs(a0, a) && Inodes.attrs_valid(a)
   {
-    val mtime: NfsTime := server_time();
-    a := Inodes.mk_attrs(a0.ty, a0.mode, a0.uid, a0.gid, mtime);
+    val mtime: NfsTime := server_time()
+    a := Inodes.mk_attrs(a0.ty, a0.mode, a0.uid, a0.gid, mtime)
   }
 
   // The file f with the attributes a, and of size sz if given.
@@ -400,44 +400,44 @@ module DirFs {
     ensures r is ok ==> f != no_file && has_set_attrs(file_attrs(f), a, s)
     ensures r is err && r.e is juke_box ==> is_u64(r.e.sz_hint)
   {
-    f := no_file;
-    val bounds_ok: Bool := FsKinds.is_ino_ok(ino);
+    f := no_file
+    val bounds_ok: Bool := FsKinds.is_ino_ok(ino)
     if (!bounds_ok) {
-      r := Result.err(bad_handle);
+      r := Result.err(bad_handle)
     } else if (get_default(s.ssize, 0) > Inodes.max_sz) {
-      r := Result.err(fbig);
+      r := Result.err(fbig)
     } else {
-      var ok: Bool;
-      var i: Ref;
-      ghost var st: View;
-      ghost var o: Set[Int];
-      ok, i, st, o := start_inode(t, tx, ino);
-      f := file_of(st);
+      var ok: Bool
+      var i: Ref
+      ghost var st: View
+      ghost var o: Set[Int]
+      ok, i, st, o := start_inode(t, tx, ino)
+      f := file_of(st)
       if (!ok) {
-        r := Result.err(bad_handle);
+        r := Result.err(bad_handle)
       } else {
-        TypedFs.ByteFs.sz_bound(ino);
-        val mt: Inodes.Meta := MemInodes.meta(i);
+        TypedFs.ByteFs.sz_bound(ino)
+        val mt: Inodes.Meta := MemInodes.meta(i)
         if (mt.attrs.ty == dir_type && s.ssize is some) {
-          r := Result.err(is_dir);
+          r := Result.err(is_dir)
         } else {
-          val a1: Attrs := setattr_attributes(s, mt.attrs);
-          a := a1;
-          st := TypedFs.set_attrs(ino, i, a1);
-          r := Result.ok(());
+          val a1: Attrs := setattr_attributes(s, mt.attrs)
+          a := a1
+          st := TypedFs.set_attrs(ino, i, a1)
+          r := Result.ok(())
           if (mt.attrs.ty == file_type) {
-            val sz: Int := get_default(s.ssize, mt.sz);
-            var sr: TypedFs.ByteFs.SetSizeRes;
-            sr, st := TypedFs.set_size(t, tx, ino, i, sz);
+            val sz: Int := get_default(s.ssize, mt.sz)
+            var sr: TypedFs.ByteFs.SetSizeRes
+            sr, st := TypedFs.set_size(t, tx, ino, i, sz)
             if (sr == TypedFs.ByteFs.set_size_not_zero) {
-              r := Result.err(juke_box(sz));
+              r := Result.err(juke_box(sz))
             } else if (sr == TypedFs.ByteFs.set_size_no_spc) {
-              r := Result.err(no_spc);
+              r := Result.err(no_spc)
             }
           }
           if (r is ok) {
-            st := TypedFs.finish_inode(t, tx, ino, i);
-            close(ino);
+            st := TypedFs.finish_inode(t, tx, ino, i)
+            close(ino)
           }
         }
       }
@@ -460,52 +460,52 @@ module DirFs {
       is_file_attrs(f1, r.v)
     ensures r is err && r.e is juke_box ==> is_u64(r.e.sz_hint)
   {
-    f := no_file;
-    val bounds_ok: Bool := FsKinds.is_ino_ok(ino);
+    f := no_file
+    val bounds_ok: Bool := FsKinds.is_ino_ok(ino)
     if (!bounds_ok) {
-      r := Result.err(bad_handle);
+      r := Result.err(bad_handle)
     } else {
-      var i_r: Result[Ref];
-      ghost var st: View;
-      ghost var o: Set[Int];
-      i_r, st, o := open_file(t, tx, ino);
-      f := file_of(st);
-      i_r := Result.is_dir_to_inval(i_r);
+      var i_r: Result[Ref]
+      ghost var st: View
+      ghost var o: Set[Int]
+      i_r, st, o := open_file(t, tx, ino)
+      f := file_of(st)
+      i_r := Result.is_dir_to_inval(i_r)
       if (i_r is err) {
-        r := Result.err(i_r.e);
+        r := Result.err(i_r.e)
       } else {
-        val i: Ref := i_r.v;
-        TypedFs.ByteFs.sz_bound(ino);
-        val mt: Inodes.Meta := MemInodes.meta(i);
-        val a: Attrs := modify_attrs(mt.attrs);
-        st := TypedFs.set_attrs(ino, i, a);
-        val n: Int := Bytes.len(bs);
+        val i: Ref := i_r.v
+        TypedFs.ByteFs.sz_bound(ino)
+        val mt: Inodes.Meta := MemInodes.meta(i)
+        val a: Attrs := modify_attrs(mt.attrs)
+        st := TypedFs.set_attrs(ino, i, a)
+        val n: Int := Bytes.len(bs)
         if (mt.sz + n > Inodes.max_sz || off + n > Inodes.max_sz) {
-          r := Result.err(fbig);
+          r := Result.err(fbig)
         } else {
-          var sr: TypedFs.ByteFs.SetSizeRes := TypedFs.ByteFs.set_size_ok;
+          var sr: TypedFs.ByteFs.SetSizeRes := TypedFs.ByteFs.set_size_ok
           if (off > mt.sz) {
-            sr, st := TypedFs.set_size(t, tx, ino, i, off);
+            sr, st := TypedFs.set_size(t, tx, ino, i, off)
           }
           if (sr == TypedFs.ByteFs.set_size_not_zero) {
-            r := Result.err(juke_box(off));
+            r := Result.err(juke_box(off))
           } else if (sr == TypedFs.ByteFs.set_size_no_spc) {
-            r := Result.err(no_spc);
+            r := Result.err(no_spc)
           } else {
-            var ok: Bool;
-            ok, st := TypedFs.write(t, tx, ino, i, off, bs);
+            var ok: Bool
+            ok, st := TypedFs.write(t, tx, ino, i, off, bs)
             if (ok) {
-              val fa: Fattr3 := inode_fattr3(ino, i);
-              r := Result.ok(fa);
+              val fa: Fattr3 := inode_fattr3(ino, i)
+              r := Result.ok(fa)
             } else {
-              r := Result.err(no_spc);
+              r := Result.err(no_spc)
             }
           }
         }
         if (r is ok) {
-          f1 := file_of(st);
-          st := TypedFs.finish_inode(t, tx, ino, i);
-          close(ino);
+          f1 := file_of(st)
+          st := TypedFs.finish_inode(t, tx, ino, i)
+          close(ino)
         }
       }
     }
@@ -523,11 +523,11 @@ module DirFs {
     ensures ok ==> ino_ok(ino) && ino != 0 && finds(m, ino, no_file) && ty(st) == ty1 &&
       file_data(st) == []
   {
-    ok := false;
-    i := null;
-    ino := TypedFs.alloc_ino(t);
+    ok := false
+    i := null
+    ino := TypedFs.alloc_ino(t)
     if (ino != 0) {
-      ok, i, st, o := alloc_inode_at(t, tx, ino, ty1);
+      ok, i, st, o := alloc_inode_at(t, tx, ino, ty1)
     }
   }
 
@@ -541,13 +541,13 @@ module DirFs {
                : failed(tx, g.e, h)
     ensures ok ==> finds(m, ino, no_file) && ty(st) == ty1 && file_data(st) == []
   {
-    ghost var o0: Set[Int];
-    ghost var st0: View;
-    ghost var st1: View;
-    o0, st0 := take(ino);
-    o := o0 ++ {inode_id(ino)};
-    ok, i, st, st1 := TypedFs.alloc_inode(t, tx, ino, ty1, h, o0, g, st0);
-    {! if (ok) { see(ino, tx, g.e, h, m, o0, st0, st1); } !}
+    ghost var o0: Set[Int]
+    ghost var st0: View
+    ghost var st1: View
+    o0, st0 := take(ino)
+    o := o0 ++ {inode_id(ino)}
+    ok, i, st, st1 := TypedFs.alloc_inode(t, tx, ino, ty1, h, o0, g, st0)
+    {! if (ok) { see(ino, tx, g.e, h, m, o0, st0, st1) } !}
   }
 
   // allocFile: a new file of sz zeros, with attributes a, in no directory.
@@ -562,27 +562,27 @@ module DirFs {
     ensures r is ok ==> ino_ok(r.v) && r.v != 0 && finds(m, r.v, no_file)
     ensures r is err && r.e is juke_box ==> is_u64(r.e.sz_hint)
   {
-    var ok: Bool;
-    var ino: Int;
-    var i: Ref;
-    ghost var st: View;
-    ghost var o: Set[Int];
-    ok, ino, i, st, o := alloc_inode(t, tx, file_type);
+    var ok: Bool
+    var ino: Int
+    var i: Ref
+    ghost var st: View
+    ghost var o: Set[Int]
+    ok, ino, i, st, o := alloc_inode(t, tx, file_type)
     if (!ok) {
-      r := Result.err(no_spc);
+      r := Result.err(no_spc)
     } else {
-      st := TypedFs.set_attrs(ino, i, a);
-      var sr: TypedFs.ByteFs.SetSizeRes;
-      sr, st := TypedFs.set_size(t, tx, ino, i, sz);
+      st := TypedFs.set_attrs(ino, i, a)
+      var sr: TypedFs.ByteFs.SetSizeRes
+      sr, st := TypedFs.set_size(t, tx, ino, i, sz)
       if (sr == TypedFs.ByteFs.set_size_not_zero) {
-        r := Result.err(juke_box(sz));
+        r := Result.err(juke_box(sz))
       } else if (sr == TypedFs.ByteFs.set_size_no_spc) {
-        r := Result.err(no_spc);
+        r := Result.err(no_spc)
       } else {
-        assert file_data(st) == Bytes.repeat(0, sz);
-        st := TypedFs.finish_inode(t, tx, ino, i);
-        close(ino);
-        r := Result.ok(ino);
+        assert file_data(st) == Bytes.repeat(0, sz)
+        st := TypedFs.finish_inode(t, tx, ino, i)
+        close(ino)
+        r := Result.ok(ino)
       }
     }
   }
@@ -602,23 +602,23 @@ module DirFs {
     ensures r == Result.err(bad_handle) ==> file_of(st) == no_file
     ensures r == Result.err(not_dir) ==> file_of(st) is byte_file
   {
-    var ok: Bool;
-    var i: Ref;
-    ok, i, st, o := start_inode(t, tx, d);
+    var ok: Bool
+    var i: Ref
+    ok, i, st, o := start_inode(t, tx, d)
     if (!ok) {
-      r := Result.err(bad_handle);
+      r := Result.err(bad_handle)
     } else {
-      val ty0: InodeType := MemInodes.ty(i);
+      val ty0: InodeType := MemInodes.ty(i)
       if (ty0 == file_type) {
-        TypedFs.finish_inode_readonly(d, i);
-        close(d);
-        r := Result.err(not_dir);
+        TypedFs.finish_inode_readonly(d, i)
+        close(d)
+        r := Result.err(not_dir)
       } else {
-        s := DirEntries.dec(file_data(st));
-        DirEntries.enc_len(s);
-        val c: Ref := MemDirEntries.FileCursor.mk_cursor(t, d, i, file_data(st));
-        val ds: Ref := MemDirEntries.mk_mem_dirents(c);
-        r := Result.ok(ds);
+        s := DirEntries.dec(file_data(st))
+        DirEntries.enc_len(s)
+        val c: Ref := MemDirEntries.FileCursor.mk_cursor(t, d, i, file_data(st))
+        val ds: Ref := MemDirEntries.mk_mem_dirents(c)
+        r := Result.ok(ds)
       }
     }
   }
@@ -633,11 +633,11 @@ module DirFs {
     ensures st1.iv.meta.attrs == a.attrs && a.attrs.ty == dir_type
     ensures has_modify_attrs(st.iv.meta.attrs, a.attrs)
   {
-    val a0: Attrs := MemDirEntries.get_attrs(ds);
-    val a1: Attrs := modify_attrs(a0);
-    val sz: Int := MemDirEntries.get_size_bytes(ds);
-    a := fattr3(nfs3_dir, sz, a1);
-    st1 := MemDirEntries.set_attrs(ds, a1);
+    val a0: Attrs := MemDirEntries.get_attrs(ds)
+    val a1: Attrs := modify_attrs(a0)
+    val sz: Int := MemDirEntries.get_size_bytes(ds)
+    a := fattr3(nfs3_dir, sz, a1)
+    st1 := MemDirEntries.set_attrs(ds, a1)
   }
 
   // linkInode, with linkInodeAtFree and growInodeFor: gives the inode ino the new name p
@@ -658,22 +658,22 @@ module DirFs {
           dir_file(DirEntries.dir(s)[p := ino], st.iv.meta.attrs)))
       : failed(tx, g.e, h)
   {
-    ghost var st1: View := st;
-    ghost var s1: Seq[DirEnt] := s;
-    val sz: Int := MemDirEntries.dir_size(ds);
-    val k: Int := MemDirEntries.get_free(ds, tx);
-    ok := true;
+    ghost var st1: View := st
+    ghost var s1: Seq[DirEnt] := s
+    val sz: Int := MemDirEntries.dir_size(ds)
+    val k: Int := MemDirEntries.get_free(ds, tx)
+    ok := true
     if (k >= sz) {
-      ok, st1 := MemDirEntries.grow(ds, tx);
-      s1 := s ++ DirEntries.zeros(64);
+      ok, st1 := MemDirEntries.grow(ds, tx)
+      s1 := s ++ DirEntries.zeros(64)
     }
     if (ok) {
-      ok, st1 := MemDirEntries.insert_ent(ds, tx, k, name, ino);
-      s1 := s1[k := DirEntries.dirent(p, ino)];
+      ok, st1 := MemDirEntries.insert_ent(ds, tx, k, name, ino)
+      s1 := s1[k := DirEntries.dirent(p, ino)]
     }
     if (ok) {
-      st1 := MemDirEntries.finish(ds, tx);
-      close(d);
+      st1 := MemDirEntries.finish(ds, tx)
+      close(d)
     }
   }
 
@@ -684,19 +684,19 @@ module DirFs {
     ensures has_create_attrs(a, how) && Inodes.attrs_valid(a)
   {
     if (how is exclusive) {
-      a := Inodes.attrs_zero_file;
+      a := Inodes.attrs_zero_file
     } else {
-      val s: Sattr3 := how_attrs(how);
-      var mtime: NfsTime;
+      val s: Sattr3 := how_attrs(how)
+      var mtime: NfsTime
       if (s.smtime is set_to_client_time) {
-        mtime := s.smtime.time;
+        mtime := s.smtime.time
       } else {
         // Also if the client asks for no change.
-        mtime := server_time();
+        mtime := server_time()
       }
       // The default mode is Dafny's 0644, which is decimal there.
       a := Inodes.mk_attrs(file_type, get_default(s.smode, 644), get_default(s.suid, 0),
-                           get_default(s.sgid, 0), mtime);
+                           get_default(s.sgid, 0), mtime)
     }
   }
 
@@ -707,19 +707,19 @@ module DirFs {
     ensures Bytes.valid(name, p) && (r is ok ==> valid_name(p))
     ensures r is err ==> r.e == name_too_long || r.e == inval
   {
-    val n: Int := Bytes.len(name);
-    r := Result.ok(());
+    val n: Int := Bytes.len(name)
+    r := Result.ok(())
     if (n > DirEntries.path_len) {
-      r := Result.err(name_too_long);
+      r := Result.err(name_too_long)
     } else {
-      val pathc: Bool := Paths.check_pathc(name);
+      val pathc: Bool := Paths.check_pathc(name)
       if (!pathc || n == 0) {
-        r := Result.err(inval);
+        r := Result.err(inval)
       } else if (n <= 2) {
-        val x0: Int := Bytes.get(name, 0);
-        val x1: Int := Bytes.get(name, n - 1);
+        val x0: Int := Bytes.get(name, 0)
+        val x1: Int := Bytes.get(name, n - 1)
         if (x0 == 46 && x1 == 46) {
-          r := Result.err(inval);
+          r := Result.err(inval)
         }
       }
     }
@@ -747,51 +747,51 @@ module DirFs {
       f1 == dir_file(f0.dir[p := r.v.ino], r.v.dir_attrs.attrs)
     ensures r is err && r.e is juke_box ==> is_u64(r.e.sz_hint)
   {
-    val bounds_ok: Bool := FsKinds.is_ino_ok(d);
-    val sz: Int := how_size(how);
+    val bounds_ok: Bool := FsKinds.is_ino_ok(d)
+    val sz: Int := how_size(how)
     if (!bounds_ok) {
-      r := Result.err(bad_handle);
+      r := Result.err(bad_handle)
     } else if (sz > Inodes.max_sz) {
-      r := Result.err(no_spc);
+      r := Result.err(no_spc)
     } else {
-      val a: Attrs := create_attributes(how);
-      val ino_r: Result[Int] := alloc_file(t, tx, sz, a);
+      val a: Attrs := create_attributes(how)
+      val ino_r: Result[Int] := alloc_file(t, tx, sz, a)
       if (ino_r is err) {
-        r := Result.err(ino_r.e);
+        r := Result.err(ino_r.e)
       } else {
-        val ino: Int := ino_r.v;
-        f := byte_file(Bytes.repeat(0, sz), a);
-        val name_r: Result[()] := validate_path(name);
+        val ino: Int := ino_r.v
+        f := byte_file(Bytes.repeat(0, sz), a)
+        val name_r: Result[()] := validate_path(name)
         if (name_r is err) {
-          r := Result.err(name_r.e);
+          r := Result.err(name_r.e)
         } else {
-          var ds_r: Result[Ref];
-          ghost var st: View;
-          ghost var s: Seq[DirEnt];
-          ghost var o: Set[Int];
-          ds_r, st, s, o := read_dirents(t, tx, d);
-          f0 := file_of(st);
+          var ds_r: Result[Ref]
+          ghost var st: View
+          ghost var s: Seq[DirEnt]
+          ghost var o: Set[Int]
+          ds_r, st, s, o := read_dirents(t, tx, d)
+          f0 := file_of(st)
           if (ds_r is err) {
-            r := Result.err(ds_r.e);
+            r := Result.err(ds_r.e)
           } else {
-            val ds: Ref := ds_r.v;
-            val sz0: Int := MemDirEntries.get_size_bytes(ds);
-            val a0: Attrs := MemDirEntries.get_attrs(ds);
-            var da: Fattr3;
-            da, st := update_dirents_mtime(ds);
-            var k: Int;
-            var ino0: Int;
-            k, ino0 := MemDirEntries.get_entry(ds, tx, name);
+            val ds: Ref := ds_r.v
+            val sz0: Int := MemDirEntries.get_size_bytes(ds)
+            val a0: Attrs := MemDirEntries.get_attrs(ds)
+            var da: Fattr3
+            da, st := update_dirents_mtime(ds)
+            var k: Int
+            var ino0: Int
+            k, ino0 := MemDirEntries.get_entry(ds, tx, name)
             if (ino0 != 0) {
-              r := Result.err(exist);
+              r := Result.err(exist)
             } else {
-              val ok: Bool := link_inode(t, tx, d, ds, name, ino);
+              val ok: Bool := link_inode(t, tx, d, ds, name, ino)
               if (ok) {
-                f1 := dir_file(f0.dir[p := ino], da.attrs);
+                f1 := dir_file(f0.dir[p := ino], da.attrs)
                 r := Result.ok(create_result(ino, fattr3(nfs3_reg, sz, a),
-                                             before_attr(sz0, a0.mtime), da));
+                                             before_attr(sz0, a0.mtime), da))
               } else {
-                r := Result.err(no_spc);
+                r := Result.err(no_spc)
               }
             }
           }
@@ -808,8 +808,8 @@ module DirFs {
   {
     // Also if the client asks for no change.
     val s1: Sattr3 := s.smtime == dont_change ?
-      sattr3(s.smode, s.suid, s.sgid, s.ssize, s.satime, set_to_server_time) : s;
-    a := setattr_attributes(s1, Inodes.attrs_zero_dir);
+      sattr3(s.smode, s.suid, s.sgid, s.ssize, s.satime, set_to_server_time) : s
+    a := setattr_attributes(s1, Inodes.attrs_zero_dir)
   }
 
   // allocDir: a new empty directory, with attributes a, in no directory.
@@ -823,14 +823,14 @@ module DirFs {
       : failed(tx, g.e, h)
     ensures ok ==> ino_ok(ino) && ino != 0 && finds(m, ino, no_file)
   {
-    var i: Ref;
-    ghost var st: View;
-    ghost var o: Set[Int];
-    var found: Bool;
-    found, ino, i, st, o := alloc_inode(t, tx, dir_type);
-    ok := false;
+    var i: Ref
+    ghost var st: View
+    ghost var o: Set[Int]
+    var found: Bool
+    found, ino, i, st, o := alloc_inode(t, tx, dir_type)
+    ok := false
     if (found) {
-      ok := write_empty_dir(t, tx, ino, i, a);
+      ok := write_empty_dir(t, tx, ino, i, a)
     }
   }
 
@@ -847,15 +847,15 @@ module DirFs {
       ? txn(tx, g.e, h, put(m, ino, no_file, dir_file(DirEntries.empty_dir, a)))
       : failed(tx, g.e, h)
   {
-    ghost var st1: View;
-    val bs: Ref := Bytes.new_bytes(4096);
-    ok, st1 := TypedFs.write(t, tx, ino, i, 0, bs);
+    ghost var st1: View
+    val bs: Ref := Bytes.new_bytes(4096)
+    ok, st1 := TypedFs.write(t, tx, ino, i, 0, bs)
     if (ok) {
-      assert file_data(st1) == Bytes.repeat(0, 4096);
-      DirEntries.zero_dir();
-      st1 := TypedFs.set_attrs(ino, i, a);
-      st1 := TypedFs.finish_inode(t, tx, ino, i);
-      close(ino);
+      assert file_data(st1) == Bytes.repeat(0, 4096)
+      DirEntries.zero_dir()
+      st1 := TypedFs.set_attrs(ino, i, a)
+      st1 := TypedFs.finish_inode(t, tx, ino, i)
+      close(ino)
     }
   }
 
@@ -880,49 +880,49 @@ module DirFs {
     ensures r is ok ==> has_before_attrs(f0.dattrs, r.v.dir_before) &&
       f1 == dir_file(f0.dir[p := r.v.ino], f0.dattrs)
   {
-    val name_r: Result[()] := validate_path(name);
-    val bounds_ok: Bool := FsKinds.is_ino_ok(d);
+    val name_r: Result[()] := validate_path(name)
+    val bounds_ok: Bool := FsKinds.is_ino_ok(d)
     if (name_r is err) {
-      r := Result.err(name_r.e);
+      r := Result.err(name_r.e)
     } else if (!bounds_ok) {
-      r := Result.err(bad_handle);
+      r := Result.err(bad_handle)
     } else {
-      val a: Attrs := mkdir_attributes(sa);
-      var ok: Bool;
-      var ino: Int;
-      ok, ino := alloc_dir(t, tx, a);
-      f := dir_file(DirEntries.empty_dir, a);
+      val a: Attrs := mkdir_attributes(sa)
+      var ok: Bool
+      var ino: Int
+      ok, ino := alloc_dir(t, tx, a)
+      f := dir_file(DirEntries.empty_dir, a)
       if (!ok) {
-        r := Result.err(no_spc);
+        r := Result.err(no_spc)
       } else if (d == ino) {
         // The client guessed the number of the new directory.
-        r := Result.err(inval);
+        r := Result.err(inval)
       } else {
-        var ds_r: Result[Ref];
-        ghost var st: View;
-        ghost var s: Seq[DirEnt];
-        ghost var o: Set[Int];
-        ds_r, st, s, o := read_dirents(t, tx, d);
-        f0 := file_of(st);
+        var ds_r: Result[Ref]
+        ghost var st: View
+        ghost var s: Seq[DirEnt]
+        ghost var o: Set[Int]
+        ds_r, st, s, o := read_dirents(t, tx, d)
+        f0 := file_of(st)
         if (ds_r is err) {
-          r := Result.err(ds_r.e);
+          r := Result.err(ds_r.e)
         } else {
-          val ds: Ref := ds_r.v;
-          val sz0: Int := MemDirEntries.get_size_bytes(ds);
-          val a0: Attrs := MemDirEntries.get_attrs(ds);
-          var k: Int;
-          var ino0: Int;
-          k, ino0 := MemDirEntries.get_entry(ds, tx, name);
+          val ds: Ref := ds_r.v
+          val sz0: Int := MemDirEntries.get_size_bytes(ds)
+          val a0: Attrs := MemDirEntries.get_attrs(ds)
+          var k: Int
+          var ino0: Int
+          k, ino0 := MemDirEntries.get_entry(ds, tx, name)
           if (ino0 != 0) {
-            r := Result.err(exist);
+            r := Result.err(exist)
           } else {
-            val linked: Bool := link_inode(t, tx, d, ds, name, ino);
+            val linked: Bool := link_inode(t, tx, d, ds, name, ino)
             if (linked) {
-              f1 := dir_file(f0.dir[p := ino], a0);
+              f1 := dir_file(f0.dir[p := ino], a0)
               r := Result.ok(create_result(ino, fattr3(nfs3_dir, 0, a),
-                before_attr(sz0, a0.mtime), fattr3(nfs3_dir, sz0, a0)));
+                before_attr(sz0, a0.mtime), fattr3(nfs3_dir, sz0, a0)))
             } else {
-              r := Result.err(no_spc);
+              r := Result.err(no_spc)
             }
           }
         }
@@ -938,9 +938,9 @@ module DirFs {
     ensures mem_dirents(ds, t, h, d, st, s)
     ensures is_file_attrs(dir_file(DirEntries.dir(s), st.iv.meta.attrs), a)
   {
-    val a0: Attrs := MemDirEntries.get_attrs(ds);
-    val sz: Int := MemDirEntries.get_size_bytes(ds);
-    a := fattr3(nfs3_dir, sz, a0);
+    val a0: Attrs := MemDirEntries.get_attrs(ds)
+    val sz: Int := MemDirEntries.get_size_bytes(ds)
+    a := fattr3(nfs3_dir, sz, a0)
   }
 
   // LOOKUP: the file f with the name p in the directory f0 at d, and the attributes of
@@ -964,47 +964,47 @@ module DirFs {
       r.v.iino == f0.dir[p] && r.v.iino != 0 && ino_ok(r.v.iino) &&
       is_file_attrs(f, r.v.iattrs) && da is some
   {
-    da := Option.none;
-    f0 := no_file;
-    m1 := m;
-    val pathc: Bool := Paths.check_pathc(name);
-    val bounds_ok: Bool := FsKinds.is_ino_ok(d);
+    da := Option.none
+    f0 := no_file
+    m1 := m
+    val pathc: Bool := Paths.check_pathc(name)
+    val bounds_ok: Bool := FsKinds.is_ino_ok(d)
     if (!pathc) {
-      r := Result.err(name_too_long);
+      r := Result.err(name_too_long)
     } else if (!bounds_ok) {
-      r := Result.err(bad_handle);
+      r := Result.err(bad_handle)
     } else {
-      var ds_r: Result[Ref];
-      ghost var st: View;
-      ghost var s: Seq[DirEnt];
-      ghost var o: Set[Int];
-      ds_r, st, s, o := read_dirents(t, tx, d);
-      f0 := file_of(st);
-      m1 := with_file(m, d, f0);
+      var ds_r: Result[Ref]
+      ghost var st: View
+      ghost var s: Seq[DirEnt]
+      ghost var o: Set[Int]
+      ds_r, st, s, o := read_dirents(t, tx, d)
+      f0 := file_of(st)
+      m1 := with_file(m, d, f0)
       if (ds_r is err) {
-        r := Result.err(ds_r.e);
+        r := Result.err(ds_r.e)
       } else {
-        val ds: Ref := ds_r.v;
-        val a0: Fattr3 := dir_fattr3(ds);
-        da := Option.some(a0);
-        var k: Int;
-        var ino: Int;
-        k, ino := MemDirEntries.get_entry(ds, tx, name);
-        MemDirEntries.dirents_facts(ds, k);
-        MemDirEntries.finish_readonly(ds);
-        close(d);
-        r := Result.err(noent);
+        val ds: Ref := ds_r.v
+        val a0: Fattr3 := dir_fattr3(ds)
+        da := Option.some(a0)
+        var k: Int
+        var ino: Int
+        k, ino := MemDirEntries.get_entry(ds, tx, name)
+        MemDirEntries.dirents_facts(ds, k)
+        MemDirEntries.finish_readonly(ds)
+        close(d)
+        r := Result.err(noent)
         if (ino != 0) {
-          var ok: Bool;
-          var i: Ref;
-          ok, i, st, o := start_inode(t, tx, ino);
-          f := file_of(st);
-          m1 := with_file(m1, ino, f);
+          var ok: Bool
+          var i: Ref
+          ok, i, st, o := start_inode(t, tx, ino)
+          f := file_of(st)
+          m1 := with_file(m1, ino, f)
           if (ok) {
-            val a: Fattr3 := inode_fattr3(ino, i);
-            TypedFs.finish_inode_readonly(ino, i);
-            close(ino);
-            r := Result.ok(ino_result(ino, a));
+            val a: Fattr3 := inode_fattr3(ino, i)
+            TypedFs.finish_inode_readonly(ino, i)
+            close(ino)
+            r := Result.ok(ino_result(ino, a))
           }
         }
       }
@@ -1029,17 +1029,17 @@ module DirFs {
     ensures r is ok ==>
       is_file_attrs(dir_file(DirEntries.dir(s)[p := 0], st.iv.meta.attrs), r.v)
   {
-    var ok: Bool;
-    ghost var st1: View;
-    ok, st1 := MemDirEntries.delete_at(ds, tx, k);
+    var ok: Bool
+    ghost var st1: View
+    ok, st1 := MemDirEntries.delete_at(ds, tx, k)
     if (ok) {
-      ghost val s1: Seq[DirEnt] := s[k := DirEntries.dirent(p, 0)];
-      val da: Fattr3 := dir_fattr3(ds);
-      st1 := MemDirEntries.finish(ds, tx);
-      close(d);
-      r := Result.ok(da);
+      ghost val s1: Seq[DirEnt] := s[k := DirEntries.dirent(p, 0)]
+      val da: Fattr3 := dir_fattr3(ds)
+      st1 := MemDirEntries.finish(ds, tx)
+      close(d)
+      r := Result.ok(da)
     } else {
-      r := Result.err(no_spc);
+      r := Result.err(no_spc)
     }
   }
 
@@ -1063,32 +1063,32 @@ module DirFs {
       has_before_attrs(f0.dattrs, before) &&
       is_file_attrs(dir_file(f0.dir[p := 0], f0.dattrs), da)
   {
-    var ds_r: Result[Ref];
-    ghost var st: View;
-    ghost var s: Seq[DirEnt];
-    ghost var o: Set[Int];
-    ds_r, st, s, o := read_dirents(t, tx, d);
-    f0 := file_of(st);
+    var ds_r: Result[Ref]
+    ghost var st: View
+    ghost var s: Seq[DirEnt]
+    ghost var o: Set[Int]
+    ds_r, st, s, o := read_dirents(t, tx, d)
+    f0 := file_of(st)
     if (ds_r is err) {
-      r := Result.err(ds_r.e);
+      r := Result.err(ds_r.e)
     } else {
-      val ds: Ref := ds_r.v;
-      val sz: Int := MemDirEntries.get_size_bytes(ds);
-      val a: Attrs := MemDirEntries.get_attrs(ds);
-      before := before_attr(sz, a.mtime);
-      var k: Int;
-      var ino: Int;
-      k, ino := MemDirEntries.get_entry(ds, tx, name);
+      val ds: Ref := ds_r.v
+      val sz: Int := MemDirEntries.get_size_bytes(ds)
+      val a: Attrs := MemDirEntries.get_attrs(ds)
+      before := before_attr(sz, a.mtime)
+      var k: Int
+      var ino: Int
+      k, ino := MemDirEntries.get_entry(ds, tx, name)
       if (ino == 0) {
-        r := Result.err(noent);
+        r := Result.err(noent)
       } else {
-        MemDirEntries.dirents_facts(ds, k);
-        val da_r: Result[Fattr3] := unlink_inode_at(t, tx, d, ds, k);
+        MemDirEntries.dirents_facts(ds, k)
+        val da_r: Result[Fattr3] := unlink_inode_at(t, tx, d, ds, k)
         if (da_r is ok) {
-          da := da_r.v;
-          r := Result.ok(ino);
+          da := da_r.v
+          r := Result.ok(ino)
         } else {
-          r := Result.err(da_r.e);
+          r := Result.err(da_r.e)
         }
       }
     }
@@ -1105,17 +1105,17 @@ module DirFs {
     ensures r == Result.err(is_dir) ==> f is dir_file
     ensures r is ok ==> f is byte_file && is_u64(r.v)
   {
-    var i_r: Result[Ref];
-    ghost var st: View;
-    i_r, st := open_file(t, tx, ino);
-    f := file_of(st);
+    var i_r: Result[Ref]
+    ghost var st: View
+    i_r, st := open_file(t, tx, ino)
+    f := file_of(st)
     if (i_r is err) {
-      r := Result.err(i_r.e);
+      r := Result.err(i_r.e)
     } else {
-      st := TypedFs.free_inode(t, tx, ino, i_r.v);
-      close(ino);
+      st := TypedFs.free_inode(t, tx, ino, i_r.v)
+      close(ino)
       // Dafny returns the size after the inode was shrunk, so its hint is always 0.
-      r := Result.ok(0);
+      r := Result.ok(0)
     }
   }
 
@@ -1141,33 +1141,33 @@ module DirFs {
       has_before_attrs(f0.dattrs, r.v.rdir_before) &&
       is_file_attrs(dir_file(f0.dir[p := 0], f0.dattrs), r.v.rdir_attrs)
   {
-    f0 := no_file;
-    val pathc: Bool := Paths.check_pathc(name);
-    val bounds_ok: Bool := FsKinds.is_ino_ok(d);
+    f0 := no_file
+    val pathc: Bool := Paths.check_pathc(name)
+    val bounds_ok: Bool := FsKinds.is_ino_ok(d)
     if (!pathc) {
-      r := Result.err(name_too_long);
+      r := Result.err(name_too_long)
     } else if (!bounds_ok) {
-      r := Result.err(bad_handle);
+      r := Result.err(bad_handle)
     } else {
-      var ino_r: Result[Int];
-      var before: BeforeAttr;
-      var da: Fattr3;
-      ino_r, before, da, f0 := unlink(t, tx, d, name);
+      var ino_r: Result[Int]
+      var before: BeforeAttr
+      var da: Fattr3
+      ino_r, before, da, f0 := unlink(t, tx, d, name)
       if (ino_r is err) {
-        r := Result.err(ino_r.e);
+        r := Result.err(ino_r.e)
       } else {
-        val ino: Int := ino_r.v;
-        var sz_r: Result[Int];
-        sz_r, f := remove_inode(t, tx, ino);
+        val ino: Int := ino_r.v
+        var sz_r: Result[Int]
+        sz_r, f := remove_inode(t, tx, ino)
         if (sz_r is ok) {
-          r := Result.ok(remove_result(ino, sz_r.v, before, da));
+          r := Result.ok(remove_result(ino, sz_r.v, before, da))
         } else if (sz_r.e == bad_handle) {
-          r := Result.ok(remove_result(ino, 0, before, da));
+          r := Result.ok(remove_result(ino, 0, before, da))
         } else {
-          r := Result.err(is_dir);
+          r := Result.err(is_dir)
           {!
             if (ino == d) {
-              f := f0;
+              f := f0
             }
           !}
         }
@@ -1188,23 +1188,23 @@ module DirFs {
     ensures r == Result.err(not_empty) ==> f is dir_file && f.dir != DirEntries.empty_dir
     ensures r is ok ==> f is dir_file && f.dir == DirEntries.empty_dir
   {
-    var ds_r: Result[Ref];
-    ghost var st: View;
-    ghost var s: Seq[DirEnt];
-    ghost var o: Set[Int];
-    ds_r, st, s, o := read_dirents(t, tx, ino);
-    f := file_of(st);
+    var ds_r: Result[Ref]
+    ghost var st: View
+    ghost var s: Seq[DirEnt]
+    ghost var o: Set[Int]
+    ds_r, st, s, o := read_dirents(t, tx, ino)
+    f := file_of(st)
     if (ds_r is err) {
-      r := Result.err(ds_r.e);
+      r := Result.err(ds_r.e)
     } else {
-      val empty: Bool := MemDirEntries.is_empty(ds_r.v, tx);
+      val empty: Bool := MemDirEntries.is_empty(ds_r.v, tx)
       if (!empty) {
-        r := Result.err(not_empty);
+        r := Result.err(not_empty)
       } else {
-        val i: Ref := MemDirEntries.get_inode(ds_r.v);
-        st := TypedFs.free_inode(t, tx, ino, i);
-        close(ino);
-        r := Result.ok(());
+        val i: Ref := MemDirEntries.get_inode(ds_r.v)
+        st := TypedFs.free_inode(t, tx, ino, i)
+        close(ino)
+        r := Result.ok(())
       }
     }
   }
@@ -1231,27 +1231,27 @@ module DirFs {
       finds(with_file(m, d, f0), f0.dir[p], f) &&
       f is dir_file && f.dir == DirEntries.empty_dir
   {
-    f0 := no_file;
-    val pathc: Bool := Paths.check_pathc(name);
-    val bounds_ok: Bool := FsKinds.is_ino_ok(d);
+    f0 := no_file
+    val pathc: Bool := Paths.check_pathc(name)
+    val bounds_ok: Bool := FsKinds.is_ino_ok(d)
     if (!pathc) {
-      r := Result.err(name_too_long);
+      r := Result.err(name_too_long)
     } else if (!bounds_ok) {
-      r := Result.err(bad_handle);
+      r := Result.err(bad_handle)
     } else {
-      var ino_r: Result[Int];
-      var before: BeforeAttr;
-      var da: Fattr3;
-      ino_r, before, da, f0 := unlink(t, tx, d, name);
+      var ino_r: Result[Int]
+      var before: BeforeAttr
+      var da: Fattr3
+      ino_r, before, da, f0 := unlink(t, tx, d, name)
       if (ino_r is err) {
-        r := Result.err(ino_r.e);
+        r := Result.err(ino_r.e)
       } else if (ino_r.v == root_ino || ino_r.v == d) {
-        r := Result.err(inval);
+        r := Result.err(inval)
       } else {
-        r, f := remove_empty_dir(t, tx, ino_r.v);
+        r, f := remove_empty_dir(t, tx, ino_r.v)
         if (r == Result.err(bad_handle)) {
           // The directory had an entry of an unallocated inode.
-          r := Result.err(server_fault);
+          r := Result.err(server_fault)
         }
       }
     }
@@ -1270,25 +1270,25 @@ module DirFs {
     ensures r is ok ==> f is dir_file && mem_ents(r.v, v) &&
       DirEntries.dirents_unique(v) && DirEntries.dir(v) == f.dir
   {
-    f := no_file;
-    val bounds_ok: Bool := FsKinds.is_ino_ok(d);
+    f := no_file
+    val bounds_ok: Bool := FsKinds.is_ino_ok(d)
     if (!bounds_ok) {
-      r := Result.err(bad_handle);
+      r := Result.err(bad_handle)
     } else {
-      var ds_r: Result[Ref];
-      ghost var st: View;
-      ghost var s: Seq[DirEnt];
-      ghost var o: Set[Int];
-      ds_r, st, s, o := read_dirents(t, tx, d);
-      f := file_of(st);
+      var ds_r: Result[Ref]
+      ghost var st: View
+      ghost var s: Seq[DirEnt]
+      ghost var o: Set[Int]
+      ds_r, st, s, o := read_dirents(t, tx, d)
+      f := file_of(st)
       if (ds_r is err) {
-        r := Result.err(ds_r.e);
+        r := Result.err(ds_r.e)
       } else {
-        var ms: Seq[MemDirEnt];
-        ms, v := MemDirEntries.used_dents(ds_r.v, tx);
-        MemDirEntries.finish_readonly(ds_r.v);
-        close(d);
-        r := Result.ok(ms);
+        var ms: Seq[MemDirEnt]
+        ms, v := MemDirEntries.used_dents(ds_r.v, tx)
+        MemDirEntries.finish_readonly(ds_r.v)
+        close(d)
+        r := Result.ok(ms)
       }
     }
   }
@@ -1302,14 +1302,14 @@ module DirFs {
     ensures ty0 == invalid_type ? f == no_file
       : ty0 == file_type ? f is byte_file : f is dir_file
   {
-    ghost var o0: Set[Int];
-    ghost var st0: View;
-    ghost var st: View;
-    o0, st0 := take(ino);
-    ty0, st := TypedFs.get_inode_type(t, tx, ino, h, o0, g, st0);
-    f := file_of(st);
-    see(ino, tx, g.e, h, m, o0, st0, st);
-    close(ino);
+    ghost var o0: Set[Int]
+    ghost var st0: View
+    ghost var st: View
+    o0, st0 := take(ino)
+    ty0, st := TypedFs.get_inode_type(t, tx, ino, h, o0, g, st0)
+    f := file_of(st)
+    see(ino, tx, g.e, h, m, o0, st0, st)
+    close(ino)
   }
 
   // lockInodes: locks the inodes by reading them, so the transaction sees their files.
@@ -1319,16 +1319,16 @@ module DirFs {
     requires is_tfs(t, g) && txn(tx, g.e, h, m) && LockOrder.all_u64(locks)
     ensures txn(tx, g.e, h, m1) && extends(m, m1)
   {
-    m1 := m;
+    m1 := m
     if (Seq.length(locks) > 0) {
-      val ok: Bool := FsKinds.is_ino_ok(locks[0]);
+      val ok: Bool := FsKinds.is_ino_ok(locks[0])
       if (ok) {
-        var ty0: InodeType;
-        ghost var f: File;
-        ty0, f := get_inode_type(t, tx, locks[0]);
-        m1 := with_file(m, locks[0], f);
+        var ty0: InodeType
+        ghost var f: File
+        ty0, f := get_inode_type(t, tx, locks[0])
+        m1 := with_file(m, locks[0], f)
       }
-      m1 := lock_inodes(t, tx, locks[1..]);
+      m1 := lock_inodes(t, tx, locks[1..])
     }
   }
 
@@ -1352,28 +1352,28 @@ module DirFs {
       removed == (f0.dir[p] == 0 ? Option.none : Option.some(f0.dir[p])) &&
       (removed is some ==> ino_ok(removed.value))
   {
-    removed := Option.none;
-    var ds_r: Result[Ref];
-    ds_r, st, s, o := read_dirents(t, tx, d);
-    f0 := file_of(st);
-    r := ds_r;
+    removed := Option.none
+    var ds_r: Result[Ref]
+    ds_r, st, s, o := read_dirents(t, tx, d)
+    f0 := file_of(st)
+    r := ds_r
     if (ds_r is ok) {
-      var k: Int;
-      var ino: Int;
-      k, ino := MemDirEntries.get_entry(ds_r.v, tx, name);
+      var k: Int
+      var ino: Int
+      k, ino := MemDirEntries.get_entry(ds_r.v, tx, name)
       if (ino == 0) {
-        assert f0.dir[p := 0] == f0.dir;
+        assert f0.dir[p := 0] == f0.dir
       } else {
-        MemDirEntries.dirents_facts(ds_r.v, k);
-        val da_r: Result[Fattr3] := unlink_inode_at(t, tx, d, ds_r.v, k);
+        MemDirEntries.dirents_facts(ds_r.v, k)
+        val da_r: Result[Fattr3] := unlink_inode_at(t, tx, d, ds_r.v, k)
         if (da_r is err) {
-          r := Result.err(da_r.e);
+          r := Result.err(da_r.e)
         } else {
-          ghost val m1: Files := update(m, d, f0, dir_file(f0.dir[p := 0], f0.dattrs));
+          ghost val m1: Files := update(m, d, f0, dir_file(f0.dir[p := 0], f0.dattrs))
           // unlink_inode_at closes the directory.
-          r, st, s, o := read_dirents(t, tx, d);
-          assert m1[d := unseen] == m[d := unseen];
-          removed := Option.some(ino);
+          r, st, s, o := read_dirents(t, tx, d)
+          assert m1[d := unseen] == m[d := unseen]
+          removed := Option.some(ino)
         }
       }
     }
@@ -1402,47 +1402,47 @@ module DirFs {
       removed.value != 0 && ino_ok(removed.value) && removed.value != r.v &&
       removed.value != dst && !(src == dst && p == q)
   {
-    removed := Option.none;
-    var before: BeforeAttr;
-    var da: Fattr3;
-    ghost var f0: File;
-    var ino_r: Result[Int];
-    ino_r, before, da, f0 := unlink(t, tx, src, src_name);
-    m1 := with_file(m, src, f0);
-    r := ino_r;
+    removed := Option.none
+    var before: BeforeAttr
+    var da: Fattr3
+    ghost var f0: File
+    var ino_r: Result[Int]
+    ino_r, before, da, f0 := unlink(t, tx, src, src_name)
+    m1 := with_file(m, src, f0)
+    r := ino_r
     if (ino_r is ok) {
-      val ino: Int := ino_r.v;
+      val ino: Int := ino_r.v
       if (ino == src) {
         // The directory has itself as an entry.
-        r := Result.err(server_fault);
+        r := Result.err(server_fault)
       } else if (ino == dst) {
         // The directory would become an entry of itself.
-        r := Result.err(inval);
+        r := Result.err(inval)
       } else {
-        var ds_r: Result[Ref];
-        ghost var g0: File;
-        ghost var st: View;
-        ghost var s: Seq[DirEnt];
-        ghost var o: Set[Int];
-        ds_r, removed, g0, st, s, o := read_with_name_free(t, tx, dst, dst_name);
+        var ds_r: Result[Ref]
+        ghost var g0: File
+        ghost var st: View
+        ghost var s: Seq[DirEnt]
+        ghost var o: Set[Int]
+        ds_r, removed, g0, st, s, o := read_with_name_free(t, tx, dst, dst_name)
         {!
           if (dst != src) {
-            m1 := with_file(m1, dst, g0);
+            m1 := with_file(m1, dst, g0)
           }
         !}
         if (ds_r is err) {
-          r := Result.err(ds_r.e);
+          r := Result.err(ds_r.e)
         } else if (removed is some && (removed.value == ino || removed.value == dst)) {
-          r := Result.err(server_fault);
+          r := Result.err(server_fault)
         } else {
-          val ok: Bool := link_inode(t, tx, dst, ds_r.v, dst_name, ino);
+          val ok: Bool := link_inode(t, tx, dst, ds_r.v, dst_name, ino)
           if (!ok) {
-            r := Result.err(no_spc);
+            r := Result.err(no_spc)
           } else {
-            assert g0.dir[q := 0][q := ino] == g0.dir[q := ino];
+            assert g0.dir[q := 0][q := ino] == g0.dir[q := ino]
             assert update(update(m, src, f0, dir_file(f0.dir[p := 0], f0.dattrs)), dst,
                 g0, dir_file(g0.dir[q := 0][q := ino], g0.dattrs)) ==
-              rename_overwrite_spec(rename_args(src, p, dst, q), m1);
+              rename_overwrite_spec(rename_args(src, p, dst, q), m1)
           }
         }
       }
@@ -1467,50 +1467,50 @@ module DirFs {
       !(src == dst && p == q) ==> !has_dir(m1, root_ino)
     ensures r is err && r.e is lock_order_violated ==> LockOrder.all_u64(r.e.locks)
   {
-    var same: Bool := false;
+    var same: Bool := false
     if (src == dst) {
-      same := ByteHelpers.equal(src_name, dst_name);
+      same := ByteHelpers.equal(src_name, dst_name)
     }
-    var ino_r: Result[Int];
-    var removed: Option[Int];
-    ino_r, removed, m1 := rename_overwrite(t, tx, src, src_name, dst, dst_name);
+    var ino_r: Result[Int]
+    var removed: Option[Int]
+    ino_r, removed, m1 := rename_overwrite(t, tx, src, src_name, dst, dst_name)
     if (ino_r is err) {
-      r := Result.err(ino_r.e);
+      r := Result.err(ino_r.e)
     } else if (same || removed is none) {
-      r := Result.ok(());
+      r := Result.ok(())
     } else if (!LockOrder.safe_lock(locks, ino_r.v)) {
-      r := Result.err(lock_order_violated(LockOrder.insert_lock_hint(locks, ino_r.v)));
+      r := Result.err(lock_order_violated(LockOrder.insert_lock_hint(locks, ino_r.v)))
     } else {
-      val ino: Int := ino_r.v;
-      val old: Int := removed.value;
-      val locks1: Seq[Int] := LockOrder.insert_lock_hint(locks, ino);
-      var ty0: InodeType;
-      ghost var f: File;
-      ty0, f := get_inode_type(t, tx, ino);
-      m1 := with_file(m1, ino, f);
+      val ino: Int := ino_r.v
+      val old: Int := removed.value
+      val locks1: Seq[Int] := LockOrder.insert_lock_hint(locks, ino)
+      var ty0: InodeType
+      ghost var f: File
+      ty0, f := get_inode_type(t, tx, ino)
+      m1 := with_file(m1, ino, f)
       if (ty0 == invalid_type) {
         // The directory had an entry of an unallocated inode.
-        r := Result.err(server_fault);
+        r := Result.err(server_fault)
       } else if (!LockOrder.safe_lock(locks1, old)) {
-        r := Result.err(lock_order_violated(LockOrder.insert_lock_hint(locks1, old)));
+        r := Result.err(lock_order_violated(LockOrder.insert_lock_hint(locks1, old)))
       } else {
         if (ty0 == file_type) {
-          var sz_r: Result[Int];
-          sz_r, f := remove_inode(t, tx, old);
+          var sz_r: Result[Int]
+          sz_r, f := remove_inode(t, tx, old)
           if (sz_r is ok) {
-            r := Result.ok(());
+            r := Result.ok(())
           } else {
-            r := Result.err(sz_r.e);
+            r := Result.err(sz_r.e)
           }
         } else if (old == root_ino) {
           // The root should be in no directory.
-          r := Result.err(server_fault);
+          r := Result.err(server_fault)
         } else {
-          r, f := remove_empty_dir(t, tx, old);
+          r, f := remove_empty_dir(t, tx, old)
         }
         {!
           if (old != src) {
-            m1 := with_file(m1, old, f);
+            m1 := with_file(m1, old, f)
           }
         !}
       }
@@ -1535,23 +1535,23 @@ module DirFs {
       keeps_root(rename_spec(rename_args(src, p, dst, q), m1))
     ensures r is err && r.e is lock_order_violated ==> LockOrder.all_u64(r.e.locks)
   {
-    val pathc: Bool := Paths.check_pathc(src_name);
-    val name_r: Result[()] := validate_path(dst_name);
-    val src_ok: Bool := FsKinds.is_ino_ok(src);
-    val dst_ok: Bool := FsKinds.is_ino_ok(dst);
+    val pathc: Bool := Paths.check_pathc(src_name)
+    val name_r: Result[()] := validate_path(dst_name)
+    val src_ok: Bool := FsKinds.is_ino_ok(src)
+    val dst_ok: Bool := FsKinds.is_ino_ok(dst)
     if (!pathc) {
-      r := Result.err(name_too_long);
+      r := Result.err(name_too_long)
     } else if (name_r is err) {
-      r := Result.err(name_r.e);
+      r := Result.err(name_r.e)
     } else if (!src_ok || !dst_ok) {
-      r := Result.err(bad_handle);
+      r := Result.err(bad_handle)
     } else {
       // Locking the directories in order avoids deadlocks.
       val locks1: Seq[Int] :=
-        LockOrder.insert_lock_hint(LockOrder.insert_lock_hint(locks, src), dst);
-      ghost var m0: Files;
-      m0 := lock_inodes(t, tx, locks1);
-      r, m1 := rename_with_cleanup(t, tx, locks1, src, src_name, dst, dst_name);
+        LockOrder.insert_lock_hint(LockOrder.insert_lock_hint(locks, src), dst)
+      ghost var m0: Files
+      m0 := lock_inodes(t, tx, locks1)
+      r, m1 := rename_with_cleanup(t, tx, locks1, src, src_name, dst, dst_name)
     }
   }
 
@@ -1561,12 +1561,12 @@ module DirFs {
     requires is_tfs(t, g)
     ensures fsstat_valid(r) && r.fbytes <= r.tbytes && r.ffiles <= r.tfiles
   {
-    val fs: Ref := TypedFs.get_bfs(t, g.fs, g.a);
-    val tbytes: Int := F.total_bytes(fs);
-    val fbytes: Int := F.free_bytes(fs);
-    val tfiles: Int := TypedFs.total_files();
-    val ffiles: Int := TypedFs.free_files(t);
-    r := fsstat3(tbytes, fbytes, tfiles, ffiles);
+    val fs: Ref := TypedFs.get_bfs(t, g.fs, g.a)
+    val tbytes: Int := F.total_bytes(fs)
+    val fbytes: Int := F.free_bytes(fs)
+    val tfiles: Int := TypedFs.total_files()
+    val ffiles: Int := TypedFs.free_files(t)
+    r := fsstat3(tbytes, fbytes, tfiles, ffiles)
   }
 
   // ZeroFreeSpace: frees blocks past the end of the file f at ino, which stays the same.
@@ -1577,23 +1577,23 @@ module DirFs {
     requires is_tfs(t, g) && txn(tx, g.e, h, m) && is_u64(ino) && is_u64(sz_hint)
     ensures txn(tx, g.e, h, with_file(m, ino, f)) && finds(m, ino, f) && r is ok
   {
-    f := no_file;
-    val bounds_ok: Bool := FsKinds.is_ino_ok(ino);
+    f := no_file
+    val bounds_ok: Bool := FsKinds.is_ino_ok(ino)
     if (!bounds_ok) {
       // Not an inode, so there is nothing to do.
-      r := Result.ok(true);
+      r := Result.ok(true)
     } else {
-      var done: Bool;
-      ghost var o: Set[Int];
-      ghost var st0: View;
-      ghost var st1: View;
-      ghost var st: View;
-      o, st0 := take(ino);
-      done, st1, st := TypedFs.zero_free_space(t, tx, ino, sz_hint);
-      f := file_of(st);
-      see(ino, tx, g.e, h, m, o, st0, st1);
-      close(ino);
-      r := Result.ok(done);
+      var done: Bool
+      ghost var o: Set[Int]
+      ghost var st0: View
+      ghost var st1: View
+      ghost var st: View
+      o, st0 := take(ino)
+      done, st1, st := TypedFs.zero_free_space(t, tx, ino, sz_hint)
+      f := file_of(st)
+      see(ino, tx, g.e, h, m, o, st0, st1)
+      close(ino)
+      r := Result.ok(done)
     }
   }
 
@@ -1640,41 +1640,41 @@ module DirFs {
     opens is_tfs(t, g), FsHist.hist_inv(g.e.q), F.BClient.step, F.J.T.B.bor(_),
       F.J.T.Locks.shard_inv(_, _, _)
   {
-    ghost var o: Set[Int];
-    o :| F.txn(tx, g.e, h, o) && files(h, o, m);
-    unfold files(h, o, m);
+    ghost var o: Set[Int]
+    o :| F.txn(tx, g.e, h, o) && files(h, o, m)
+    unfold files(h, o, m)
     unfold forall ino: Int :: {m[ino]} ino_ok(ino) && inode_id(ino) in o ==> file(h, ino,
-      m[ino].value);
+      m[ino].value)
     unfold forall ino: Int :: {m[ino]} ino_ok(ino) && inode_id(ino) in o ==> origin(h,
-      ino, m[ino].value.was);
-    ghost var s0: Map[Int, View];
-    ghost var s1: Map[Int, View];
+      ino, m[ino].value.was)
+    ghost var s0: Map[Int, View]
+    ghost var s1: Map[Int, View]
     s1 :| forall ino: Int :: {m[ino]} ino_ok(ino) && inode_id(ino) in o ==>
-      closed(h, ino, s1[ino]) && file_of(s1[ino]) == m[ino].value.now;
+      closed(h, ino, s1[ino]) && file_of(s1[ino]) == m[ino].value.now
     s0 :| forall ino: Int :: {m[ino]} ino_ok(ino) && inode_id(ino) in o ==>
-      F.found(h, ino, val_of(s0[ino])) && file_of(s0[ino]) == m[ino].value.was;
-    ghost val v0: Map[Int, FsHist.V] := { ino: Int :: val_of(s0[ino]) };
-    ghost val v1: Map[Int, FsHist.V] := { ino: Int :: val_of(s1[ino]) };
+      F.found(h, ino, val_of(s0[ino])) && file_of(s0[ino]) == m[ino].value.was
+    ghost val v0: Map[Int, FsHist.V] := { ino: Int :: val_of(s0[ino]) }
+    ghost val v1: Map[Int, FsHist.V] := { ino: Int :: val_of(s1[ino]) }
     assert forall ino: Int :: {v1[ino]} ino_ok(ino) && inode_id(ino) in o ==>
       F.closed(h, ino, v1[ino].viv, v1[ino].vbm, v1[ino].vus) && s1[ino].w
       requires closed(h, ino, s1[ino])
       with {
-      unfold closed(h, ino, s1[ino]);
+      unfold closed(h, ino, s1[ino])
     }
-    val bfs: Ref := TypedFs.get_bfs(t, g.fs, g.a);
-    ok, n, w1 := F.commit(bfs, tx, v0, v1, w, g.e, h, o, k);
+    val bfs: Ref := TypedFs.get_bfs(t, g.fs, g.a)
+    ok, n, w1 := F.commit(bfs, tx, v0, v1, w, g.e, h, o, k)
     {!
       if (ok) {
-        ghost var x: FsHist.Entry;
+        ghost var x: FsHist.Entry
         if (w is some) {
-          x := FsHist.entry(n, w.value, w1.value);
+          x := FsHist.entry(n, w.value, w1.value)
         } else {
-          unfold F.committed(n, o, v0, v1)[x := x];
+          unfold F.committed(n, o, v0, v1)[x := x]
         }
-        fs := files_of(x.pre);
-        fs1 := files_of(x.post);
-        fold committed(n, fs, fs1)[x := x];
-        assert ran(m, fs, fs1);
+        fs := files_of(x.pre)
+        fs1 := files_of(x.post)
+        fold committed(n, fs, fs1)[x := x]
+        assert ran(m, fs, fs1)
       }
     !}
   }
@@ -1684,10 +1684,10 @@ module DirFs {
     requires committed(n, fs, fs1) && fs1[root_ino] is dir_file
     ensures committed(n, fs, fs1) && FsHist.rooted(n + 1)
   {
-    unfold committed(n, fs, fs1)[ghost val x := x];
-    assert fs1[root_ino] == file_val(x.post[inode_id(root_ino)]);
-    fold committed(n, fs, fs1)[x := x];
-    assert FsHist.logged(x) && x.n < n + 1 && FsHist.has_root(x.post);
+    unfold committed(n, fs, fs1)[ghost val x := x]
+    assert fs1[root_ino] == file_val(x.post[inode_id(root_ino)])
+    fold committed(n, fs, fs1)[x := x]
+    assert FsHist.logged(x) && x.n < n + 1 && FsHist.has_root(x.post)
   }
 
   // Later commits find and leave the root a directory.
@@ -1696,20 +1696,20 @@ module DirFs {
     ensures committed(n, fs, fs1) && fs[root_ino] is dir_file && fs1[root_ino] is dir_file
     opens FsHist.hist_inv(q)
   {
-    ghost var x0: FsHist.Entry;
-    x0 :| FsHist.logged(x0) && x0.n < k && FsHist.has_root(x0.post);
-    unfold committed(n, fs, fs1)[ghost val x := x];
-    FsHist.root_stays(q, x0, x);
-    assert fs[root_ino] == file_val(x.pre[inode_id(root_ino)]);
-    assert fs1[root_ino] == file_val(x.post[inode_id(root_ino)]);
-    fold committed(n, fs, fs1)[x := x];
+    ghost var x0: FsHist.Entry
+    x0 :| FsHist.logged(x0) && x0.n < k && FsHist.has_root(x0.post)
+    unfold committed(n, fs, fs1)[ghost val x := x]
+    FsHist.root_stays(q, x0, x)
+    assert fs[root_ino] == file_val(x.pre[inode_id(root_ino)])
+    assert fs1[root_ino] == file_val(x.post[inode_id(root_ino)])
+    fold committed(n, fs, fs1)[x := x]
   }
 
   // What HandleResult does on an error: gives the transaction up.
   proc abort(tx: Ref, implicit ghost e: F.Env, implicit ghost h: Ref)
     requires failed(tx, e, h)
   {
-    F.abort(tx);
+    F.abort(tx)
   }
 
   // createRootDir. Dafny allocates the root without checking that its inode is
@@ -1724,14 +1724,14 @@ module DirFs {
       : failed(tx, g.e, h)
     ensures ok ==> finds(m, root_ino, no_file)
   {
-    var i: Ref;
-    ghost var st: View;
-    ghost var o: Set[Int];
-    var found: Bool;
-    found, i, st, o := alloc_inode_at(t, tx, root_ino, dir_type);
-    ok := false;
+    var i: Ref
+    ghost var st: View
+    ghost var o: Set[Int]
+    var found: Bool
+    found, i, st, o := alloc_inode_at(t, tx, root_ino, dir_type)
+    ok := false
     if (found) {
-      ok := write_empty_dir(t, tx, root_ino, i, a);
+      ok := write_empty_dir(t, tx, root_ino, i, a)
     }
   }
 
@@ -1741,8 +1741,8 @@ module DirFs {
     requires Machine.is_u32(uid) && Machine.is_u32(gid)
     ensures has_root_attrs(a, uid, gid) && Inodes.attrs_valid(a)
   {
-    val mtime: NfsTime := server_time();
-    a := Inodes.mk_attrs(dir_type, 511, uid, gid, mtime);
+    val mtime: NfsTime := server_time()
+    a := Inodes.mk_attrs(dir_type, 511, uid, gid, mtime)
   }
 
   // New's transaction, by the only user of a file system with zero inodes v.
@@ -1757,20 +1757,20 @@ module DirFs {
     opens is_tfs(t, g), FsHist.hist_inv(g.e.q), F.BClient.step, F.J.T.B.bor(_),
       F.J.T.Locks.shard_inv(_, _, _)
   {
-    var tx: Ref;
-    ghost var h: Ref;
-    tx, h := begin(t);
-    ok := false;
-    val made: Bool := create_root_dir(t, tx, a);
+    var tx: Ref
+    ghost var h: Ref
+    tx, h := begin(t)
+    ok := false
+    val made: Bool := create_root_dir(t, tx, a)
     if (made) {
-      FsHist.since_0(g.e.q);
-      ghost var v1: Option[Map[Int, FsHist.V]];
-      ok, n, fs, fs1, v1 := commit(t, tx, Option.some(v));
+      FsHist.since_0(g.e.q)
+      ghost var v1: Option[Map[Int, FsHist.V]]
+      ok, n, fs, fs1, v1 := commit(t, tx, Option.some(v))
       {!
         if (ok) {
-          FsHist.share(g.e.q, v1.value);
-          empty_files(v);
-          now_rooted(n, fs, fs1);
+          FsHist.share(g.e.q, v1.value)
+          empty_files(v)
+          now_rooted(n, fs, fs1)
         }
       !}
     }
@@ -1801,32 +1801,32 @@ module DirFs {
       F.J.T.log_inv(_, _, _, _), TypedFs.A.alloc_lock(_, _), TypedFs.tfs_inv(_, _, _),
       F.fs_inv(_, _, _, _)
   {
-    var t: Ref;
-    var ok: Bool;
-    ghost var v: Map[Int, FsHist.V];
-    ok, t, g, c, v := TypedFs.init(num_blks);
+    var t: Ref
+    var ok: Bool
+    ghost var v: Map[Int, FsHist.V]
+    ok, t, g, c, v := TypedFs.init(num_blks)
     crash with {
-      crash from F.JWal.wal_inv(g.e.w)[WalSpec.wkey];
-      crash from Circ.circ_inv(c);
-      crash from F.J.T.B.bor(g.e.b);
-      crash from FsHist.hist_inv(g.e.q);
-      fold F.disk();
+      crash from F.JWal.wal_inv(g.e.w)[WalSpec.wkey]
+      crash from Circ.circ_inv(c)
+      crash from F.J.T.B.bor(g.e.b)
+      crash from FsHist.hist_inv(g.e.q)
+      fold F.disk()
     }
-    r := Option.none;
+    r := Option.none
     if (ok) {
-      val attrs: Attrs := root_attrs(uid, gid);
-      a := attrs;
-      var made: Bool;
+      val attrs: Attrs := root_attrs(uid, gid)
+      a := attrs
+      var made: Bool
       crash with {
-        crash from F.JWal.wal_inv(g.e.w)[WalSpec.wkey];
-        crash from Circ.circ_inv(c);
-        crash from F.J.T.B.bor(g.e.b);
-        crash from FsHist.hist_inv(g.e.q);
-        fold F.disk();
+        crash from F.JWal.wal_inv(g.e.w)[WalSpec.wkey]
+        crash from Circ.circ_inv(c)
+        crash from F.J.T.B.bor(g.e.b)
+        crash from FsHist.hist_inv(g.e.q)
+        fold F.disk()
       }
-      made, n, fs, fs1 := make_root(t, attrs, g, v);
+      made, n, fs, fs1 := make_root(t, attrs, g, v)
       if (made) {
-        r := Option.some(t);
+        r := Option.some(t)
       }
     }
   }
@@ -1841,8 +1841,8 @@ module DirFs {
       files_of(m)[ino] == no_file
       with {
       if (ino_ok(ino)) {
-        FsState.inode_obj(ino);
-        assert m[inode_id(ino)] == FsHist.v_zero();
+        FsState.inode_obj(ino)
+        assert m[inode_id(ino)] == FsHist.v_zero()
       }
     }
   }

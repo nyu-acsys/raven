@@ -31,8 +31,8 @@ module Locked {
     requires wal()
     ensures lock_inv(l)
   {
-    l := new(held: false);
-    fold lock_inv(l);
+    l := new(held: false)
+    fold lock_inv(l)
   }
 
   // Takes the resource, and with it the obligation to keep `wal_crash()` at every crash.
@@ -40,11 +40,11 @@ module Locked {
     requires lock_inv(l)
     ensures lock_inv(l) && wal()
   {
-    unfold lock_inv(l);
-    val res: Bool := cas(l.held, false, true);
-    fold lock_inv(l);
+    unfold lock_inv(l)
+    val res: Bool := cas(l.held, false, true)
+    fold lock_inv(l)
     if (!res) {
-      acquire(l);
+      acquire(l)
     }
   }
 
@@ -52,9 +52,9 @@ module Locked {
     requires lock_inv(l) && wal()
     ensures lock_inv(l)
   {
-    unfold lock_inv(l);
-    l.held := false;
-    fold lock_inv(l);
+    unfold lock_inv(l)
+    l.held := false
+    fold lock_inv(l)
   }
 
   // crashes true
@@ -64,15 +64,15 @@ module Locked {
     atomic requires contents(s0, s1)
     atomic ensures contents(v0, v1)
   {
-    acquire(l);
+    acquire(l)
     // The critical section: its crash condition `wal_crash()` is the crash invariant.
-    ghost val phi := bindAU();
-    ghost var a0: Int;
-    ghost var a1: Int;
-    a0, a1 := openAU(phi);
-    Wal.write(v0, v1);
-    commitAU(phi, ());
-    release(l);
+    ghost val phi := bindAU()
+    ghost var a0: Int
+    ghost var a1: Int
+    a0, a1 := openAU(phi)
+    Wal.write(v0, v1)
+    commitAU(phi, ())
+    release(l)
   }
 
   // The lock is volatile: after a crash, recovery starts from the crash invariant alone
@@ -83,7 +83,7 @@ module Locked {
     requires wal_crash()
     ensures lock_inv(l)
   {
-    recover();
-    l := create();
+    recover()
+    l := create()
   }
 }

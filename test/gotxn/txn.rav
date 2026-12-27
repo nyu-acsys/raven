@@ -103,11 +103,11 @@ module Blocks[K: KindSchema, C: TxnClient] : AddrResource {
       own(slot(e, a).Lns.value, false)
   {
     e := new(out: { a: Int :: false }, tok: true, Avs.unused: true, Ags.unused: true,
-             Lns.unused: true);
-    ghost val gs: Map[Int, C.G];
-    Avs.alloc(e, { a: Int :: 0 });
-    Ags.alloc(e, gs);
-    Lns.alloc(e, { a: Int :: false });
+             Lns.unused: true)
+    ghost val gs: Map[Int, C.G]
+    Avs.alloc(e, { a: Int :: 0 })
+    Ags.alloc(e, gs)
+    Lns.alloc(e, { a: Int :: false })
   }
 
   // An object's borrowed resources at value v and ghost value g, and its crash part.
@@ -142,13 +142,13 @@ module Blocks[K: KindSchema, C: TxnClient] : AddrResource {
   inv bor(e: Ref)
     crashes forall a: Int :: covered(a) ==> crash(a) with e.tok lent e.out
     with {
-      ghost var o: Map[Int, Bool];
-      o :| own(e.out, o);
-      ghost var vm: Map[Int, Int];
-      ghost var gm: Map[Int, C.G];
+      ghost var o: Map[Int, Bool]
+      o :| own(e.out, o)
+      ghost var vm: Map[Int, Int]
+      ghost var gm: Map[Int, C.G]
       vm, gm :| forall a: Int :: {slot(e, a)} covered(a) && !o[a] ==>
-        own(slot(e, a).Avs.value, vm[a], 0.5) && own(slot(e, a).Ags.value, gm[a], 0.5);
-      crash_from(o, vm, gm);
+        own(slot(e, a).Avs.value, vm[a], 0.5) && own(slot(e, a).Ags.value, gm[a], 0.5)
+      crash_from(o, vm, gm)
     }
   {
     exists o: Map[Int, Bool], vm: Map[Int, Int], gm: Map[Int, C.G] ::
@@ -164,7 +164,7 @@ module Blocks[K: KindSchema, C: TxnClient] : AddrResource {
     requires forall a: Int :: covered(a) && !o[a] ==> contents(a, vm[a], gm[a])
     ensures forall a: Int :: covered(a) && !o[a] ==> crash(a)
   {
-    fold forall a: Int :: covered(a) && !o[a] ==> crash(a)[v := vm[a], g := gm[a]];
+    fold forall a: Int :: covered(a) && !o[a] ==> crash(a)[v := vm[a], g := gm[a]]
   }
 
   // The crash parts of the objects ks at values vm and gm.
@@ -172,7 +172,7 @@ module Blocks[K: KindSchema, C: TxnClient] : AddrResource {
     requires forall a: Int :: a in ks ==> contents(a, vm[a], gm[a])
     ensures forall a: Int :: a in ks ==> crash(a)
   {
-    fold forall a: Int :: a in ks ==> crash(a)[v := vm[a], g := gm[a]];
+    fold forall a: Int :: a in ks ==> crash(a)[v := vm[a], g := gm[a]]
   }
 
   // The client's facts about the objects ks, from their borrows.
@@ -184,19 +184,19 @@ module Blocks[K: KindSchema, C: TxnClient] : AddrResource {
     ensures forall a: Int :: {slot(e, a)} a in ks ==> access(e, a, mc[a], mg[a])
     ensures C.facts(ks, mc, mg)
   {
-    unfold forall a: Int :: {slot(e, a)} a in ks ==> access(e, a, mc[a], mg[a]);
-    unfold bor(e)[ghost val o := o, ghost val vm := vm, ghost val gm := gm];
+    unfold forall a: Int :: {slot(e, a)} a in ks ==> access(e, a, mc[a], mg[a])
+    unfold bor(e)[ghost val o := o, ghost val vm := vm, ghost val gm := gm]
     assert forall a: Int :: {slot(e, a)} {o[a]} a in ks ==>
       !o[a] && vm[a] == mc[a] && gm[a] == mg[a]
       with {
-      assert tokens(e, a, mc[a], mg[a]);
+      assert tokens(e, a, mc[a], mg[a])
     }
-    unfold forall a: Int :: a in ks ==> contents(a, vm[a], gm[a]);
-    C.learn(ks, mc, mg);
-    fold forall a: Int :: a in ks ==> contents(a, mc[a], mg[a]);
+    unfold forall a: Int :: a in ks ==> contents(a, vm[a], gm[a])
+    C.learn(ks, mc, mg)
+    fold forall a: Int :: a in ks ==> contents(a, mc[a], mg[a])
     fold bor(e)[o := o, vm := { a: Int :: a in ks ? mc[a] : vm[a] },
-                gm := { a: Int :: a in ks ? mg[a] : gm[a] }];
-    fold forall a: Int :: {slot(e, a)} a in ks ==> access(e, a, mc[a], mg[a]);
+                gm := { a: Int :: a in ks ? mg[a] : gm[a] }]
+    fold forall a: Int :: {slot(e, a)} a in ks ==> access(e, a, mc[a], mg[a])
   }
 
   // What the object a's resources tell the client, from its borrow.
@@ -205,14 +205,14 @@ module Blocks[K: KindSchema, C: TxnClient] : AddrResource {
     ensures access(e, a, v, g) && C.tells(a, v, g)
     opens bor(e)
   {
-    unfold access(e, a, v, g);
-    unfold bor(e)[ghost val o := o, ghost val vm := vm, ghost val gm := gm];
-    assert !o[a] && vm[a] == v && gm[a] == g;
-    unfold contents(a, v, g);
-    C.check(a, v, g);
-    fold contents(a, v, g);
-    fold bor(e)[o := o, vm := vm, gm := gm];
-    fold access(e, a, v, g);
+    unfold access(e, a, v, g)
+    unfold bor(e)[ghost val o := o, ghost val vm := vm, ghost val gm := gm]
+    assert !o[a] && vm[a] == v && gm[a] == g
+    unfold contents(a, v, g)
+    C.check(a, v, g)
+    fold contents(a, v, g)
+    fold bor(e)[o := o, vm := vm, gm := gm]
+    fold access(e, a, v, g)
   }
 
   // Lends the borrows of the objects ks to the caller.
@@ -226,28 +226,28 @@ module Blocks[K: KindSchema, C: TxnClient] : AddrResource {
       contents(a, mc[a], mg[a]) && held(e, a, mc[a], mg[a])
     lends forall a: Int :: a in ks ==> bor(e)[a]
   {
-    unfold forall a: Int :: {slot(e, a)} a in ks ==> access(e, a, mc[a], mg[a]);
-    unfold bor(e)[ghost val o := o, ghost val vm := vm, ghost val gm := gm];
+    unfold forall a: Int :: {slot(e, a)} a in ks ==> access(e, a, mc[a], mg[a])
+    unfold bor(e)[ghost val o := o, ghost val vm := vm, ghost val gm := gm]
     assert forall a: Int :: {slot(e, a)} {o[a]} a in ks ==>
       !o[a] && vm[a] == mc[a] && gm[a] == mg[a]
       with {
-      assert tokens(e, a, mc[a], mg[a]);
+      assert tokens(e, a, mc[a], mg[a])
     }
-    lend forall a: Int :: a in ks ==> bor(e)[a];
+    lend forall a: Int :: a in ks ==> bor(e)[a]
     {!
       assert forall a: Int :: {slot(e, a)} a in ks ==> own(slot(e, a).Lns.value, true)
         requires own(slot(e, a).Lns.value, false)
         with {
-        slot(e, a).Lns.value := true;
+        slot(e, a).Lns.value := true
       }
     !}
-    fold bor(e)[o := { a: Int :: a in ks || o[a] }, vm := vm, gm := gm];
+    fold bor(e)[o := { a: Int :: a in ks || o[a] }, vm := vm, gm := gm]
     assert forall a: Int :: a in ks ==> contents(a, mc[a], mg[a])
       requires contents(a, vm[a], gm[a])
       with {
     }
     crash with {
-      crash_at(ks, mc, mg);
+      crash_at(ks, mc, mg)
     }
   }
 
@@ -263,23 +263,23 @@ module Blocks[K: KindSchema, C: TxnClient] : AddrResource {
     repays forall a: Int :: a in ks ==> bor(e)[a]
   {
     crash with {
-      crash_at(ks, mc, mg);
+      crash_at(ks, mc, mg)
     }
-    unfold bor(e)[ghost val o := o, ghost val vm := vm, ghost val gm := gm];
+    unfold bor(e)[ghost val o := o, ghost val vm := vm, ghost val gm := gm]
     assert forall a: Int :: {slot(e, a)} {o[a]} a in ks ==> o[a] with {
-      assert own(slot(e, a).Lns.value, true, 0.5);
+      assert own(slot(e, a).Lns.value, true, 0.5)
     }
-    repay forall a: Int :: a in ks ==> bor(e)[a];
+    repay forall a: Int :: a in ks ==> bor(e)[a]
     {!
       assert forall a: Int :: {slot(e, a)} a in ks ==> own(slot(e, a).Lns.value, false)
         requires own(slot(e, a).Lns.value, true)
         with {
-        slot(e, a).Lns.value := false;
+        slot(e, a).Lns.value := false
       }
     !}
     fold bor(e)[vm := { a: Int :: a in ks ? mc[a] : vm[a] },
-                gm := { a: Int :: a in ks ? mg[a] : gm[a] }];
-    fold forall a: Int :: {slot(e, a)} a in ks ==> access(e, a, mc[a], mg[a]);
+                gm := { a: Int :: a in ks ? mg[a] : gm[a] }]
+    fold forall a: Int :: {slot(e, a)} a in ks ==> access(e, a, mc[a], mg[a])
   }
 
   // The new values of the objects ks while their holder borrows them.
@@ -291,8 +291,8 @@ module Blocks[K: KindSchema, C: TxnClient] : AddrResource {
     assert forall a: Int :: {slot(e, a)} a in ks ==> held(e, a, mc1[a], mg1[a])
       requires held(e, a, mc[a], mg[a])
       with {
-      slot(e, a).Avs.value := mc1[a];
-      slot(e, a).Ags.value := mg1[a];
+      slot(e, a).Avs.value := mc1[a]
+      slot(e, a).Ags.value := mg1[a]
     }
   }
 
@@ -312,24 +312,24 @@ module Blocks[K: KindSchema, C: TxnClient] : AddrResource {
       requires crash(a) && own(slot(e, a).Avs.value, 0) &&
         (exists u: C.G :: own(slot(e, a).Ags.value, u)) && own(slot(e, a).Lns.value, false)
       with {
-      unfold crash(a)[ghost val v := v, ghost val g := g];
-      slot(e, a).Avs.value := v;
-      slot(e, a).Ags.value := g;
+      unfold crash(a)[ghost val v := v, ghost val g := g]
+      slot(e, a).Avs.value := v
+      slot(e, a).Ags.value := g
     }
-    ghost var vm: Map[Int, Int];
-    ghost var gm: Map[Int, C.G];
+    ghost var vm: Map[Int, Int]
+    ghost var gm: Map[Int, C.G]
     vm, gm :| forall a: Int :: {slot(e, a)} covered(a) ==>
-      own(slot(e, a).Avs.value, vm[a]) && own(slot(e, a).Ags.value, gm[a]);
+      own(slot(e, a).Avs.value, vm[a]) && own(slot(e, a).Ags.value, gm[a])
     assert forall a: Int :: {slot(e, a)} covered(a) ==>
       res(e, a) && contents(a, vm[a], gm[a]) && own(slot(e, a).Avs.value, vm[a], 0.5) &&
       own(slot(e, a).Ags.value, gm[a], 0.5) && own(slot(e, a).Lns.value, false, 0.5)
       requires own(slot(e, a).Avs.value, vm[a]) && own(slot(e, a).Ags.value, gm[a]) &&
         own(slot(e, a).Lns.value, false) && contents(a, vm[a], gm[a])
       with {
-      fold access(e, a, vm[a], gm[a]);
-      fold res(e, a);
+      fold access(e, a, vm[a], gm[a])
+      fold res(e, a)
     }
-    fold bor(e)[o := { a: Int :: false }, vm := vm, gm := gm];
+    fold bor(e)[o := { a: Int :: false }, vm := vm, gm := gm]
   }
 }
 
@@ -399,14 +399,14 @@ module Txn[K: KindSchema, C: TxnClient] {
     requires forall a: Int :: a in s ==> dpt(a, m[a])
     ensures durables(s, m)
   {
-    fold durables(s, m);
+    fold durables(s, m)
   }
 
   lemma durables_dpts(s: Set[Int], m: Map[Int, Int])
     requires durables(s, m)
     ensures forall a: Int :: a in s ==> dpt(a, m[a])
   {
-    unfold durables(s, m)[ghost val fm := fm];
+    unfold durables(s, m)[ghost val fm := fm]
     assert forall a: Int :: a in s ==> dpt(a, m[a])
       requires JrnlRes.halves(a, m[a], fm[a])
       with {
@@ -430,30 +430,30 @@ module Txn[K: KindSchema, C: TxnClient] {
       (forall a: Int :: covered(a) ==> B.crash(a))
     opens Circ.circ_inv(_), JWal.wal_inv(_), JWal.lock_inv(_), B.bor(_)
   {
-    var ol: Ref;
-    ol, w, c := Obj.mk_log();
-    l := ol;
+    var ol: Ref
+    ol, w, c := Obj.mk_log()
+    l := ol
     crash with {
-      crash from JWal.wal_inv(w)[WalSpec.wkey];
-      crash from Circ.circ_inv(c);
+      crash from JWal.wal_inv(w)[WalSpec.wkey]
+      crash from Circ.circ_inv(c)
     }
-    e := B.alloc();
-    B.make(e);
+    e := B.alloc()
+    B.make(e)
     crash with {
-      crash from JWal.wal_inv(w)[WalSpec.wkey];
-      crash from Circ.circ_inv(c);
-      crash from B.bor(e);
+      crash from JWal.wal_inv(w)[WalSpec.wkey]
+      crash from Circ.circ_inv(c)
+      crash from B.bor(e)
     }
-    val shs: Map[Int, Ref] := Locks.create(e);
-    sh := shs;
+    val shs: Map[Int, Ref] := Locks.create(e)
+    sh := shs
     assert forall i: Int, j: Int :: {sh[i], sh[j]}
-      0 <= i && i < j && j < Locks.nshards ==> sh[i] != sh[j];
-    p := new(log: ol, locks: shs, borrows: e);
-    fold log_inv(p, l, sh, e);
+      0 <= i && i < j && j < Locks.nshards ==> sh[i] != sh[j]
+    p := new(log: ol, locks: shs, borrows: e)
+    fold log_inv(p, l, sh, e)
     crash with {
-      crash from JWal.wal_inv(w)[WalSpec.wkey];
-      crash from Circ.circ_inv(c);
-      crash from B.bor(e);
+      crash from JWal.wal_inv(w)[WalSpec.wkey]
+      crash from Circ.circ_inv(c)
+      crash from B.bor(e)
     }
   }
 
@@ -463,19 +463,19 @@ module Txn[K: KindSchema, C: TxnClient] {
     requires log_inv(p, l, sh, e)
     ensures txn(t, l, sh, e, {}, { a: Int :: 0 }, { a: Int :: 0 }, mg)
   {
-    unfold log_inv(p, l, sh, e);
-    val lo: Ref := p.log;
-    fold log_inv(p, l, sh, e);
-    unfold log_inv(p, l, sh, e);
-    val shs: Map[Int, Ref] := p.locks;
-    fold log_inv(p, l, sh, e);
-    var op: Ref;
-    var vs: Ref;
-    op, vs := Jrnl.begin(lo);
-    t := new(buftxn: op, locks: shs, acquired: { a: Int :: false }, tborrows: e);
-    fold locks_rep(t, sh, e, {}, { a: Int :: 0 }, mg);
-    C.learn({}, { a: Int :: 0 }, mg);
-    fold jrnl_rep(t, l, {}, { a: Int :: 0 }, { a: Int :: 0 });
+    unfold log_inv(p, l, sh, e)
+    val lo: Ref := p.log
+    fold log_inv(p, l, sh, e)
+    unfold log_inv(p, l, sh, e)
+    val shs: Map[Int, Ref] := p.locks
+    fold log_inv(p, l, sh, e)
+    var op: Ref
+    var vs: Ref
+    op, vs := Jrnl.begin(lo)
+    t := new(buftxn: op, locks: shs, acquired: { a: Int :: false }, tborrows: e)
+    fold locks_rep(t, sh, e, {}, { a: Int :: 0 }, mg)
+    C.learn({}, { a: Int :: 0 }, mg)
+    fold jrnl_rep(t, l, {}, { a: Int :: 0 }, { a: Int :: 0 })
   }
 
   // Flush: flushes the object log.
@@ -483,10 +483,10 @@ module Txn[K: KindSchema, C: TxnClient] {
              implicit ghost e: Ref, implicit ghost w: Ref)
     requires log_inv(p, l, sh, e) && Obj.is_obj(l, w)
   {
-    unfold log_inv(p, l, sh, e);
-    val lo: Ref := p.log;
-    fold log_inv(p, l, sh, e);
-    val r: Bool := Obj.flush(lo, w);
+    unfold log_inv(p, l, sh, e)
+    val lo: Ref := p.log
+    fold log_inv(p, l, sh, e)
+    val r: Bool := Obj.flush(lo, w)
   }
 
   // NDirty: an upper bound on the size of the transaction, on which callers cannot rely.
@@ -496,10 +496,10 @@ module Txn[K: KindSchema, C: TxnClient] {
     requires jrnl_rep(t, l, s, mc, mm)
     ensures jrnl_rep(t, l, s, mc, mm)
   {
-    unfold jrnl_rep(t, l, s, mc, mm)[ghost val op := op, ghost val vs := vs];
-    val o: Ref := t.buftxn;
-    n := Jrnl.ndirty(o, l, vs, s, mc);
-    fold jrnl_rep(t, l, s, mc, mm);
+    unfold jrnl_rep(t, l, s, mc, mm)[ghost val op := op, ghost val vs := vs]
+    val o: Ref := t.buftxn
+    n := Jrnl.ndirty(o, l, vs, s, mc)
+    fold jrnl_rep(t, l, s, mc, mm)
   }
 
   // Acquire: locks a unless the transaction holds it, and lifts it with its value v.
@@ -514,28 +514,28 @@ module Txn[K: KindSchema, C: TxnClient] {
       ? v == mm[a] && mc1 == mc && mg1 == mg
       : mc1 == mc[a := v] && mg1 == mg[a := mg1[a]]
   {
-    unfold locks_rep(t, sh, e, s, mc, mg);
-    val h: Map[Int, Bool] := t.acquired;
+    unfold locks_rep(t, sh, e, s, mc, mg)
+    val h: Map[Int, Bool] := t.acquired
     if (h[a]) {
-      v := mm[a];
-      mc1 := mc;
-      mg1 := mg;
-      assert s ++ {a} == s;
-      assert mm[a := v] == mm;
-      fold locks_rep(t, sh, e, s ++ {a}, mc1, mg1);
+      v := mm[a]
+      mc1 := mc
+      mg1 := mg
+      assert s ++ {a} == s
+      assert mm[a := v] == mm
+      fold locks_rep(t, sh, e, s ++ {a}, mc1, mg1)
     } else {
-      val shs: Map[Int, Ref] := t.locks;
-      Locks.acquire(shs, a, e);
-      t.acquired := h[a := true];
-      unfold B.res(e, a)[v := v, ghost val g := g];
-      mc1 := mc[a := v];
-      mg1 := mg[a := g];
-      B.learn_facts(e, s ++ {a}, mc1, mg1);
-      fold locks_rep(t, sh, e, s ++ {a}, mc1, mg1);
-      unfold jrnl_rep(t, l, s, mc, mm)[ghost val op := op, ghost val vs := vs];
-      val o: Ref := t.buftxn;
-      lift(o, a, v);
-      fold jrnl_rep(t, l, s ++ {a}, mc1, mm[a := v]);
+      val shs: Map[Int, Ref] := t.locks
+      Locks.acquire(shs, a, e)
+      t.acquired := h[a := true]
+      unfold B.res(e, a)[v := v, ghost val g := g]
+      mc1 := mc[a := v]
+      mg1 := mg[a := g]
+      B.learn_facts(e, s ++ {a}, mc1, mg1)
+      fold locks_rep(t, sh, e, s ++ {a}, mc1, mg1)
+      unfold jrnl_rep(t, l, s, mc, mm)[ghost val op := op, ghost val vs := vs]
+      val o: Ref := t.buftxn
+      lift(o, a, v)
+      fold jrnl_rep(t, l, s ++ {a}, mc1, mm[a := v])
     }
   }
 
@@ -548,9 +548,9 @@ module Txn[K: KindSchema, C: TxnClient] {
     ensures txn(t, l, sh, e, s, mc, mm, mg) && C.tells(a, mc[a], mg[a])
     opens B.bor(_)
   {
-    unfold locks_rep(t, sh, e, s, mc, mg)[ghost val h := h];
-    B.peek(e, a, mc[a], mg[a]);
-    fold locks_rep(t, sh, e, s, mc, mg)[h := h];
+    unfold locks_rep(t, sh, e, s, mc, mg)[ghost val h := h]
+    B.peek(e, a, mc[a], mg[a])
+    fold locks_rep(t, sh, e, s, mc, mg)[h := h]
   }
 
   // ReadBuf of an object the transaction holds: a miss reads it under its borrow.
@@ -564,21 +564,21 @@ module Txn[K: KindSchema, C: TxnClient] {
     requires 0 <= off && off < nbits && sz == kind(blkno) && flat(blkno, off) in s
     ensures txn(t, l, sh, e, s, mc, mm, mg) && r == mm[flat(blkno, off)]
   {
-    ghost val a: Int := flat(blkno, off);
-    unfold locks_rep(t, sh, e, s, mc, mg);
-    B.lend_set(e, {a}, mc, mg);
-    unfold B.contents(a, mc[a], mg[a]);
-    unfold jrnl_rep(t, l, s, mc, mm)[ghost val op := op, ghost val vs := vs];
-    val o: Ref := t.buftxn;
+    ghost val a: Int := flat(blkno, off)
+    unfold locks_rep(t, sh, e, s, mc, mg)
+    B.lend_set(e, {a}, mc, mg)
+    unfold B.contents(a, mc[a], mg[a])
+    unfold jrnl_rep(t, l, s, mc, mm)[ghost val op := op, ghost val vs := vs]
+    val o: Ref := t.buftxn
     crash with {
-      fold B.contents(a, mc[a], mg[a]);
-      fold B.crash(a)[v := mc[a], g := mg[a]];
+      fold B.contents(a, mc[a], mg[a])
+      fold B.crash(a)[v := mc[a], g := mg[a]]
     }
-    r := Jrnl.read_buf(o, blkno, off, sz, l, vs, s, mc, mm[a], w);
-    fold jrnl_rep(t, l, s, mc, mm);
-    fold B.contents(a, mc[a], mg[a]);
-    B.repay_set(e, {a}, mc, mg);
-    fold locks_rep(t, sh, e, s, mc, mg);
+    r := Jrnl.read_buf(o, blkno, off, sz, l, vs, s, mc, mm[a], w)
+    fold jrnl_rep(t, l, s, mc, mm)
+    fold B.contents(a, mc[a], mg[a])
+    B.repay_set(e, {a}, mc, mg)
+    fold locks_rep(t, sh, e, s, mc, mg)
   }
 
   // ReadBuf of the object at blkno, off: its value in the transaction.
@@ -596,11 +596,11 @@ module Txn[K: KindSchema, C: TxnClient] {
       : mc1 == mc[flat(blkno, off) := r] &&
         mg1 == mg[flat(blkno, off) := mg1[flat(blkno, off)]]
   {
-    val a: Int := flat(blkno, off);
-    ghost var v: Int;
-    v, mc1, mg1 := acquire(t, a, l, sh, e, s, mc, mm, mg);
+    val a: Int := flat(blkno, off)
+    ghost var v: Int
+    v, mc1, mg1 := acquire(t, a, l, sh, e, s, mc, mm, mg)
     r := read_buf_no_acquire(t, blkno, off, sz, l, sh, e, s ++ {a}, mc1, mm[a := v], mg1,
-                             w);
+                             w)
   }
 
   // OverWrite of the object at blkno, off with the data x.
@@ -618,14 +618,14 @@ module Txn[K: KindSchema, C: TxnClient] {
       : mc1 == mc[flat(blkno, off) := mc1[flat(blkno, off)]] &&
         mg1 == mg[flat(blkno, off) := mg1[flat(blkno, off)]]
   {
-    val a: Int := flat(blkno, off);
-    ghost var v: Int;
-    v, mc1, mg1 := acquire(t, a, l, sh, e, s, mc, mm, mg);
-    ghost val s1: Set[Int] := s ++ {a};
-    unfold jrnl_rep(t, l, s1, mc1, mm[a := v])[ghost val op := op, ghost val vs := vs];
-    val o: Ref := t.buftxn;
-    Jrnl.overwrite(o, blkno, off, sz, x, l, vs, s1, mc1, v);
-    fold jrnl_rep(t, l, s1, mc1, mm[a := x]);
+    val a: Int := flat(blkno, off)
+    ghost var v: Int
+    v, mc1, mg1 := acquire(t, a, l, sh, e, s, mc, mm, mg)
+    ghost val s1: Set[Int] := s ++ {a}
+    unfold jrnl_rep(t, l, s1, mc1, mm[a := v])[ghost val op := op, ghost val vs := vs]
+    val o: Ref := t.buftxn
+    Jrnl.overwrite(o, blkno, off, sz, x, l, vs, s1, mc1, v)
+    fold jrnl_rep(t, l, s1, mc1, mm[a := x])
   }
 
   // ReadBufBit: a bit object's value r as a Bool.
@@ -644,10 +644,10 @@ module Txn[K: KindSchema, C: TxnClient] {
       : mc1 == mc[flat(blkno, off) := r] &&
         mg1 == mg[flat(blkno, off) := mg1[flat(blkno, off)]]
   {
-    var d: Int;
-    d, mc1, mg1 := read_buf(t, blkno, off, 1, l, sh, e, s, mc, mm, mg, w);
-    r := d;
-    b := d == 1;
+    var d: Int
+    d, mc1, mg1 := read_buf(t, blkno, off, 1, l, sh, e, s, mc, mm, mg, w)
+    r := d
+    b := d == 1
   }
 
   // OverWriteBit: a bit object's value x from a Bool.
@@ -665,9 +665,9 @@ module Txn[K: KindSchema, C: TxnClient] {
       : mc1 == mc[flat(blkno, off) := mc1[flat(blkno, off)]] &&
         mg1 == mg[flat(blkno, off) := mg1[flat(blkno, off)]]
   {
-    val d: Int := bit ? 1 : 0;
-    x := d;
-    mc1, mg1 := overwrite(t, blkno, off, 1, d, l, sh, e, s, mc, mm, mg);
+    val d: Int := bit ? 1 : 0
+    x := d
+    mc1, mg1 := overwrite(t, blkno, off, 1, d, l, sh, e, s, mc, mm, mg)
   }
 
   // Go's range over a map: whether keys of m remain to visit among rest, and one of them;
@@ -682,23 +682,23 @@ module Txn[K: KindSchema, C: TxnClient] {
                    implicit ghost mg: Map[Int, C.G])
     requires locks_rep(t, sh, e, s, mc, mg)
   {
-    unfold locks_rep(t, sh, e, s, mc, mg);
-    val shs: Map[Int, Ref] := t.locks;
-    val h: Map[Int, Bool] := t.acquired;
-    ghost var rest: Set[Int] := s;
-    var more: Bool;
-    var k: Int;
-    more, k := map_next(h, rest);
+    unfold locks_rep(t, sh, e, s, mc, mg)
+    val shs: Map[Int, Ref] := t.locks
+    val h: Map[Int, Bool] := t.acquired
+    ghost var rest: Set[Int] := s
+    var more: Bool
+    var k: Int
+    more, k := map_next(h, rest)
     while (more)
       invariant is_lockmap(sh, e) && shs == sh
       invariant more == !(rest == {}) && (more ==> k in rest)
       invariant forall a: Int :: {covered(a)} a in rest ==> covered(a)
       invariant forall a: Int :: {B.slot(e, a)} a in rest ==> access(e, a, mc[a], mg[a])
     {
-      fold B.res(e, k);
-      Locks.release(shs, k, e);
-      rest := rest -- {k};
-      more, k := map_next(h, rest);
+      fold B.res(e, k)
+      Locks.release(shs, k, e)
+      rest := rest -- {k}
+      more, k := map_next(h, rest)
     }
   }
 
@@ -717,9 +717,9 @@ module Txn[K: KindSchema, C: TxnClient] {
     requires forall a: Int :: a in s ==> C.ex(a, m[a]) && C.lent(a, m[a], mg[a])
     ensures forall a: Int :: a in s ==> B.crash(a)
   {
-    durables_dpts(s, m);
-    fold forall a: Int :: a in s ==> B.contents(a, m[a], mg[a]);
-    fold forall a: Int :: a in s ==> B.crash(a)[v := m[a], g := mg[a]];
+    durables_dpts(s, m)
+    fold forall a: Int :: a in s ==> B.contents(a, m[a], mg[a])
+    fold forall a: Int :: a in s ==> B.crash(a)[v := m[a], g := mg[a]]
   }
 
   // The borrowed resources of the objects s, opened and closed.
@@ -728,7 +728,7 @@ module Txn[K: KindSchema, C: TxnClient] {
     ensures forall a: Int :: a in s ==> dpt(a, m[a])
     ensures forall a: Int :: a in s ==> C.ex(a, m[a]) && C.lent(a, m[a], mg[a])
   {
-    unfold forall a: Int :: a in s ==> B.contents(a, m[a], mg[a]);
+    unfold forall a: Int :: a in s ==> B.contents(a, m[a], mg[a])
   }
 
   lemma close_contents(s: Set[Int], m: Map[Int, Int], mg: Map[Int, C.G])
@@ -736,7 +736,7 @@ module Txn[K: KindSchema, C: TxnClient] {
     requires forall a: Int :: a in s ==> C.ex(a, m[a]) && C.lent(a, m[a], mg[a])
     ensures forall a: Int :: a in s ==> B.contents(a, m[a], mg[a])
   {
-    fold forall a: Int :: a in s ==> B.contents(a, m[a], mg[a]);
+    fold forall a: Int :: a in s ==> B.contents(a, m[a], mg[a])
   }
 
   // commitNoRelease, for wait = true: the journal's CommitWait under the borrows of the
@@ -753,38 +753,38 @@ module Txn[K: KindSchema, C: TxnClient] {
     ensures ok ==> C.done(p, s, mc, mm, mg)
     opens Obj.is_obj(l, w), C.step(p, s, mc, mm, mg), B.bor(_)
   {
-    unfold locks_rep(t, sh, e, s, mc, mg);
-    B.lend_set(e, s, mc, mg);
-    open_contents(s, mc, mg);
-    unfold jrnl_rep(t, l, s, mc, mm)[ghost val op := op, ghost val vs := vs];
-    val o: Ref := t.buftxn;
-    dpts_durables(s, mc);
+    unfold locks_rep(t, sh, e, s, mc, mg)
+    B.lend_set(e, s, mc, mg)
+    open_contents(s, mc, mg)
+    unfold jrnl_rep(t, l, s, mc, mm)[ghost val op := op, ghost val vs := vs]
+    val o: Ref := t.buftxn
+    dpts_durables(s, mc)
     crash with {
-      unfold durables_either(s, mc, mm)[ghost val cc := c];
+      unfold durables_either(s, mc, mm)[ghost val cc := c]
       if (cc) {
-        fold durables(s, mm);
-        ghost var mg2: Map[Int, C.G];
-        mg2 := C.commit_step(p, s, mc, mm, mg);
-        durables_crash(s, mm, mg2);
+        fold durables(s, mm)
+        ghost var mg2: Map[Int, C.G]
+        mg2 := C.commit_step(p, s, mc, mm, mg)
+        durables_crash(s, mm, mg2)
       } else {
-        fold durables(s, mc);
-        durables_crash(s, mc, mg);
+        fold durables(s, mc)
+        durables_crash(s, mc, mg)
       }
     }
-    ok := Jrnl.commit_wait(o, wait, l, vs, s, mc, mm, w);
+    ok := Jrnl.commit_wait(o, wait, l, vs, s, mc, mm, w)
     if (ok) {
-      mc1 := mm;
-      mg1 := C.commit_step(p, s, mc, mm, mg);
-      durables_dpts(s, mm);
+      mc1 := mm
+      mg1 := C.commit_step(p, s, mc, mm, mg)
+      durables_dpts(s, mm)
     } else {
-      mc1 := mc;
-      mg1 := mg;
-      durables_dpts(s, mc);
+      mc1 := mc
+      mg1 := mg
+      durables_dpts(s, mc)
     }
-    close_contents(s, mc1, mg1);
-    B.set_held(e, s, mc, mg, mc1, mg1);
-    B.repay_set(e, s, mc1, mg1);
-    fold locks_rep(t, sh, e, s, mc1, mg1);
+    close_contents(s, mc1, mg1)
+    B.set_held(e, s, mc, mg, mc1, mg1)
+    B.repay_set(e, s, mc1, mg1)
+    fold locks_rep(t, sh, e, s, mc1, mg1)
   }
 
   // Commit: commitNoRelease, then ReleaseAll.
@@ -799,10 +799,10 @@ module Txn[K: KindSchema, C: TxnClient] {
     ensures ok ==> C.done(p, s, mc, mm, mg)
     opens Obj.is_obj(l, w), C.step(p, s, mc, mm, mg), B.bor(_), Locks.shard_inv(_, _, _)
   {
-    ghost var mc1: Map[Int, Int];
-    ghost var mg1: Map[Int, C.G];
-    ok, mc1, mg1 := commit_no_release(t, wait);
-    release_all(t, sh, e, s, mc1, mg1);
+    ghost var mc1: Map[Int, Int]
+    ghost var mg1: Map[Int, C.G]
+    ok, mc1, mg1 := commit_no_release(t, wait)
+    release_all(t, sh, e, s, mc1, mg1)
   }
 }
 
@@ -833,13 +833,13 @@ module Nats : TxnClient {
                     mg: Map[Int, G])
     returns (ghost mg1: Map[Int, G])
   {
-    mg1 := mg;
-    unfold step(p, s, mc, mm, mg);
-    unfold forall a: Int :: a in s ==> ex(a, mc[a]);
-    unfold forall a: Int :: a in s ==> lent(a, mc[a], mg[a]);
-    fold forall a: Int :: a in s ==> ex(a, mm[a]);
-    fold forall a: Int :: a in s ==> lent(a, mm[a], mg[a]);
-    fold done(p, s, mc, mm, mg);
+    mg1 := mg
+    unfold step(p, s, mc, mm, mg)
+    unfold forall a: Int :: a in s ==> ex(a, mc[a])
+    unfold forall a: Int :: a in s ==> lent(a, mc[a], mg[a])
+    fold forall a: Int :: a in s ==> ex(a, mm[a])
+    fold forall a: Int :: a in s ==> lent(a, mm[a], mg[a])
+    fold done(p, s, mc, mm, mg)
   }
 
   func facts(s: Set[Int], mc: Map[Int, Int], mg: Map[Int, G]) returns (r: Bool) {
@@ -858,8 +858,8 @@ module Nats : TxnClient {
   }
 
   lemma learn(s: Set[Int], mc: Map[Int, Int], mg: Map[Int, G]) {
-    unfold forall a: Int :: {mc[a]} a in s ==> lent(a, mc[a], mg[a]);
-    fold forall a: Int :: {mc[a]} a in s ==> lent(a, mc[a], mg[a]);
+    unfold forall a: Int :: {mc[a]} a in s ==> lent(a, mc[a], mg[a])
+    fold forall a: Int :: {mc[a]} a in s ==> lent(a, mc[a], mg[a])
   }
 }
 
@@ -885,40 +885,40 @@ module Bank[K: KindSchema] {
     opens T.log_inv(p, l, sh, e), Obj.is_obj(l, w), Nats.step, T.B.bor(_),
       T.Locks.shard_inv(_, _, _)
   {
-    val a: Int := flat(ab, ao);
-    val b: Int := flat(bb, bo);
-    var t: Ref;
-    ghost var g0: Map[Int, Int];
-    t, g0 := T.begin(p, l, sh, e);
-    ghost val m: Map[Int, Int] := { k: Int :: 0 };
-    ghost val s0: Set[Int] := {};
-    var ra: Int;
-    ghost var mc1: Map[Int, Int];
-    ghost var g1: Map[Int, Int];
-    ra, mc1, g1 := T.read_buf(t, ab, ao, kind(ab), l, sh, e, s0, m, m, g0, w);
-    ghost val s1: Set[Int] := s0 ++ {a};
-    var rb: Int;
-    ghost var mc2: Map[Int, Int];
-    ghost var g2: Map[Int, Int];
-    rb, mc2, g2 := T.read_buf(t, bb, bo, kind(bb), l, sh, e, s1, mc1, m[a := ra], g1, w);
-    ghost val s2: Set[Int] := s1 ++ {b};
-    ghost val m2: Map[Int, Int] := m[a := ra][b := rb];
+    val a: Int := flat(ab, ao)
+    val b: Int := flat(bb, bo)
+    var t: Ref
+    ghost var g0: Map[Int, Int]
+    t, g0 := T.begin(p, l, sh, e)
+    ghost val m: Map[Int, Int] := { k: Int :: 0 }
+    ghost val s0: Set[Int] := {}
+    var ra: Int
+    ghost var mc1: Map[Int, Int]
+    ghost var g1: Map[Int, Int]
+    ra, mc1, g1 := T.read_buf(t, ab, ao, kind(ab), l, sh, e, s0, m, m, g0, w)
+    ghost val s1: Set[Int] := s0 ++ {a}
+    var rb: Int
+    ghost var mc2: Map[Int, Int]
+    ghost var g2: Map[Int, Int]
+    rb, mc2, g2 := T.read_buf(t, bb, bo, kind(bb), l, sh, e, s1, mc1, m[a := ra], g1, w)
+    ghost val s2: Set[Int] := s1 ++ {b}
+    ghost val m2: Map[Int, Int] := m[a := ra][b := rb]
     if (ra < x || !fits(ra - x, a) || !fits(rb + x, b)) {
-      T.abort(t, l, sh, e, s2, mc2, m2, g2);
-      T.release_all(t, sh, e, s2, mc2, g2);
-      ok := false;
+      T.abort(t, l, sh, e, s2, mc2, m2, g2)
+      T.release_all(t, sh, e, s2, mc2, g2)
+      ok := false
     } else {
-      ghost var mc3: Map[Int, Int];
-      ghost var g3: Map[Int, Int];
-      mc3, g3 := T.overwrite(t, ab, ao, kind(ab), ra - x, l, sh, e, s2, mc2, m2, g2);
-      ghost var mc4: Map[Int, Int];
-      ghost var g4: Map[Int, Int];
+      ghost var mc3: Map[Int, Int]
+      ghost var g3: Map[Int, Int]
+      mc3, g3 := T.overwrite(t, ab, ao, kind(ab), ra - x, l, sh, e, s2, mc2, m2, g2)
+      ghost var mc4: Map[Int, Int]
+      ghost var g4: Map[Int, Int]
       mc4, g4 := T.overwrite(t, bb, bo, kind(bb), rb + x, l, sh, e, s2 ++ {a}, mc3,
-                             m2[a := ra - x], g3);
-      ghost val m4: Map[Int, Int] := m2[a := ra - x][b := rb + x];
-      ghost val s4: Set[Int] := (s2 ++ {a}) ++ {b};
-      fold Nats.step((), s4, mc4, m4, g4);
-      ok := T.commit(t, true, l, sh, e, s4, mc4, m4, g4, w);
+                             m2[a := ra - x], g3)
+      ghost val m4: Map[Int, Int] := m2[a := ra - x][b := rb + x]
+      ghost val s4: Set[Int] := (s2 ++ {a}) ++ {b}
+      fold Nats.step((), s4, mc4, m4, g4)
+      ok := T.commit(t, true, l, sh, e, s4, mc4, m4, g4, w)
     }
   }
 }

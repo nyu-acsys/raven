@@ -128,47 +128,47 @@ module Objs[K: KindSchema] : BlockObjects {
   }
 
   auto lemma obj_blk() {
-    reveal obj;
-    reveal blkof;
+    reveal obj
+    reveal blkof
   }
 
   auto lemma obj_kind() {
-    reveal obj;
-    reveal blkof;
+    reveal obj
+    reveal blkof
   }
 
   auto lemma obj_flat() {
-    reveal obj;
+    reveal obj
   }
 
   auto lemma blk_flat() {
-    reveal blkof;
+    reveal blkof
   }
 
   auto lemma get_fits() {
-    reveal get;
-    reveal fits;
+    reveal get
+    reveal fits
   }
 
   lemma put_same(b: Int, o: Int, v: Int)
     requires obj(o) && fits(v, o)
     ensures get(put(b, o, v), o) == v
   {
-    reveal obj;
-    reveal get;
-    reveal put;
-    reveal fits;
-    val k: Int := kind(o / nbits);
-    val off: Int := o % nbits;
-    IntBits.div_unique(v, IntBits.pow(k), 0, v);
-    assert v % IntBits.pow(k) == v;
+    reveal obj
+    reveal get
+    reveal put
+    reveal fits
+    val k: Int := kind(o / nbits)
+    val off: Int := o % nbits
+    IntBits.div_unique(v, IntBits.pow(k), 0, v)
+    assert v % IntBits.pow(k) == v
     if (k == nbits) {
-      IntBits.pow_zero();
-      assert off == 0;
-      assert get(v, o) == v;
+      IntBits.pow_zero()
+      assert off == 0
+      assert get(v, o) == v
     } else {
-      IntBits.get_put_same(b, off, k, v);
-      assert get(put(b, o, v), o) == IntBits.get(IntBits.put(b, off, k, v), off, k);
+      IntBits.get_put_same(b, off, k, v)
+      assert get(put(b, o, v), o) == IntBits.get(IntBits.put(b, off, k, v), off, k)
     }
   }
 
@@ -177,7 +177,7 @@ module Objs[K: KindSchema] : BlockObjects {
       obj(o) && fits(v, o) ==> get(put(b, o, v), o) == v
     with {
       if (obj(o) && fits(v, o)) {
-        put_same(b, o, v);
+        put_same(b, o, v)
       }
     }
   }
@@ -187,13 +187,13 @@ module Objs[K: KindSchema] : BlockObjects {
     requires 1 <= k && x % k == 0 && y % k == 0 && x < y
     ensures x + k <= y
   {
-    val a: Int := x / k;
-    val b: Int := y / k;
-    assert x == k * a && y == k * b;
+    val a: Int := x / k
+    val b: Int := y / k
+    assert x == k * a && y == k * b
     if (b <= a) {
-      IntBits.mul_le(b, a, k);
+      IntBits.mul_le(b, a, k)
     } else {
-      IntBits.mul_le(a + 1, b, k);
+      IntBits.mul_le(a + 1, b, k)
     }
   }
 
@@ -201,18 +201,18 @@ module Objs[K: KindSchema] : BlockObjects {
     requires obj(o) && obj(p) && o != p && blkof(o) == blkof(p)
     ensures get(put(b, o, v), p) == get(b, p)
   {
-    reveal obj;
-    reveal blkof;
-    reveal get;
-    reveal put;
-    val k: Int := kind(o / nbits);
-    val w: Int := v % IntBits.pow(k);
+    reveal obj
+    reveal blkof
+    reveal get
+    reveal put
+    val k: Int := kind(o / nbits)
+    val w: Int := v % IntBits.pow(k)
     if (o % nbits < p % nbits) {
-      apart(o % nbits, p % nbits, k);
-      IntBits.get_put_above(b, o % nbits, k, w, p % nbits);
+      apart(o % nbits, p % nbits, k)
+      IntBits.get_put_above(b, o % nbits, k, w, p % nbits)
     } else {
-      apart(p % nbits, o % nbits, k);
-      IntBits.get_put_below(b, o % nbits, k, w, p % nbits);
+      apart(p % nbits, o % nbits, k)
+      IntBits.get_put_below(b, o % nbits, k, w, p % nbits)
     }
   }
 
@@ -222,31 +222,31 @@ module Objs[K: KindSchema] : BlockObjects {
         get(put(b, o, v), p) == get(b, p)
     with {
       if (obj(o) && obj(p) && o != p && blkof(o) == blkof(p)) {
-        put_other(b, o, v, p);
+        put_other(b, o, v, p)
       }
     }
   }
 
   auto lemma get_zero() {
-    reveal get;
+    reveal get
   }
 
   auto lemma put_whole() {
-    reveal put;
-    reveal blkof;
+    reveal put
+    reveal blkof
   }
 
   lemma put_fits(b: Int, o: Int, v: Int)
     requires obj(o) && fits(v, o) && Disk.is_block(b)
     ensures Disk.is_block(put(b, o, v))
   {
-    reveal obj;
-    reveal put;
-    reveal fits;
-    val k: Int := kind(o / nbits);
-    IntBits.div_unique(v, IntBits.pow(k), 0, v);
+    reveal obj
+    reveal put
+    reveal fits
+    val k: Int := kind(o / nbits)
+    IntBits.div_unique(v, IntBits.pow(k), 0, v)
     if (k != nbits) {
-      IntBits.put_lt(b, o % nbits, k, v, nbits);
+      IntBits.put_lt(b, o % nbits, k, v, nbits)
     }
   }
 
@@ -255,20 +255,20 @@ module Objs[K: KindSchema] : BlockObjects {
       obj(o) && fits(v, o) && Disk.is_block(b) ==> Disk.is_block(put(b, o, v))
     with {
       if (obj(o) && fits(v, o) && Disk.is_block(b)) {
-        put_fits(b, o, v);
+        put_fits(b, o, v)
       }
     }
   }
 
   auto lemma whole_fits() {
-    reveal fits;
-    reveal blkof;
+    reveal fits
+    reveal blkof
   }
 
   auto lemma bit_fits() {
-    reveal fits;
-    reveal blkof;
-    IntBits.pow_zero();
-    IntBits.pow_step(1);
+    reveal fits
+    reveal blkof
+    IntBits.pow_zero()
+    IntBits.pow_step(1)
   }
 }

@@ -85,7 +85,7 @@ module FsTree {
       to_blkno(i, b, x) == to_blkno(i1, b, x)
     decreases x.off.ilevel
   {
-    if (x.off.ilevel > 0) { same_root(i, i1, b, idx_parent(x)); }
+    if (x.off.ilevel > 0) { same_root(i, i1, b, idx_parent(x)) }
   }
 
   // The index y is x or below it.
@@ -113,9 +113,9 @@ module FsTree {
     decreases y.off.ilevel
   {
     if (y.off.ilevel > 0) {
-      IndirectPos.parent_valid(mk_pos(0, y));
-      ghost val p: Idx := idx_parent(y);
-      link_below(i, b, b1, x, ib, bn, p);
+      IndirectPos.parent_valid(mk_pos(0, y))
+      ghost val p: Idx := idx_parent(y)
+      link_below(i, b, b1, x, ib, bn, p)
     }
   }
 
@@ -130,8 +130,8 @@ module FsTree {
     decreases y.off.ilevel
   {
     if (y.off.ilevel > 0) {
-      IndirectPos.parent_valid(mk_pos(0, y));
-      leaf_frame(i, b, b1, bn, idx_parent(y));
+      IndirectPos.parent_valid(mk_pos(0, y))
+      leaf_frame(i, b, b1, bn, idx_parent(y))
     }
   }
 
@@ -153,9 +153,9 @@ module FsTree {
     decreases y.off.ilevel
   {
     if (y.off.ilevel > 0) {
-      IndirectPos.parent_valid(mk_pos(0, y));
-      ghost val p: Idx := idx_parent(y);
-      unlink_below(i, b, b1, x, ib, p);
+      IndirectPos.parent_valid(mk_pos(0, y))
+      ghost val p: Idx := idx_parent(y)
+      unlink_below(i, b, b1, x, ib, p)
     }
   }
 
@@ -169,8 +169,8 @@ module FsTree {
     decreases y.off.ilevel
   {
     if (y.off.ilevel > 0) {
-      IndirectPos.parent_valid(mk_pos(0, y));
-      unlink_top(i, i1, b, k, idx_parent(y));
+      IndirectPos.parent_valid(mk_pos(0, y))
+      unlink_top(i, i1, b, k, idx_parent(y))
     }
   }
 
@@ -204,7 +204,7 @@ module FsTree {
       idx_valid(x) ==> to_blkno(Inodes.inode_zero, b, x) == 0
       with {
       if (idx_valid(x)) {
-        assert Inodes.inode_zero.blks[x.k] == 0;
+        assert Inodes.inode_zero.blks[x.k] == 0
       }
     }
   }
@@ -383,18 +383,18 @@ module FsHist {
     requires history(es, hs) && (has_root(last(hs)) ==> has_root(post))
     ensures history(es ++ {entry(Seq.length(hs) - 1, last(hs), post)}, hs ++ [post])
   {
-    ghost val hs1: Seq[Map[Int, V]] := hs ++ [post];
-    ghost val l: Int := Seq.length(hs);
-    assert hs1[l] == post;
+    ghost val hs1: Seq[Map[Int, V]] := hs ++ [post]
+    ghost val l: Int := Seq.length(hs)
+    assert hs1[l] == post
     assert forall i: Int, j: Int :: {has_root(hs1[i]), has_root(hs1[j])}
       0 <= i && i <= j && j < l + 1 && has_root(hs1[i]) ==> has_root(hs1[j])
       with {
       if (0 <= i && i <= j && j < l + 1 && has_root(hs1[i]) && i < l) {
-        assert hs1[i] == hs[i];
-        assert has_root(hs[i]) && has_root(hs[l - 1]);
+        assert hs1[i] == hs[i]
+        assert has_root(hs[i]) && has_root(hs[l - 1])
         if (j < l) {
-          assert hs1[j] == hs[j];
-          assert has_root(hs[j]);
+          assert hs1[j] == hs[j]
+          assert has_root(hs[j])
         }
       }
     }
@@ -428,9 +428,9 @@ module FsHist {
 
   inv hist_inv(q: Ref)
     crashes hist() with q.htok with {
-      ghost var m: Map[Int, V];
-      m :| hist_at(m);
-      fold hist()[m := m];
+      ghost var m: Map[Int, V]
+      m :| hist_at(m)
+      fold hist()[m := m]
     }
   {
     exists m: Map[Int, V], d: Int, m0: Map[Int, V] ::
@@ -448,9 +448,9 @@ module FsHist {
     ensures may(q, Option.none)
     opens hist_inv(q)
   {
-    unfold hist_inv(q)[ghost val d := d];
-    fpu(q, sh, Count.full(d), Count.comp(Count.full(1), Count.frag(1)));
-    fold hist_inv(q)[m := m, d := 1, m0 := m];
+    unfold hist_inv(q)[ghost val d := d]
+    fpu(q, sh, Count.full(d), Count.comp(Count.full(1), Count.frag(1)))
+    fold hist_inv(q)[m := m, d := 1, m0 := m]
   }
 
   // Each commit starts from the state that the previous one left.
@@ -459,11 +459,11 @@ module FsHist {
     ensures y.pre == x.post
     opens hist_inv(q)
   {
-    unfold hist_inv(q)[ghost val m := m, ghost val d := d, ghost val m0 := m0];
-    unfold hist_at(m)[ghost val es := es, ghost val hs := hs];
-    assert x in es && y in es;
-    fold hist_at(m)[es := es, hs := hs];
-    fold hist_inv(q)[m := m, d := d, m0 := m0];
+    unfold hist_inv(q)[ghost val m := m, ghost val d := d, ghost val m0 := m0]
+    unfold hist_at(m)[ghost val es := es, ghost val hs := hs]
+    assert x in es && y in es
+    fold hist_at(m)[es := es, hs := hs]
+    fold hist_inv(q)[m := m, d := d, m0 := m0]
   }
 
   // The root is a directory before and after a commit that is not one of the first k.
@@ -472,13 +472,13 @@ module FsHist {
     ensures has_root(x.pre) && has_root(x.post)
     opens hist_inv(q)
   {
-    unfold hist_inv(q)[ghost val m := m, ghost val d := d, ghost val m0 := m0];
-    unfold hist_at(m)[ghost val es := es, ghost val hs := hs];
-    assert x0 in es && x in es;
-    assert has_root(hs[x0.n + 1]);
-    assert has_root(hs[x.n]) && has_root(hs[x.n + 1]);
-    fold hist_at(m)[es := es, hs := hs];
-    fold hist_inv(q)[m := m, d := d, m0 := m0];
+    unfold hist_inv(q)[ghost val m := m, ghost val d := d, ghost val m0 := m0]
+    unfold hist_at(m)[ghost val es := es, ghost val hs := hs]
+    assert x0 in es && x in es
+    assert has_root(hs[x0.n + 1])
+    assert has_root(hs[x.n]) && has_root(hs[x.n + 1])
+    fold hist_at(m)[es := es, hs := hs]
+    fold hist_inv(q)[m := m, d := d, m0 := m0]
   }
 
   lemma since_0(q: Ref)
@@ -486,12 +486,12 @@ module FsHist {
     ensures since(0)
     opens hist_inv(q)
   {
-    unfold hist_inv(q)[ghost val m := m, ghost val d := d, ghost val m0 := m0];
-    unfold hist_at(m)[ghost val es := es, ghost val hs := hs];
+    unfold hist_inv(q)[ghost val m := m, ghost val d := d, ghost val m0 := m0]
+    unfold hist_at(m)[ghost val es := es, ghost val hs := hs]
     fpu(cell(0), cnt, Count.full(Seq.length(hs) - 1),
-      Count.comp(Count.full(Seq.length(hs) - 1), Count.frag(0)));
-    fold hist_at(m)[es := es, hs := hs];
-    fold hist_inv(q)[m := m, d := d, m0 := m0];
+      Count.comp(Count.full(Seq.length(hs) - 1), Count.frag(0)))
+    fold hist_at(m)[es := es, hs := hs]
+    fold hist_inv(q)[m := m, d := d, m0 := m0]
   }
 }
 
@@ -513,9 +513,9 @@ module BCells {
       own(vl(h, b).Hvs.value, FsHist.mk_v(FsState.inode_of(b, 0), { q: Int :: [] }, {}), 1.0) &&
       own(vl(h, b).H0s.value, FsHist.mk_v(FsState.inode_of(0, 0), { q: Int :: [] }, {}), 1.0)
   {
-    h := new(Hvs.unused: true, H0s.unused: true);
-    Hvs.alloc(h, { b: Int :: FsHist.mk_v(FsState.inode_of(b, 0), { q: Int :: [] }, {}) });
-    H0s.alloc(h, { b: Int :: FsHist.mk_v(FsState.inode_of(0, 0), { q: Int :: [] }, {}) });
+    h := new(Hvs.unused: true, H0s.unused: true)
+    Hvs.alloc(h, { b: Int :: FsHist.mk_v(FsState.inode_of(b, 0), { q: Int :: [] }, {}) })
+    H0s.alloc(h, { b: Int :: FsHist.mk_v(FsState.inode_of(0, 0), { q: Int :: [] }, {}) })
   }
 }
 
@@ -764,35 +764,35 @@ module BClient[O: InodeContent] : TxnClient {
   }
 
   lemma learn(s: Set[Int], mc: Map[Int, Int], mg: Map[Int, G]) {
-    unfold forall a: Int :: a in s ==> lent(a, mc[a], mg[a]);
-    unfold forall a: Int :: a in s ==> parts(a, mc[a], mg[a]);
-    unfold forall a: Int :: a in s && is_inode_obj(a) ==> d_ino(a, mg[a].tset, mg[a].tb);
+    unfold forall a: Int :: a in s ==> lent(a, mc[a], mg[a])
+    unfold forall a: Int :: a in s ==> parts(a, mc[a], mg[a])
+    unfold forall a: Int :: a in s && is_inode_obj(a) ==> d_ino(a, mg[a].tset, mg[a].tb)
     unfold forall a: Int :: a in s && is_data_obj(a) ==> d_dat(data_bn(a),
-      ObjBytes.obj_bytes(mc[a], a));
+      ObjBytes.obj_bytes(mc[a], a))
     unfold forall a: Int :: a in s && is_bit_obj(a) && mc[a] != 1 ==> d_bit(bit_bn(a),
-      mg[a].fd);
+      mg[a].fd)
     assert forall a: Int, b: Int :: {b in mg[a].tset, bit_in(s, b)}
-       ino_in(s, a) && b in mg[a].tset && bit_in(s, b) ==> mc[ba(b)] == 1;
+       ino_in(s, a) && b in mg[a].tset && bit_in(s, b) ==> mc[ba(b)] == 1
     assert forall a: Int, b: Int :: {b in mg[a].tset, dat_in(s, b)}
        ino_in(s, a) && b in mg[a].tset && dat_in(s, b) ==>
-         mg[a].tb[b] == data_at(mc, b);
+         mg[a].tb[b] == data_at(mc, b)
     assert forall b: Int :: {bit_in(s, b), dat_in(s, b)}
        bit_in(s, b) && mc[ba(b)] != 1 && dat_in(s, b) ==>
          mg[ba(b)].fd == data_at(mc, b)
       with {
       if (bit_in(s, b) && mc[ba(b)] != 1 && dat_in(s, b)) {
-        assert own(loc(b).bv, mg[ba(b)].fd, 2.0 / 3.0);
+        assert own(loc(b).bv, mg[ba(b)].fd, 2.0 / 3.0)
       }
     }
-    fold forall a: Int :: a in s && is_inode_obj(a) ==> d_ino(a, mg[a].tset, mg[a].tb);
+    fold forall a: Int :: a in s && is_inode_obj(a) ==> d_ino(a, mg[a].tset, mg[a].tb)
     fold forall a: Int :: a in s && is_data_obj(a) ==> d_dat(data_bn(a),
-      ObjBytes.obj_bytes(mc[a], a));
+      ObjBytes.obj_bytes(mc[a], a))
     fold forall a: Int :: a in s && is_bit_obj(a) && mc[a] != 1 ==> d_bit(bit_bn(a),
-      mg[a].fd);
-    fold forall a: Int :: a in s ==> parts(a, mc[a], mg[a]);
-    fold forall a: Int :: a in s ==> lent(a, mc[a], mg[a]);
+      mg[a].fd)
+    fold forall a: Int :: a in s ==> parts(a, mc[a], mg[a])
+    fold forall a: Int :: a in s ==> lent(a, mc[a], mg[a])
     assert agreed(s, mc, mg) with {
-      reveal agreed;
+      reveal agreed
     }
   }
 
@@ -806,11 +806,11 @@ module BClient[O: InodeContent] : TxnClient {
   }
 
   lemma check(a: Int, v: Int, g: G) {
-    unfold asks(a);
-    unfold lent(a, v, g);
-    unfold format(a, v);
-    fold format(a, v);
-    fold lent(a, v, g);
+    unfold asks(a)
+    unfold lent(a, v, g)
+    unfold format(a, v)
+    fold format(a, v)
+    fold lent(a, v, g)
   }
 
   // The durable parts of the used blocks: 2/3 of each at its committed contents.
@@ -821,8 +821,8 @@ module BClient[O: InodeContent] : TxnClient {
     ensures forall b: Int :: {loc(b)} used(c, b) ==> own(loc(b).bv, was(c, b), 2.0 / 3.0)
   {
     unfold forall b: Int :: {loc(b)} bit_in(c.s, b) && c.mc[ba(b)] != 1 ==> d_bit(b,
-      c.mg[ba(b)].fd);
-    unfold forall a: Int :: ino_in(c.s, a) ==> d_ino(a, c.mg[a].tset, c.mg[a].tb);
+      c.mg[ba(b)].fd)
+    unfold forall a: Int :: ino_in(c.s, a) ==> d_ino(a, c.mg[a].tset, c.mg[a].tb)
   }
 
   // The durable parts of the blocks after the commit: 2/3 of each used block, and 1/3 of
@@ -836,13 +836,13 @@ module BClient[O: InodeContent] : TxnClient {
     ensures forall b: Int :: {loc(b)} dat_in(c.s, b) ==>
       own(loc(b).bv, data_at(c.mm, b), 1.0 / 3.0)
   {
-    reveal rel;
+    reveal rel
     assert forall b: Int :: {loc(b)} dat_in(c.s, b) &&
       data_at(c.mm, b) != data_at(c.mc, b) ==>
       own(loc(b).bv, data_at(c.mm, b), 1.0)
       requires own(loc(b).bv, data_at(c.mc, b), 1.0)
       with {
-      loc(b).bv := data_at(c.mm, b);
+      loc(b).bv := data_at(c.mm, b)
     }
   }
 
@@ -856,8 +856,8 @@ module BClient[O: InodeContent] : TxnClient {
     requires forall b: Int :: bit_in(s, b) && mm[ba(b)] != 1 ==> d_bit(b, mg1[ba(b)].fd)
     ensures forall a: Int :: a in s ==> parts(a, mm[a], mg1[a])
   {
-    assert forall a: Int :: {a in s} a in s && is_inode_obj(a) ==> ino_in(s, a);
-    fold forall a: Int :: a in s ==> parts(a, mm[a], mg1[a]);
+    assert forall a: Int :: {a in s} a in s && is_inode_obj(a) ==> ino_in(s, a)
+    fold forall a: Int :: a in s ==> parts(a, mm[a], mg1[a])
   }
 
   // The durable parts of the blocks of the objects s, at the values mc and ghost values
@@ -869,8 +869,8 @@ module BClient[O: InodeContent] : TxnClient {
       own(loc(b).bv, data_at(mc, b), 1.0 / 3.0)
     ensures forall b: Int :: bit_in(s, b) && mc[ba(b)] != 1 ==> d_bit(b, mg[ba(b)].fd)
   {
-    unfold forall a: Int :: a in s ==> parts(a, mc[a], mg[a]);
-    unfold forall b: Int :: {loc(b)} dat_in(s, b) ==> d_dat(b, data_at(mc, b));
+    unfold forall a: Int :: a in s ==> parts(a, mc[a], mg[a])
+    unfold forall b: Int :: {loc(b)} dat_in(s, b) ==> d_dat(b, data_at(mc, b))
   }
 
   // The durable parts after the commit.
@@ -879,14 +879,14 @@ module BClient[O: InodeContent] : TxnClient {
     requires rel(c) && closed(c)
     ensures forall a: Int :: a in c.s ==> parts(a, c.mm[a], c.g1[a])
   {
-    unfold_lent(c.s, c.mc, c.mg);
-    gather_d(c);
-    write_d(c);
-    reveal rel;
-    fold forall b: Int :: bit_in(c.s, b) && c.mm[ba(b)] != 1 ==> d_bit(b, c.g1[ba(b)].fd);
-    fold forall b: Int :: dat_in(c.s, b) ==> d_dat(b, data_at(c.mm, b));
-    fold forall a: Int :: ino_in(c.s, a) ==> d_ino(a, c.g1[a].tset, c.g1[a].tb);
-    fold_lent(c.s, c.mm, c.g1);
+    unfold_lent(c.s, c.mc, c.mg)
+    gather_d(c)
+    write_d(c)
+    reveal rel
+    fold forall b: Int :: bit_in(c.s, b) && c.mm[ba(b)] != 1 ==> d_bit(b, c.g1[ba(b)].fd)
+    fold forall b: Int :: dat_in(c.s, b) ==> d_dat(b, data_at(c.mm, b))
+    fold forall a: Int :: ino_in(c.s, a) ==> d_ino(a, c.g1[a].tset, c.g1[a].tb)
+    fold_lent(c.s, c.mm, c.g1)
   }
 
   // The superblock's part after the commit.
@@ -896,14 +896,14 @@ module BClient[O: InodeContent] : TxnClient {
     ensures forall a: Int :: a in s ==> format(a, mm[a])
     ensures FsState.sup() in s && mm[FsState.sup()] != 0 ==> formatted()
   {
-    ghost val a0: Int := FsState.sup();
-    fold forall a: Int :: a in s && a != a0 ==> format(a, mm[a]);
+    ghost val a0: Int := FsState.sup()
+    fold forall a: Int :: a in s && a != a0 ==> format(a, mm[a])
     if (a0 in s) {
-      unfold format(a0, mc[a0]);
+      unfold format(a0, mc[a0])
       if (mc[a0] == 0 && mm[a0] != 0) {
-        fpu(cell(0), fm, Count.full(0), Count.full(1));
+        fpu(cell(0), fm, Count.full(0), Count.full(1))
       }
-      fold format(a0, mm[a0]);
+      fold format(a0, mm[a0])
     }
   }
 
@@ -917,48 +917,48 @@ module BClient[O: InodeContent] : TxnClient {
     ensures w is some ==> x.pre == w.value && own(q.top, x.post, 0.5)
     opens hist_inv(q)
   {
-    unfold forall a: Int :: {cell(a)} ino_in(c.s, a) ==> value(a, c.mc[a], c.mg[a]);
-    unfold hist_inv(q)[ghost val m := m, ghost val d := d, ghost val m0 := m0];
-    unfold hist_at(m)[ghost val es := es, ghost val hs := hs];
-    ghost val pre: Map[Int, V] := last(hs);
+    unfold forall a: Int :: {cell(a)} ino_in(c.s, a) ==> value(a, c.mc[a], c.mg[a])
+    unfold hist_inv(q)[ghost val m := m, ghost val d := d, ghost val m0 := m0]
+    unfold hist_at(m)[ghost val es := es, ghost val hs := hs]
+    ghost val pre: Map[Int, V] := last(hs)
     ghost val post: Map[Int, V] := { a: Int :: ino_in(c.s, a)
-      ? mk_v(inode_of(a, c.mm[a]), c.g1[a].tb, c.g1[a].tset) : pre[a] };
+      ? mk_v(inode_of(a, c.mm[a]), c.g1[a].tb, c.g1[a].tset) : pre[a] }
     assert forall a: Int :: {cell(a)} ino_in(c.s, a) ==>
       own(cell(a).fv, post[a], 1.0)
       requires own(cell(a).fv, pre[a], 1.0)
       with {
-      cell(a).fv := post[a];
+      cell(a).fv := post[a]
     }
-    x := entry(Seq.length(hs) - 1, pre, post);
-    ghost val es1: Set[Entry] := es ++ {x};
-    ghost val hs1: Seq[Map[Int, V]] := hs ++ [post];
-    extend(es, hs, post);
-    fpu(cell(0), log, Log.full(Entries.set(es)), Log.full(Entries.set(es1)));
-    fpu(cell(0), cnt, Count.full(x.n), Count.full(x.n + 1));
-    fold hist_at(post)[es := es1, hs := hs1];
+    x := entry(Seq.length(hs) - 1, pre, post)
+    ghost val es1: Set[Entry] := es ++ {x}
+    ghost val hs1: Seq[Map[Int, V]] := hs ++ [post]
+    extend(es, hs, post)
+    fpu(cell(0), log, Log.full(Entries.set(es)), Log.full(Entries.set(es1)))
+    fpu(cell(0), cnt, Count.full(x.n), Count.full(x.n + 1))
+    fold hist_at(post)[es := es1, hs := hs1]
     if (w is some) {
-      q.top := post;
-      fold hist_inv(q)[m := post, d := 0, m0 := post];
+      q.top := post
+      fold hist_inv(q)[m := post, d := 0, m0 := post]
     } else {
-      fold hist_inv(q)[m := post, d := d, m0 := m0];
+      fold hist_inv(q)[m := post, d := d, m0 := m0]
     }
-    fold forall a: Int :: a in c.s ==> value(a, c.mm[a], c.g1[a]);
+    fold forall a: Int :: a in c.s ==> value(a, c.mm[a], c.g1[a])
   }
 
   lemma commit_step(p: P, s: Set[Int], mc: Map[Int, Int], mm: Map[Int, Int],
                     mg: Map[Int, G])
     returns (ghost mg1: Map[Int, G])
   {
-    unfold step(p, s, mc, mm, mg);
-    mg1 := p.c.g1;
-    unfold forall a: Int :: a in s ==> lent(a, mc[a], mg[a]);
-    commit_d(p.c);
-    ghost var x: Entry;
-    x := publish(p.q, p.c, p.k, p.w);
-    commit_format(s, mc, mm);
-    fold forall a: Int :: a in s ==> lent(a, mm[a], mg1[a]);
-    fold forall a: Int :: a in s ==> ex(a, mm[a]);
-    fold done(p, s, mc, mm, mg);
+    unfold step(p, s, mc, mm, mg)
+    mg1 := p.c.g1
+    unfold forall a: Int :: a in s ==> lent(a, mc[a], mg[a])
+    commit_d(p.c)
+    ghost var x: Entry
+    x := publish(p.q, p.c, p.k, p.w)
+    commit_format(s, mc, mm)
+    fold forall a: Int :: a in s ==> lent(a, mm[a], mg1[a])
+    fold forall a: Int :: a in s ==> ex(a, mm[a])
+    fold done(p, s, mc, mm, mg)
   }
 
   // Steps of a transaction.
@@ -967,8 +967,8 @@ module BClient[O: InodeContent] : TxnClient {
     requires c.s == {}
     ensures rel(c)
   {
-    reveal rel;
-    reveal agreed;
+    reveal rel
+    reveal agreed
   }
 
   // The transaction locks the object a, of value v and ghost value g.
@@ -978,25 +978,25 @@ module BClient[O: InodeContent] : TxnClient {
     ensures rel(lock(c, a, v, g))
     ensures is_inode_obj(a) ==> tree_at(a, v, g.tb, g.tset)
   {
-    reveal rel;
-    reveal agreed;
-    objs();
-    ghost val c2: St := lock(c, a, v, g);
+    reveal rel
+    reveal agreed
+    objs()
+    ghost val c2: St := lock(c, a, v, g)
     assert forall b: Int :: {dat_in(c2.s, b)}
       dat_in(c2.s, b) ==> (dat_in(c.s, b)
         ? data_at(c2.mm, b) == data_at(c.mm, b) && data_at(c2.mc, b) == data_at(c.mc, b)
-        : data_at(c2.mm, b) == data_at(c2.mc, b));
+        : data_at(c2.mm, b) == data_at(c2.mc, b))
     assert forall b: Int :: {bit_in(c2.s, b)}
-      bit_in(c2.s, b) == (bit_in(c.s, b) || (blkno_ok(b) && ba(b) == a));
+      bit_in(c2.s, b) == (bit_in(c.s, b) || (blkno_ok(b) && ba(b) == a))
     // No held object owned the blocks of a.
     assert forall b: Int :: {b in g.tset} is_inode_obj(a) && b in g.tset ==> !used(c, b)
       with {
       if (is_inode_obj(a) && b in g.tset && used(c, b) && c.t[b] == -1) {
-        assert bit_in(c2.s, b);
+        assert bit_in(c2.s, b)
       }
     }
     assert forall b: Int :: {used(c, b)}
-      used(c, b) ==> used(c2, b) && was(c2, b) == was(c, b);
+      used(c, b) ==> used(c2, b) && was(c2, b) == was(c, b)
   }
 
   // The transaction writes x to the data block b of the inode o.
@@ -1004,8 +1004,8 @@ module BClient[O: InodeContent] : TxnClient {
     requires rel(c) && ino_in(c.s, o) && b in c.g1[o].tset && dat_in(c.s, b)
     ensures rel(wr_dat(c, o, b, x))
   {
-    reveal rel;
-    objs();
+    reveal rel
+    objs()
   }
 
   // The transaction writes x to the object o, an inode or the superblock.
@@ -1013,7 +1013,7 @@ module BClient[O: InodeContent] : TxnClient {
     requires rel(c) && !is_data_obj(o) && !is_bit_obj(o)
     ensures rel(wr_obj(c, o, x))
   {
-    reveal rel;
+    reveal rel
   }
 
   // The transaction allocates the clear block b to the inode o.
@@ -1021,17 +1021,17 @@ module BClient[O: InodeContent] : TxnClient {
     requires rel(c) && ino_in(c.s, o) && bit_in(c.s, b) && c.mm[ba(b)] != 1
     ensures rel(set_bit(c, o, b)) && !(b in c.g1[o].tset)
   {
-    reveal rel;
-    objs();
-    FsState.objs_apart(ba(b));
-    ghost val c2: St := set_bit(c, o, b);
+    reveal rel
+    objs()
+    FsState.objs_apart(ba(b))
+    ghost val c2: St := set_bit(c, o, b)
     assert forall q: Int :: {bit_in(c.s, q)}
-      bit_in(c.s, q) && q != b ==> c2.mm[ba(q)] == c.mm[ba(q)];
+      bit_in(c.s, q) && q != b ==> c2.mm[ba(q)] == c.mm[ba(q)]
     assert forall q: Int :: {dat_in(c.s, q)}
-      dat_in(c.s, q) ==> data_at(c2.mm, q) == data_at(c.mm, q);
-    assert forall q: Int :: {used(c2, q)} used(c2, q) == used(c, q);
-    assert forall q: Int :: {now(c2, q)} now(c2, q) == now(c, q);
-    assert forall a: Int :: {c2.g1[a]} a != o && a != ba(b) ==> c2.g1[a] == c.g1[a];
+      dat_in(c.s, q) ==> data_at(c2.mm, q) == data_at(c.mm, q)
+    assert forall q: Int :: {used(c2, q)} used(c2, q) == used(c, q)
+    assert forall q: Int :: {now(c2, q)} now(c2, q) == now(c, q)
+    assert forall a: Int :: {c2.g1[a]} a != o && a != ba(b) ==> c2.g1[a] == c.g1[a]
   }
 
   // The transaction releases the block b of the inode o.
@@ -1039,17 +1039,17 @@ module BClient[O: InodeContent] : TxnClient {
     requires rel(c) && ino_in(c.s, o) && b in c.g1[o].tset && bit_in(c.s, b)
     ensures rel(clr_bit(c, o, b))
   {
-    reveal rel;
-    objs();
-    FsState.objs_apart(ba(b));
-    ghost val c2: St := clr_bit(c, o, b);
+    reveal rel
+    objs()
+    FsState.objs_apart(ba(b))
+    ghost val c2: St := clr_bit(c, o, b)
     assert forall q: Int :: {bit_in(c.s, q)}
-      bit_in(c.s, q) && q != b ==> c2.mm[ba(q)] == c.mm[ba(q)];
+      bit_in(c.s, q) && q != b ==> c2.mm[ba(q)] == c.mm[ba(q)]
     assert forall q: Int :: {dat_in(c.s, q)}
-      dat_in(c.s, q) ==> data_at(c2.mm, q) == data_at(c.mm, q);
-    assert forall q: Int :: {used(c2, q)} used(c2, q) == used(c, q);
-    assert forall q: Int :: {now(c2, q)} now(c2, q) == now(c, q);
-    assert forall a: Int :: {c2.g1[a]} a != o && a != ba(b) ==> c2.g1[a] == c.g1[a];
+      dat_in(c.s, q) ==> data_at(c2.mm, q) == data_at(c.mm, q)
+    assert forall q: Int :: {used(c2, q)} used(c2, q) == used(c, q)
+    assert forall q: Int :: {now(c2, q)} now(c2, q) == now(c, q)
+    assert forall a: Int :: {c2.g1[a]} a != o && a != ba(b) ==> c2.g1[a] == c.g1[a]
   }
 
   // A held inode's data block that the transaction holds has its current contents.
@@ -1057,6 +1057,6 @@ module BClient[O: InodeContent] : TxnClient {
     requires rel(c) && ino_in(c.s, o) && b in c.g1[o].tset && dat_in(c.s, b)
     ensures c.g1[o].tb[b] == data_at(c.mm, b)
   {
-    reveal rel;
+    reveal rel
   }
 }
