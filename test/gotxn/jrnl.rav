@@ -1258,20 +1258,12 @@ module Obj[K: KindSchema] {
   }
 }
 
-// Families of ghost cells, one per object, allocated at once.
-module Views : Library.Type {
-  rep type T = Ref
-
-  module C = Library.Cells[Library.CountableRef]
-
-  inline func cell(v: T, a: Int) returns (r: Ref) { C.loc(v, a) }
-
-  ghost field ov: Int
-
-  free proc alloc()
-    returns (v: T)
-    ensures forall a: Int :: {cell(v, a)} own(cell(v, a).ov, 0)
+// The views of the objects by an operation: ghost cells named by a reference.
+module View : Library.GhostField {
+  module E : Library.Type { rep type T = Int }
 }
+
+module Views = Library.GhostFamily[View]
 
 // GoJournal's journal operations (jrnl.Op) with the lifting specification of Perennial's
 // sep_jrnl. A durable points-to dpt(a, v) is the holder's half of object a's value and
@@ -1292,7 +1284,6 @@ module Jrnl[K: KindSchema] {
   import JrnlRes.halves
   import Obj.is_obj
   import Views.cell
-  import Views.ov
 
   inline pred dpt(a: Int, v: Int) {
     obj(a) && (exists f: Int :: halves(a, v, f))
@@ -1329,14 +1320,14 @@ module Jrnl[K: KindSchema] {
     (exists c: Bool, fm: Map[Int, Int] :: durables_at(ds, c ? m1 : m0, fm))
   }
 
-  inline pred view(vs: Views.T, a: Int, v: Int) {
-    own(cell(vs, a).ov, v, 0.5)
+  inline pred view(vs: Ref, a: Int, v: Int) {
+    own(cell(vs, a).View.f, v, 0.5)
   }
 
   // An operation's log, views, and buffer map: the buffers b of the objects pr, of which
   // dd are dirty, listed in xa with their indices xi.
   field olog: Ref
-  field views: Views.T
+  field views: Ref
   field bufs: Map[Int, Int]
   field pres: Set[Int]
   field dirty: Set[Int]
@@ -1352,7 +1343,7 @@ module Jrnl[K: KindSchema] {
   }
 
   // The volatile state of an operation with lifted objects ds, whose durable values are m0.
-  pred op_rep(op: Ref, l: Ref, vs: Views.T, ds: Set[Int], m0: Map[Int, Int]) {
+  pred op_rep(op: Ref, l: Ref, vs: Ref, ds: Set[Int], m0: Map[Int, Int]) {
     exists b: Map[Int, Int], pr: Set[Int], dd: Set[Int], k: Int, xa: Map[Int, Int],
            xi: Map[Int, Int] ::
       own(op.olog, l) && own(op.views, vs) && own(op.bufs, b) && own(op.pres, pr) &&
@@ -1360,8 +1351,8 @@ module Jrnl[K: KindSchema] {
       pr subseteq ds && dd subseteq pr && dirty_list(dd, k, xa, xi) &&
       (forall a: Int :: {b[a]} a in pr && !(a in dd) ==> b[a] == m0[a]) &&
       (forall a: Int :: {b[a]} a in dd ==> fits(b[a], a)) &&
-      (forall a: Int :: {cell(vs, a)} a in ds ==> own(cell(vs, a).ov, a in dd ? b[a] : m0[a], 0.5)) &&
-      (forall a: Int :: {cell(vs, a)} obj(a) && !(a in ds) ==> own(cell(vs, a).ov, 0))
+      (forall a: Int :: {cell(vs, a)} a in ds ==> own(cell(vs, a).View.f, a in dd ? b[a] : m0[a], 0.5)) &&
+      (forall a: Int :: {cell(vs, a)} obj(a) && !(a in ds) ==> own(cell(vs, a).View.f, 0))
   }
 
   // Durable points-to back from a footprint of two objects.
@@ -1374,17 +1365,18 @@ module Jrnl[K: KindSchema] {
   }
 
   proc begin(l: Ref)
-    returns (op: Ref, vs: Views.T)
+    returns (op: Ref, vs: Ref)
     ensures op_rep(op, l, vs, {}, { a: Int :: 0 })
   {
-    vs := Views.alloc();
+    vs := new(Views.unused: true);
+    Views.alloc(vs, { a: Int :: 0 });
     op := new(olog: l, views: vs, bufs: { a: Int :: 0 }, pres: {}, dirty: {}, dk: 0,
               dxa: { i: Int :: 0 }, ddi: { a: Int :: -1 });
     fold op_rep(op, l, vs, {}, { a: Int :: 0 });
   }
 
   // NDirty: the number of dirty buffers, on which callers cannot rely.
-  proc ndirty(op: Ref, implicit ghost l: Ref, implicit ghost vs: Views.T,
+  proc ndirty(op: Ref, implicit ghost l: Ref, implicit ghost vs: Ref,
               implicit ghost ds: Set[Int], implicit ghost m0: Map[Int, Int])
     returns (n: Int)
     requires op_rep(op, l, vs, ds, m0)
@@ -1427,21 +1419,21 @@ module Jrnl[K: KindSchema] {
 
   // Lifting: a ghost step that adds a view of object a at its durable value v.
   proc lift(op: Ref, a: Int, ghost v: Int, implicit ghost l: Ref,
-            implicit ghost vs: Views.T, implicit ghost ds: Set[Int],
+            implicit ghost vs: Ref, implicit ghost ds: Set[Int],
             implicit ghost m0: Map[Int, Int])
     requires op_rep(op, l, vs, ds, m0) && obj(a) && !(a in ds)
     ensures op_rep(op, l, vs, ds ++ {a}, m0[a := v]) && view(vs, a, v)
   {
     unfold op_rep(op, l, vs, ds, m0);
-    val c: Views.T := op.views;
-    cell(c, a).ov := v;
+    val c: Ref := op.views;
+    cell(c, a).View.f := v;
     fold op_rep(op, l, vs, ds ++ {a}, m0[a := v]);
   }
 
   // ReadBuf of the object at blkno, off of size sz: the buffer, or the object loaded and
   // inserted.
   proc read_buf(op: Ref, blkno: Int, off: Int, sz: Int, implicit ghost l: Ref,
-                implicit ghost vs: Views.T, implicit ghost ds: Set[Int],
+                implicit ghost vs: Ref, implicit ghost ds: Set[Int],
                 implicit ghost m0: Map[Int, Int], implicit ghost v: Int, implicit ghost w: Ref)
     returns (r: Int)
     requires is_obj(l, w) && op_rep(op, l, vs, ds, m0) && 0 <= off && off < nbits
@@ -1492,7 +1484,7 @@ module Jrnl[K: KindSchema] {
   // OverWrite of the object at blkno, off of size sz with the data x: the buffer, new or
   // existing, gets the data and turns dirty.
   proc overwrite(op: Ref, blkno: Int, off: Int, sz: Int, x: Int, implicit ghost l: Ref,
-                 implicit ghost vs: Views.T, implicit ghost ds: Set[Int],
+                 implicit ghost vs: Ref, implicit ghost ds: Set[Int],
                  implicit ghost m0: Map[Int, Int], implicit ghost v: Int)
     requires op_rep(op, l, vs, ds, m0) && 0 <= off && off < nbits
     requires sz == kind(blkno) && fits(x, flat(blkno, off))
@@ -1508,8 +1500,8 @@ module Jrnl[K: KindSchema] {
       op.pres := pr ++ {a};
     }
     set_dirty(op, a);
-    val c: Views.T := op.views;
-    cell(c, a).ov := x;
+    val c: Ref := op.views;
+    cell(c, a).View.f := x;
     fold op_rep(op, l, vs, ds, m0);
   }
   // A crash during the obj log's CommitWait: its transaction's objects, the dirty ones,
@@ -1539,7 +1531,7 @@ module Jrnl[K: KindSchema] {
 
   // CommitWait, for wait = true: DirtyBufs, and the obj log's CommitWait, which installs
   // the views m1 atomically.
-  proc commit_wait(op: Ref, wait: Bool, implicit ghost l: Ref, implicit ghost vs: Views.T,
+  proc commit_wait(op: Ref, wait: Bool, implicit ghost l: Ref, implicit ghost vs: Ref,
                    implicit ghost ds: Set[Int], implicit ghost m0: Map[Int, Int],
                    implicit ghost m1: Map[Int, Int], implicit ghost w: Ref)
     returns (ok: Bool)
@@ -1554,7 +1546,7 @@ module Jrnl[K: KindSchema] {
     // The views agree with the buffers.
     assert forall a: Int :: {m1[a]} a in ds ==> m1[a] == (a in dd ? b[a] : m0[a]) with {
       if (a in ds) {
-        assert own(cell(vs, a).ov, m1[a], 0.5);
+        assert own(cell(vs, a).View.f, m1[a], 0.5);
       }
     }
     val k: Int := op.dk;
@@ -1594,7 +1586,7 @@ module Jrnl[K: KindSchema] {
   }
 
   // A ghost step: the operation is dropped.
-  proc abort(op: Ref, implicit ghost l: Ref, implicit ghost vs: Views.T,
+  proc abort(op: Ref, implicit ghost l: Ref, implicit ghost vs: Ref,
              implicit ghost ds: Set[Int], implicit ghost m0: Map[Int, Int])
     requires op_rep(op, l, vs, ds, m0)
   {
@@ -1637,7 +1629,7 @@ module Transfer[K: KindSchema] {
     val a: Int := flat(ab, ao);
     val b: Int := flat(bb, bo);
     var op: Ref;
-    var vs: Views.T;
+    var vs: Ref;
     op, vs := begin(l);
     ghost val m: Map[Int, Int] := { k: Int :: 0 };
     lift(op, a, va);

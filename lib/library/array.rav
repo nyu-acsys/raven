@@ -12,6 +12,30 @@ module Cells[A: Library.Countable] {
     ensures forall a: A, i: Int :: {loc(a, i)} first(loc(a, i)) == a && second(loc(a, i)) == i
 }
 
+// A single ghost field, supplied by the client. Implementors inherit f, so each has a
+// field of its own.
+interface GhostField {
+  module E : Library.Type
+  ghost field f: E
+}
+
+// Families of ghost cells, one per integer, named by references. A client allocates a
+// name e with `new`, together with the right to allocate its family.
+module GhostFamily[F: GhostField] {
+  module C = Cells[Library.CountableRef]
+
+  // The cell at index i of the family e, the same for all fields.
+  inline func cell(e: Ref, i: Int) returns (r: Ref) { C.loc(e, i) }
+
+  // The right to allocate the cells of a family's name, once.
+  ghost field unused: Bool
+
+  // Allocates the cells of e, with the values m.
+  free lemma alloc(e: Ref, m: Map[Int, F.E])
+    requires own(e.unused, true)
+    ensures forall i: Int :: {cell(e, i)} own(cell(e, i).F.f, m[i])
+}
+
 // Arrays of heap cells, addressed by Cells; the allocation of an array is axiomatized.
 module Array[E: Library.Type] : Library.Type {
   free rep type T

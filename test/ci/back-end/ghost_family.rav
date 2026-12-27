@@ -1,0 +1,48 @@
+// Families of ghost cells: one name can have a family for each of several fields.
+
+module Count : Library.GhostField {
+  module E : Library.Type { rep type T = Int }
+}
+
+module Flag : Library.GhostField {
+  module E : Library.Type { rep type T = Bool }
+}
+
+module Counts = Library.GhostFamily[Count]
+module Flags = Library.GhostFamily[Flag]
+import Counts.cell
+
+pred cells(e: Ref, m: Map[Int, Int]) {
+  forall i: Int :: {cell(e, i)} own(cell(e, i).Count.f, m[i]) && own(cell(e, i).Flag.f, false)
+}
+
+proc make()
+  returns (e: Ref)
+  ensures cells(e, { i: Int :: i })
+{
+  e := new(Counts.unused: true, Flags.unused: true);
+  Counts.alloc(e, { i: Int :: i });
+  Flags.alloc(e, { i: Int :: false });
+  fold cells(e, { i: Int :: i });
+}
+
+lemma set(e: Ref, i: Int, v: Int, implicit ghost m: Map[Int, Int])
+  requires cells(e, m)
+  ensures cells(e, m[i := v])
+{
+  unfold cells(e, m);
+  cell(e, i).Count.f := v;
+  fold cells(e, m[i := v]);
+}
+
+// Different names have different cells.
+lemma distinct(e: Ref, d: Ref, m: Map[Int, Int], n: Map[Int, Int])
+  requires cells(e, m) && cells(d, n)
+  ensures cells(e, m) && cells(d, n) && e != d
+{
+  unfold cells(e, m);
+  unfold cells(d, n);
+  assert own(cell(e, 0).Count.f, m[0]) && own(cell(d, 0).Count.f, n[0]);
+  fold cells(e, m);
+  fold cells(d, n);
+}

@@ -1,0 +1,17 @@
+// The cells of a name can be allocated only once.
+
+module Count : Library.GhostField {
+  module E : Library.Type { rep type T = Int }
+}
+
+module Counts = Library.GhostFamily[Count]
+
+proc twice() {
+  val e: Ref := new(Counts.unused: true);
+  Counts.alloc(e, { i: Int :: 0 });
+  Counts.alloc(e, { i: Int :: 0 });
+}
+
+proc unnamed(e: Ref) {
+  Counts.alloc(e, { i: Int :: 0 });
+}

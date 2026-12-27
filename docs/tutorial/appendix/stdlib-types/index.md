@@ -190,6 +190,27 @@ Instantiate it yourself for a family of cells that carries fields of your own. `
 does so for `()` and `Ref`, e.g. in `Cells[Library.CountableUnit]` and
 `Cells[Library.CountableRef]`.
 
+Cells for ghost state can be allocated all at once, one for every integer. Declare the field in a
+module implementing `Library.GhostField`, as `Library.GhostFamily[F]` takes a field `F`:
+
+```raven
+module Count : Library.GhostField {
+  module E : Library.Type { rep type T = Int }
+}
+module Counts = Library.GhostFamily[Count]
+
+proc make()
+  returns (e: Ref)
+  ensures forall i: Int :: {Counts.cell(e, i)} own(Counts.cell(e, i).Count.f, 0)
+{
+  e := new(Counts.unused: true);
+  Counts.alloc(e, { i: Int :: 0 });
+}
+```
+
+`new` creates a reference that names the family, with the right `unused` to allocate its cells,
+which `alloc` uses up. The same reference can name families of several fields.
+
 You access entries by indexing, as with maps. `x := a[i]` reads the entry at index `i`,
 `a[i] := v` writes it, and `own(a[i], v)` owns it. These are short for `x := loc(a, i).value`,
 `loc(a, i).value := v`, and `own(loc(a, i).value, v)`. The atomic operations of
