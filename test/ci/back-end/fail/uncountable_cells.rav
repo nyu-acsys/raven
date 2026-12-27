@@ -1,0 +1,9 @@
+// A type with more values than there are cells has no injective numbering.
+
+module Uncountable : Library.Countable {
+  rep type T = Map[Ref, Bool]
+
+  func code(m: T) returns (n: Int) { 0 }
+}
+
+module C = Library.Cells[Uncountable]

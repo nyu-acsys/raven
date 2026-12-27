@@ -216,7 +216,7 @@ module Alloc[R: AllocResource] {
 
 // A client: a ghost cell per number.
 module NumCells : AllocResource {
-  module C = Library.Cells[()]
+  module C = Library.Cells[Library.CountableUnit]
 
   inline func cell(n: Int) returns (r: Ref) { C.loc((), n) }
 

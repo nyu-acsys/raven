@@ -81,7 +81,7 @@ module Blocks[K: KindSchema, C: TxnClient] : AddrResource {
 
   // The ghost state of the borrows e: by object, the committed value, the client's ghost
   // value, and whether the borrow is lent; the lent flags, and the creator's token.
-  module Slots = Library.Cells[Ref]
+  module Slots = Library.Cells[Library.CountableRef]
 
   inline func slot(e: Ref, a: Int) returns (r: Ref) {
     Slots.loc(e, a)

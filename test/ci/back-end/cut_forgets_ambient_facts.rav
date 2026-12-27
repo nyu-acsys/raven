@@ -2,8 +2,8 @@
 // be conditioned on them: here, on the precondition about si.
 
 module K : Library.Type {
-  free rep type T
-  module C = Library.Cells[T]
+  rep type T = Ref
+  module C = Library.Cells[Library.CountableRef]
 }
 
 field f: Int

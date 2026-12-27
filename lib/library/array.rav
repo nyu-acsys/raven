@@ -1,6 +1,7 @@
 // Heap cells addressed by a value of A and an index. A `Ref` cannot be constructed in
-// Raven, so the addressing is axiomatized: distinct addresses have distinct cells.
-module Cells[A: Library.Type] {
+// Raven, so the addressing is axiomatized: distinct addresses have distinct cells. There
+// are only countably many cells, so A must be countable.
+module Cells[A: Library.Countable] {
   free func loc(a: A, i: Int) returns (r: Ref)
 
   // Left inverses of loc.
@@ -15,7 +16,17 @@ module Cells[A: Library.Type] {
 module Array[E: Library.Type] : Library.Type {
   free rep type T
 
-  module C = Cells[T]
+  // Like references, arrays are countable.
+  module Key : Library.Countable {
+    rep type T = Array.T
+
+    free func code(x: T) returns (n: Int)
+
+    free axiom code_injective()
+      ensures forall x: T, y: T :: {code(x), code(y)} code(x) == code(y) ==> x == y
+  }
+
+  module C = Cells[Key]
 
   // The cell holding the entry at index i of array a.
   inline func loc(a: T, i: Int) returns (r: Ref) { C.loc(a, i) }

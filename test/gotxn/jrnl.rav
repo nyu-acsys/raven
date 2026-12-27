@@ -1260,9 +1260,9 @@ module Obj[K: KindSchema] {
 
 // Families of ghost cells, one per object, allocated at once.
 module Views : Library.Type {
-  free rep type T
+  rep type T = Ref
 
-  module C = Library.Cells[T]
+  module C = Library.Cells[Library.CountableRef]
 
   inline func cell(v: T, a: Int) returns (r: Ref) { C.loc(v, a) }
 

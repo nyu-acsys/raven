@@ -1,0 +1,14 @@
+// Cells are addressed by countable types only: by Cantor's argument, distinct cells for
+// all values of Map[Ref, Bool] would be inconsistent.
+
+module Flags : Library.Countable {
+  rep type T = Bool
+
+  func code(b: T) returns (n: Int) { b ? 1 : 0 }
+}
+
+module C = Library.Cells[Flags]
+
+lemma distinct(i: Int)
+  ensures C.loc(true, i) != C.loc(false, i)
+{}

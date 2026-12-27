@@ -3,7 +3,7 @@
 include "int_bits.rav"
 
 module Disk {
-  module C = Library.Cells[()]
+  module C = Library.Cells[Library.CountableUnit]
 
   // One durable location per address.
   inline func loc(a: Int) returns (r: Ref) { C.loc((), a) }

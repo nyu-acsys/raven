@@ -49,7 +49,9 @@ free auto axiom all_diff()
 `s`/`i` that produced it. That's what lets Raven conclude `loc(s, i) != loc(s, j)` whenever `i !=
 j`. This is exactly the fact needed for "own `n` different cells at once" to make sense. Like the
 library's `alloc`, which creates an array, the axiom is part of Raven's trusted base, stated once
-rather than anew in every proof that needs it.
+rather than anew in every proof that needs it. It would be inconsistent if `A` had more values
+than there are cells, as `Map[Ref, Bool]` does, so `A` must implement `Library.Countable`: an
+injective function `code` numbers its values.
 
 Why not allocate `n` cells one at a time with `new` and keep them in a `Map[Int, Ref]` instead?
 Proving injectivity for a family of locations built up incrementally is a considerably harder

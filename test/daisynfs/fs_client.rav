@@ -37,7 +37,7 @@ module FsView {
 
 // One durable ghost location per block number, with the block's ghost value.
 module FsGhost {
-  module C = Library.Cells[()]
+  module C = Library.Cells[Library.CountableUnit]
 
   inline func loc(bn: Int) returns (r: Ref) { C.loc((), bn) }
 
@@ -317,7 +317,7 @@ module FsHist {
     case entry(n: Int, pre: Map[Int, V], post: Map[Int, V])
   }
 
-  module C = Library.Cells[()]
+  module C = Library.Cells[Library.CountableUnit]
   module Entries = Library.SetRA[Entry]
   module Log = Library.Auth[Entries]
   module Count = Library.Auth[Library.MaxNat]
@@ -497,7 +497,7 @@ module FsHist {
 
 // A transaction's views, keyed by its own reference.
 module BCells {
-  module C = Library.Cells[Ref]
+  module C = Library.Cells[Library.CountableRef]
 
   inline func vl(h: Ref, a: Int) returns (r: Ref) { C.loc(h, a) }
 

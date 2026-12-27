@@ -968,3 +968,27 @@ import Seq._[_..]
 import Seq.in
 import Seq._[_:=_]
 import Seq._[_]
+
+// Types with countably many values: an injective function numbers them.
+interface Countable : Type {
+  func code(x: T) returns (n: Int)
+
+  axiom code_injective()
+    ensures forall x: T, y: T :: {code(x), code(y)} code(x) == code(y) ==> x == y
+}
+
+module CountableUnit : Countable {
+  rep type T = ()
+
+  func code(x: T) returns (n: Int) { 0 }
+}
+
+// References are countable, but have no numbering in Raven, so it is axiomatized.
+module CountableRef : Countable {
+  rep type T = Ref
+
+  free func code(x: T) returns (n: Int)
+
+  free axiom code_injective()
+    ensures forall x: T, y: T :: {code(x), code(y)} code(x) == code(y) ==> x == y
+}
