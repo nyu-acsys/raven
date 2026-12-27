@@ -1259,9 +1259,7 @@ module Obj[K: KindSchema] {
 }
 
 // The views of the objects by an operation: ghost cells named by a reference.
-module View : Library.GhostField {
-  module E : Library.Type { rep type T = Int }
-}
+module View : Library.Type { rep type T = Int }
 
 module Views = Library.GhostFamily[View]
 
@@ -1321,7 +1319,7 @@ module Jrnl[K: KindSchema] {
   }
 
   inline pred view(vs: Ref, a: Int, v: Int) {
-    own(cell(vs, a).View.f, v, 0.5)
+    own(cell(vs, a).Views.value, v, 0.5)
   }
 
   // An operation's log, views, and buffer map: the buffers b of the objects pr, of which
@@ -1351,8 +1349,8 @@ module Jrnl[K: KindSchema] {
       pr subseteq ds && dd subseteq pr && dirty_list(dd, k, xa, xi) &&
       (forall a: Int :: {b[a]} a in pr && !(a in dd) ==> b[a] == m0[a]) &&
       (forall a: Int :: {b[a]} a in dd ==> fits(b[a], a)) &&
-      (forall a: Int :: {cell(vs, a)} a in ds ==> own(cell(vs, a).View.f, a in dd ? b[a] : m0[a], 0.5)) &&
-      (forall a: Int :: {cell(vs, a)} obj(a) && !(a in ds) ==> own(cell(vs, a).View.f, 0))
+      (forall a: Int :: {cell(vs, a)} a in ds ==> own(cell(vs, a).Views.value, a in dd ? b[a] : m0[a], 0.5)) &&
+      (forall a: Int :: {cell(vs, a)} obj(a) && !(a in ds) ==> own(cell(vs, a).Views.value, 0))
   }
 
   // Durable points-to back from a footprint of two objects.
@@ -1426,7 +1424,7 @@ module Jrnl[K: KindSchema] {
   {
     unfold op_rep(op, l, vs, ds, m0);
     val c: Ref := op.views;
-    cell(c, a).View.f := v;
+    cell(c, a).Views.value := v;
     fold op_rep(op, l, vs, ds ++ {a}, m0[a := v]);
   }
 
@@ -1501,7 +1499,7 @@ module Jrnl[K: KindSchema] {
     }
     set_dirty(op, a);
     val c: Ref := op.views;
-    cell(c, a).View.f := x;
+    cell(c, a).Views.value := x;
     fold op_rep(op, l, vs, ds, m0);
   }
   // A crash during the obj log's CommitWait: its transaction's objects, the dirty ones,
@@ -1546,7 +1544,7 @@ module Jrnl[K: KindSchema] {
     // The views agree with the buffers.
     assert forall a: Int :: {m1[a]} a in ds ==> m1[a] == (a in dd ? b[a] : m0[a]) with {
       if (a in ds) {
-        assert own(cell(vs, a).View.f, m1[a], 0.5);
+        assert own(cell(vs, a).Views.value, m1[a], 0.5);
       }
     }
     val k: Int := op.dk;

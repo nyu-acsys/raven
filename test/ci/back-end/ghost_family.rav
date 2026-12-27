@@ -1,19 +1,15 @@
 // Families of ghost cells: one name can have a family for each of several fields.
 
-module Count : Library.GhostField {
-  module E : Library.Type { rep type T = Int }
-}
+module Count : Library.Type { rep type T = Int }
 
-module Flag : Library.GhostField {
-  module E : Library.Type { rep type T = Bool }
-}
+module Flag : Library.Type { rep type T = Bool }
 
 module Counts = Library.GhostFamily[Count]
 module Flags = Library.GhostFamily[Flag]
 import Counts.cell
 
 pred cells(e: Ref, m: Map[Int, Int]) {
-  forall i: Int :: {cell(e, i)} own(cell(e, i).Count.f, m[i]) && own(cell(e, i).Flag.f, false)
+  forall i: Int :: {cell(e, i)} own(cell(e, i).Counts.value, m[i]) && own(cell(e, i).Flags.value, false)
 }
 
 proc make()
@@ -31,7 +27,7 @@ lemma set(e: Ref, i: Int, v: Int, implicit ghost m: Map[Int, Int])
   ensures cells(e, m[i := v])
 {
   unfold cells(e, m);
-  cell(e, i).Count.f := v;
+  cell(e, i).Counts.value := v;
   fold cells(e, m[i := v]);
 }
 
@@ -42,7 +38,7 @@ lemma distinct(e: Ref, d: Ref, m: Map[Int, Int], n: Map[Int, Int])
 {
   unfold cells(e, m);
   unfold cells(d, n);
-  assert own(cell(e, 0).Count.f, m[0]) && own(cell(d, 0).Count.f, n[0]);
+  assert own(cell(e, 0).Counts.value, m[0]) && own(cell(d, 0).Counts.value, n[0]);
   fold cells(e, m);
   fold cells(d, n);
 }

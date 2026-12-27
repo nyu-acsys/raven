@@ -41,8 +41,8 @@ module InodeFs[O: InodeContent] {
   import J.is_jrnl
   import J.id
   import BCells.vl
-  import BCells.Hv
-  import BCells.H0
+  import BCells.Hvs
+  import BCells.H0s
   import BClient.G
   import BClient.rel
   import BClient.St
@@ -75,7 +75,7 @@ module InodeFs[O: InodeContent] {
   // The views of the inodes: half of each opened one, of those in o.
   inline pred views(h: Ref, o: Set[Int], mm: Map[Int, Int], g1: Map[Int, G]) {
     forall a: Int :: {vl(h, a)} is_inode_obj(a) ==>
-      own(vl(h, a).Hv.f, mk_v(inode_of(a, mm[a]), g1[a].tb, g1[a].tset),
+      own(vl(h, a).Hvs.value, mk_v(inode_of(a, mm[a]), g1[a].tb, g1[a].tset),
           a in o ? 0.5 : 1.0)
   }
 
@@ -86,14 +86,14 @@ module InodeFs[O: InodeContent] {
 
   inline pred founds(h: Ref, o: Set[Int], t: TS) {
     forall a: Int :: {vl(h, a)} is_inode_obj(a) ==>
-      own(vl(h, a).H0.f,
+      own(vl(h, a).H0s.value,
           a in o ? found_at(t, a) : mk_v(inode_of(0, 0), { q: Int :: [] }, {}),
           a in o ? 0.5 : 1.0)
   }
 
   // The transaction with views h found v at the inode ino.
   pred found(h: Ref, ino: Int, v: V) {
-    ino_ok(ino) && own(vl(h, inode_id(ino)).H0.f, v, 0.5)
+    ino_ok(ino) && own(vl(h, inode_id(ino)).H0s.value, v, 0.5)
   }
 
   // The value v of the inode object a is a valid inode's encoding.
@@ -114,7 +114,7 @@ module InodeFs[O: InodeContent] {
   // The open inode ino of the transaction with views h: its value iv in the journal, and
   // the contents bm of the blocks us it owns.
   pred held(h: Ref, ino: Int, iv: Inode, bm: Map[Int, Seq[Int]], us: Set[Int]) {
-    ino_ok(ino) && own(vl(h, inode_id(ino)).Hv.f, mk_v(iv, bm, us), 0.5)
+    ino_ok(ino) && own(vl(h, inode_id(ino)).Hvs.value, mk_v(iv, bm, us), 0.5)
   }
 
   // The closed inode ino, which the transaction with views h holds: its valid value iv
@@ -230,8 +230,8 @@ module InodeFs[O: InodeContent] {
       if (!(a in t.s)) {
         BClient.acquire(c, a, t1.mc[a], t1.mg[a]);
         c2 := BClient.lock(c, a, t1.mc[a], t1.mg[a]);
-        vl(h, a).Hv.f := found_at(t1, a);
-        vl(h, a).H0.f := found_at(t1, a);
+        vl(h, a).Hvs.value := found_at(t1, a);
+        vl(h, a).H0s.value := found_at(t1, a);
         fold found(h, ino, found_at(t1, a));
       }
     !}
@@ -314,7 +314,7 @@ module InodeFs[O: InodeContent] {
     t1 := J.write(tx, inode_addr(ino), buf, Inodes.enc(iv), e.l, e.sh, e.b, t);
     {!
       BClient.write_obj(c, a, t1.mm[a]);
-      vl(h, a).Hv.f := mk_v(iv, bm, us);
+      vl(h, a).Hvs.value := mk_v(iv, bm, us);
     !}
     assert v_ok(a, t1.mm[a]) with {
       reveal v_ok;
@@ -382,7 +382,7 @@ module InodeFs[O: InodeContent] {
         ghost val c3: St := BClient.set_bit(c2, a, bn);
         {!
           BClient.alloc(c2, a, bn);
-          vl(h, a).Hv.f := mk_v(iv, c3.g1[a].tb, c3.g1[a].tset);
+          vl(h, a).Hvs.value := mk_v(iv, c3.g1[a].tb, c3.g1[a].tset);
         !}
         d := c2.g1[k].fd;
         ok := true;
@@ -415,7 +415,7 @@ module InodeFs[O: InodeContent] {
     {!
       c2 := touch(c, k, t, t1);
       BClient.release(c2, a, bn);
-      vl(h, a).Hv.f := mk_v(iv, bm, us -- {bn});
+      vl(h, a).Hvs.value := mk_v(iv, bm, us -- {bn});
     !}
     fold txn(tx, e, h, o)[t := t1, c := BClient.clr_bit(c2, a, bn)];
     fold held(h, ino, iv, bm, us -- {bn});
@@ -480,7 +480,7 @@ module InodeFs[O: InodeContent] {
     {!
       c2 := touch(c, k, t, t1);
       BClient.write_dat(c2, a, bn, t1.mm[k]);
-      vl(h, a).Hv.f := mk_v(iv, bm[bn := d], us);
+      vl(h, a).Hvs.value := mk_v(iv, bm[bn := d], us);
     !}
     fold txn(tx, e, h, o)[t := t1, c := BClient.wr_dat(c2, a, bn, t1.mm[k])];
     fold held(h, ino, iv, bm[bn := d], us);

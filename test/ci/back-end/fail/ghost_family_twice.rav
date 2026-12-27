@@ -1,8 +1,6 @@
 // The cells of a name can be allocated only once.
 
-module Count : Library.GhostField {
-  module E : Library.Type { rep type T = Int }
-}
+module Count : Library.Type { rep type T = Int }
 
 module Counts = Library.GhostFamily[Count]
 

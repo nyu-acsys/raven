@@ -499,13 +499,9 @@ module FsHist {
 module BCells {
   // A transaction's view of an inode object, shared with whoever has it open: its value,
   // and the contents of the blocks it owns.
-  module Hv : Library.GhostField {
-    module E : Library.Type { rep type T = FsHist.V }
-  }
+  module Hv : Library.Type { rep type T = FsHist.V }
   // What it found when it first opened the inode object, shared likewise.
-  module H0 : Library.GhostField {
-    module E : Library.Type { rep type T = FsHist.V }
-  }
+  module H0 : Library.Type { rep type T = FsHist.V }
   module Hvs = Library.GhostFamily[Hv]
   module H0s = Library.GhostFamily[H0]
 
@@ -514,8 +510,8 @@ module BCells {
   // A transaction's fresh views.
   proc new_views() returns (h: Ref)
     ensures forall b: Int :: {vl(h, b)}
-      own(vl(h, b).Hv.f, FsHist.mk_v(FsState.inode_of(b, 0), { q: Int :: [] }, {}), 1.0) &&
-      own(vl(h, b).H0.f, FsHist.mk_v(FsState.inode_of(0, 0), { q: Int :: [] }, {}), 1.0)
+      own(vl(h, b).Hvs.value, FsHist.mk_v(FsState.inode_of(b, 0), { q: Int :: [] }, {}), 1.0) &&
+      own(vl(h, b).H0s.value, FsHist.mk_v(FsState.inode_of(0, 0), { q: Int :: [] }, {}), 1.0)
   {
     h := new(Hvs.unused: true, H0s.unused: true);
     Hvs.alloc(h, { b: Int :: FsHist.mk_v(FsState.inode_of(b, 0), { q: Int :: [] }, {}) });

@@ -81,15 +81,9 @@ module Blocks[K: KindSchema, C: TxnClient] : AddrResource {
 
   // The ghost state of the borrows e: by object, the committed value, the client's ghost
   // value, and whether the borrow is lent; the lent flags, and the creator's token.
-  module Av : Library.GhostField {
-    module E : Library.Type { rep type T = Int }
-  }
-  module Ag : Library.GhostField {
-    module E : Library.Type { rep type T = C.G }
-  }
-  module Ln : Library.GhostField {
-    module E : Library.Type { rep type T = Bool }
-  }
+  module Av : Library.Type { rep type T = Int }
+  module Ag : Library.Type { rep type T = C.G }
+  module Ln : Library.Type { rep type T = Bool }
   module Avs = Library.GhostFamily[Av]
   module Ags = Library.GhostFamily[Ag]
   module Lns = Library.GhostFamily[Ln]
@@ -105,8 +99,8 @@ module Blocks[K: KindSchema, C: TxnClient] : AddrResource {
     returns (e: Ref)
     ensures own(e.out, { a: Int :: false }) && own(e.tok, true)
     ensures forall a: Int :: {slot(e, a)}
-      own(slot(e, a).Av.f, 0) && (exists g: C.G :: own(slot(e, a).Ag.f, g)) &&
-      own(slot(e, a).Ln.f, false)
+      own(slot(e, a).Avs.value, 0) && (exists g: C.G :: own(slot(e, a).Ags.value, g)) &&
+      own(slot(e, a).Lns.value, false)
   {
     e := new(out: { a: Int :: false }, tok: true, Avs.unused: true, Ags.unused: true,
              Lns.unused: true);
@@ -126,8 +120,8 @@ module Blocks[K: KindSchema, C: TxnClient] : AddrResource {
   }
 
   inline pred tokens(e: Ref, a: Int, v: Int, g: C.G) {
-    own(slot(e, a).Av.f, v, 0.5) && own(slot(e, a).Ag.f, g, 0.5) &&
-    own(slot(e, a).Ln.f, false, 0.5)
+    own(slot(e, a).Avs.value, v, 0.5) && own(slot(e, a).Ags.value, g, 0.5) &&
+    own(slot(e, a).Lns.value, false, 0.5)
   }
 
   // Exclusive access to object a's borrow, at v and g: Perennial's modify_token.
@@ -142,7 +136,7 @@ module Blocks[K: KindSchema, C: TxnClient] : AddrResource {
 
   // Object a's ghost state while its holder borrows it.
   inline pred held(e: Ref, a: Int, v: Int, g: C.G) {
-    own(slot(e, a).Av.f, v) && own(slot(e, a).Ag.f, g) && own(slot(e, a).Ln.f, true, 0.5)
+    own(slot(e, a).Avs.value, v) && own(slot(e, a).Ags.value, g) && own(slot(e, a).Lns.value, true, 0.5)
   }
 
   inv bor(e: Ref)
@@ -153,16 +147,16 @@ module Blocks[K: KindSchema, C: TxnClient] : AddrResource {
       ghost var vm: Map[Int, Int];
       ghost var gm: Map[Int, C.G];
       vm, gm :| forall a: Int :: {slot(e, a)} covered(a) && !o[a] ==>
-        own(slot(e, a).Av.f, vm[a], 0.5) && own(slot(e, a).Ag.f, gm[a], 0.5);
+        own(slot(e, a).Avs.value, vm[a], 0.5) && own(slot(e, a).Ags.value, gm[a], 0.5);
       crash_from(o, vm, gm);
     }
   {
     exists o: Map[Int, Bool], vm: Map[Int, Int], gm: Map[Int, C.G] ::
       own(e.out, o) &&
-      (forall a: Int :: {slot(e, a)} covered(a) ==> own(slot(e, a).Ln.f, o[a], 0.5)) &&
+      (forall a: Int :: {slot(e, a)} covered(a) ==> own(slot(e, a).Lns.value, o[a], 0.5)) &&
       (forall a: Int :: {slot(e, a)} covered(a) && !o[a] ==>
          contents(a, vm[a], gm[a]) &&
-         own(slot(e, a).Av.f, vm[a], 0.5) && own(slot(e, a).Ag.f, gm[a], 0.5))
+         own(slot(e, a).Avs.value, vm[a], 0.5) && own(slot(e, a).Ags.value, gm[a], 0.5))
   }
 
   // The crash parts of the covered objects that are not lent, at values vm and gm.
@@ -241,10 +235,10 @@ module Blocks[K: KindSchema, C: TxnClient] : AddrResource {
     }
     lend forall a: Int :: a in ks ==> bor(e)[a];
     {!
-      assert forall a: Int :: {slot(e, a)} a in ks ==> own(slot(e, a).Ln.f, true)
-        requires own(slot(e, a).Ln.f, false)
+      assert forall a: Int :: {slot(e, a)} a in ks ==> own(slot(e, a).Lns.value, true)
+        requires own(slot(e, a).Lns.value, false)
         with {
-        slot(e, a).Ln.f := true;
+        slot(e, a).Lns.value := true;
       }
     !}
     fold bor(e)[o := { a: Int :: a in ks || o[a] }, vm := vm, gm := gm];
@@ -273,14 +267,14 @@ module Blocks[K: KindSchema, C: TxnClient] : AddrResource {
     }
     unfold bor(e)[ghost val o := o, ghost val vm := vm, ghost val gm := gm];
     assert forall a: Int :: {slot(e, a)} {o[a]} a in ks ==> o[a] with {
-      assert own(slot(e, a).Ln.f, true, 0.5);
+      assert own(slot(e, a).Lns.value, true, 0.5);
     }
     repay forall a: Int :: a in ks ==> bor(e)[a];
     {!
-      assert forall a: Int :: {slot(e, a)} a in ks ==> own(slot(e, a).Ln.f, false)
-        requires own(slot(e, a).Ln.f, true)
+      assert forall a: Int :: {slot(e, a)} a in ks ==> own(slot(e, a).Lns.value, false)
+        requires own(slot(e, a).Lns.value, true)
         with {
-        slot(e, a).Ln.f := false;
+        slot(e, a).Lns.value := false;
       }
     !}
     fold bor(e)[vm := { a: Int :: a in ks ? mc[a] : vm[a] },
@@ -297,8 +291,8 @@ module Blocks[K: KindSchema, C: TxnClient] : AddrResource {
     assert forall a: Int :: {slot(e, a)} a in ks ==> held(e, a, mc1[a], mg1[a])
       requires held(e, a, mc[a], mg[a])
       with {
-      slot(e, a).Av.f := mc1[a];
-      slot(e, a).Ag.f := mg1[a];
+      slot(e, a).Avs.value := mc1[a];
+      slot(e, a).Ags.value := mg1[a];
     }
   }
 
@@ -306,31 +300,31 @@ module Blocks[K: KindSchema, C: TxnClient] : AddrResource {
   lemma make(e: Ref)
     requires forall a: Int :: covered(a) ==> crash(a)
     requires forall a: Int :: {slot(e, a)}
-      own(slot(e, a).Av.f, 0) && (exists g: C.G :: own(slot(e, a).Ag.f, g)) &&
-      own(slot(e, a).Ln.f, false)
+      own(slot(e, a).Avs.value, 0) && (exists g: C.G :: own(slot(e, a).Ags.value, g)) &&
+      own(slot(e, a).Lns.value, false)
     requires own(e.out, { a: Int :: false })
     ensures bor(e) && (forall a: Int :: {slot(e, a)} covered(a) ==> res(e, a))
   {
     assert forall a: Int :: {slot(e, a)} covered(a) ==>
-      (exists v: Int, g: C.G :: contents(a, v, g) && own(slot(e, a).Av.f, v) &&
-         own(slot(e, a).Ag.f, g)) &&
-      own(slot(e, a).Ln.f, false)
-      requires crash(a) && own(slot(e, a).Av.f, 0) &&
-        (exists u: C.G :: own(slot(e, a).Ag.f, u)) && own(slot(e, a).Ln.f, false)
+      (exists v: Int, g: C.G :: contents(a, v, g) && own(slot(e, a).Avs.value, v) &&
+         own(slot(e, a).Ags.value, g)) &&
+      own(slot(e, a).Lns.value, false)
+      requires crash(a) && own(slot(e, a).Avs.value, 0) &&
+        (exists u: C.G :: own(slot(e, a).Ags.value, u)) && own(slot(e, a).Lns.value, false)
       with {
       unfold crash(a)[ghost val v := v, ghost val g := g];
-      slot(e, a).Av.f := v;
-      slot(e, a).Ag.f := g;
+      slot(e, a).Avs.value := v;
+      slot(e, a).Ags.value := g;
     }
     ghost var vm: Map[Int, Int];
     ghost var gm: Map[Int, C.G];
     vm, gm :| forall a: Int :: {slot(e, a)} covered(a) ==>
-      own(slot(e, a).Av.f, vm[a]) && own(slot(e, a).Ag.f, gm[a]);
+      own(slot(e, a).Avs.value, vm[a]) && own(slot(e, a).Ags.value, gm[a]);
     assert forall a: Int :: {slot(e, a)} covered(a) ==>
-      res(e, a) && contents(a, vm[a], gm[a]) && own(slot(e, a).Av.f, vm[a], 0.5) &&
-      own(slot(e, a).Ag.f, gm[a], 0.5) && own(slot(e, a).Ln.f, false, 0.5)
-      requires own(slot(e, a).Av.f, vm[a]) && own(slot(e, a).Ag.f, gm[a]) &&
-        own(slot(e, a).Ln.f, false) && contents(a, vm[a], gm[a])
+      res(e, a) && contents(a, vm[a], gm[a]) && own(slot(e, a).Avs.value, vm[a], 0.5) &&
+      own(slot(e, a).Ags.value, gm[a], 0.5) && own(slot(e, a).Lns.value, false, 0.5)
+      requires own(slot(e, a).Avs.value, vm[a]) && own(slot(e, a).Ags.value, gm[a]) &&
+        own(slot(e, a).Lns.value, false) && contents(a, vm[a], gm[a])
       with {
       fold access(e, a, vm[a], gm[a]);
       fold res(e, a);
