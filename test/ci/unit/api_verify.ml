@@ -106,6 +106,30 @@ let trusted =
            ]);
     ]
 
+(* opaque func inc(x: Int) returns (r: Int) { x + 1 }
+   lemma step() ensures inc(1) == 2 { reveal inc; } *)
+let opaque ~revealed =
+  let l = line 7 in
+  let int = Expr.int ~loc:l in
+  let inc =
+    Callable.func ~loc:l ~opaque:true
+      ~formals:[ Var.make ~loc:l (ident "x") (Type.int ~loc:l) ]
+      ~returns:[ Var.make ~loc:l (ident "r") (Type.int ~loc:l) ]
+      (ident "inc")
+      (Some (Expr.binary ~loc:l Plus (Expr.var ~loc:l (name "x")) (int 1)))
+  in
+  let step =
+    Callable.proc ~loc:l ~kind:Lemma
+      ~ensures:
+        [
+          Spec.make
+            (Expr.binary ~loc:l Eq (Expr.call ~loc:l (name "inc") [ int 1 ]) (int 2));
+        ]
+      (ident "step")
+      (Some (if revealed then [ Stmt.reveal ~loc:l (name "inc") ] else []))
+  in
+  Program.make ~loc:l [ Member.callable inc; Member.callable step ]
+
 let () =
   Printf.printf "raven-ivl.api version %d\n\n" version;
   report (program ~result:1);
@@ -118,4 +142,8 @@ let () =
   print_newline ();
   report matching;
   print_newline ();
-  report trusted
+  report trusted;
+  print_newline ();
+  report (opaque ~revealed:true);
+  print_newline ();
+  report (opaque ~revealed:false)

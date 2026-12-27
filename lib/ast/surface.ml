@@ -365,6 +365,8 @@ module Stmt = struct
   let havoc (x : QualIdent.t) : Stmt.stmt_desc =
     Basic (Havoc { havoc_var = x; havoc_is_init = false })
 
+  let reveal (name : QualIdent.t) : Stmt.stmt_desc = Basic (Reveal [ name ])
+
   (** The assertion, assumption, inhale or exhale [spec]. *)
   let spec_stmt (kind : Stmt.spec_kind) (spec : Stmt.spec) : Stmt.stmt_desc =
     Basic (Spec (kind, spec))

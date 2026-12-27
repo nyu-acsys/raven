@@ -224,6 +224,7 @@ module Stmt = struct
   let unfold ~loc ?witnesses name args =
     S.Stmt.at ~loc (S.Stmt.use Unfold name ?witnesses args)
 
+  let reveal ~loc name = S.Stmt.at ~loc (S.Stmt.reveal name)
   let block ~loc stmts = S.Stmt.at ~loc (S.Stmt.block stmts)
   let ghost_block ~loc stmts = S.Stmt.at ~loc (S.Stmt.ghost_block stmts)
   let atomic_block ~loc stmts = S.Stmt.at ~loc (S.Stmt.atomic_block stmts)
@@ -298,8 +299,8 @@ module Callable = struct
 
   type func_kind = Func | Pred | Inv
 
-  let func ~loc ?(kind = Func) ?(inline = false) ?formals ?returns ?(requires = [])
-      ?(ensures = []) ?(decreases = []) ?within ?depends name body =
+  let func ~loc ?(kind = Func) ?(inline = false) ?(opaque = false) ?formals ?returns
+      ?(requires = []) ?(ensures = []) ?(decreases = []) ?within ?depends name body =
     let () =
       match (kind, body, depends) with
       | _, _, None | (Pred | Inv), None, Some _ -> ()
@@ -318,6 +319,15 @@ module Callable = struct
           Ast.Callable.
             { ancestry_kind = Within; ancestry_target; ancestry_args; ancestry_loc = loc })
     in
+    let () =
+      match (kind, inline, body) with
+      | _ when not opaque -> ()
+      | Func, false, Some _ -> ()
+      | _ ->
+          invalid_arg
+            "Raven_api.Callable.func: only a function with a body that is not inline can \
+             be opaque"
+    in
     let kind : Ast.Callable.call_kind =
       match kind with
       | Func -> Func
@@ -332,6 +342,14 @@ module Callable = struct
         ~postcond:ensures ~contract_ext:(decreases_clause decreases) ?ancestry
         ?bound:(Option.map depends ~f:(bound_clause Depends))
         name
+    in
+    let decl =
+      if opaque then
+        {
+          decl with
+          call_decl_modifiers = Ast.Callable.Opaque :: decl.call_decl_modifiers;
+        }
+      else decl
     in
     S.Callable.func decl body
 

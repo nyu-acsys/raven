@@ -19,6 +19,7 @@ All notable changes to this project will be documented in this file.
 - A module can define `==` on its type, which must be the solver's equality and then encodes `==` on that type.
 - Holding an iterated separating conjunction whose instances cannot share a location, such as full permissions, proves its index injective.
 - `--strict` now also warns about `assume` and `inhale` statements.
+- `opaque func` hides a function's definition except in blocks that `reveal` it, also through the OCaml API.
 
 ### Changed
 

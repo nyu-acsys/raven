@@ -270,6 +270,10 @@ module Stmt : sig
   val unfold :
     loc:Loc.t -> ?witnesses:(Ident.t * Expr.t) list -> Name.t -> Expr.t list -> t
 
+  val reveal : loc:Loc.t -> Name.t -> t
+  (** [reveal f]: the definition of the opaque function [f] is visible until the end of
+      the enclosing block. *)
+
   val block : loc:Loc.t -> t list -> t
   val ghost_block : loc:Loc.t -> t list -> t
   val atomic_block : loc:Loc.t -> t list -> t
@@ -321,6 +325,7 @@ module Callable : sig
     loc:Loc.t ->
     ?kind:func_kind ->
     ?inline:bool ->
+    ?opaque:bool ->
     ?formals:Var.t list ->
     ?returns:Var.t list ->
     ?requires:Spec.t list ->
@@ -332,10 +337,11 @@ module Callable : sig
     Expr.t option ->
     t
   (** The function, predicate or invariant [name] and its body; [inline] has its uses
-      replaced by its body; [decreases] is the measure that its recursive calls decrease.
-      [within] gives an invariant's ancestor: its parent in a concrete module, a promise
-      in an interface. [depends] bounds the invariants a predicate or invariant without a
-      body depends on, like [opens] of {!proc}. *)
+      replaced by its body; [opaque] hides a function's definition except where
+      {!Stmt.reveal} shows it; [decreases] is the measure that its recursive calls
+      decrease. [within] gives an invariant's ancestor: its parent in a concrete module, a
+      promise in an interface. [depends] bounds the invariants a predicate or invariant
+      without a body depends on, like [opens] of {!proc}. *)
 
   type resource_kind = Predicate | Invariant
 

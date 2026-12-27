@@ -56,3 +56,30 @@ free module Trusted
   free val zero : Int := 0
 }
 verified: true
+
+opaque func inc(x: Int) returns (r: Int)
+  /*locals ()*/
+{
+  x + 1
+}
+
+lemma step() 
+  ensures inc(1) == 2
+  /*locals ()*/
+ {
+   reveal inc;
+ }
+verified: true
+
+opaque func inc(x: Int) returns (r: Int)
+  /*locals ()*/
+{
+  x + 1
+}
+
+lemma step() 
+  ensures inc(1) == 2
+  /*locals ()*/
+ { }
+verified: false
+postcondition at line 7: A postcondition may not hold at this return point
