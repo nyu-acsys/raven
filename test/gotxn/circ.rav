@@ -12,10 +12,11 @@
 // handle: the logger's and installer's tokens and their monotone counters, which recovery
 // allocates afresh.
 //
-// Assumed, besides the disk model: the marshaling of the end and the addresses into the
-// header block, and that zero bytes hold the end 0.
+// The end and the addresses are uint64s, 64 bits each in the header block. Not modeled:
+// the size of a block.
 
 include "disk.rav"
+include "int_bits.rav"
 
 module Circ {
   import Disk._
@@ -34,20 +35,104 @@ module Circ {
   val lstart: Int = 2
   val ldisk: Int = 513
 
-  // The header hdr1 of the end e and the slots' addresses da, and its decoding.
-  free func hdr1_enc(e: Int, da: Map[Int, Int]) returns (b: Int)
-  free func hdr1_end(b: Int) returns (e: Int)
-  free func hdr1_addrs(b: Int) returns (da: Map[Int, Int])
+  // Go's uint64.
+  func is_u64(x: Int) returns (r: Bool) {
+    0 <= x && x < 18446744073709551616
+  }
 
-  free auto lemma hdr1_dec()
-    ensures forall e: Int, da: Map[Int, Int] :: {hdr1_enc(e, da)}
-      hdr1_end(hdr1_enc(e, da)) == e &&
-      (forall i: Int :: {hdr1_addrs(hdr1_enc(e, da))[i]}
-         0 <= i && i < logsz ==> hdr1_addrs(hdr1_enc(e, da))[i] == da[i])
+  // The addresses of the slots, or of the positions of a log.
+  func are_u64(m: Map[Int, Int]) returns (r: Bool) {
+    forall i: Int :: {m[i]} is_u64(m[i])
+  }
+
+  // The header hdr1 of the end e and the first n slots' addresses da, 64 bits each.
+  opaque func hdr1_words(e: Int, da: Map[Int, Int], n: Int) returns (b: Int)
+    decreases n
+  {
+    n <= 0
+      ? IntBits.put(0, 0, 64, e)
+      : IntBits.put(hdr1_words(e, da, n - 1), 64 * n, 64, da[n - 1])
+  }
+
+  opaque func hdr1_enc(e: Int, da: Map[Int, Int]) returns (b: Int) {
+    hdr1_words(e, da, logsz)
+  }
+
+  opaque func hdr1_end(b: Int) returns (e: Int) {
+    IntBits.get(b, 0, 64)
+  }
+
+  opaque func hdr1_addrs(b: Int) returns (da: Map[Int, Int]) {
+    { i: Int :: IntBits.get(b, 64 * (i + 1), 64) }
+  }
+
+  lemma pow_64()
+    ensures IntBits.pow(64) == 18446744073709551616
+  {
+    IntBits.pow_zero();
+    IntBits.pow_step(1);
+    IntBits.pow_step(2);
+    IntBits.pow_step(3);
+    IntBits.pow_step(4);
+    IntBits.pow_add(4, 4);
+    IntBits.pow_add(8, 8);
+    IntBits.pow_add(16, 16);
+    IntBits.pow_add(32, 32);
+  }
+
+  lemma words_dec(e: Int, da: Map[Int, Int], n: Int, i: Int)
+    requires 0 <= i && i <= n && is_u64(e) && are_u64(da)
+    ensures IntBits.get(hdr1_words(e, da, n), 64 * i, 64) == (i == 0 ? e : da[i - 1])
+    decreases n
+  {
+    pow_64();
+    reveal hdr1_words;
+    if (n == 0) {
+      IntBits.get_put_same(0, 0, 64, e);
+    } else {
+      ghost val b: Int := hdr1_words(e, da, n - 1);
+      if (i == n) {
+        IntBits.get_put_same(b, 64 * n, 64, da[n - 1]);
+      } else {
+        words_dec(e, da, n - 1, i);
+        IntBits.get_put_below(b, 64 * n, 64, da[n - 1], 64 * i);
+      }
+    }
+  }
+
+  lemma hdr1_dec(e: Int, da: Map[Int, Int])
+    requires is_u64(e) && are_u64(da)
+    ensures hdr1_end(hdr1_enc(e, da)) == e
+    ensures forall i: Int :: {hdr1_addrs(hdr1_enc(e, da))[i]}
+      0 <= i && i < logsz ==> hdr1_addrs(hdr1_enc(e, da))[i] == da[i]
+  {
+    reveal hdr1_enc;
+    reveal hdr1_end;
+    reveal hdr1_addrs;
+    words_dec(e, da, logsz, 0);
+    assert forall i: Int :: {hdr1_addrs(hdr1_enc(e, da))[i]}
+      0 <= i && i < logsz ==> hdr1_addrs(hdr1_enc(e, da))[i] == da[i]
+    with {
+      if (0 <= i && i < logsz) {
+        words_dec(e, da, logsz, i + 1);
+      }
+    }
+  }
+
+  lemma hdr1_u64(b: Int)
+    ensures is_u64(hdr1_end(b)) && are_u64(hdr1_addrs(b))
+  {
+    reveal hdr1_end;
+    reveal hdr1_addrs;
+    pow_64();
+  }
 
   // The end in a header of zero bytes.
-  free lemma hdr1_zero()
+  lemma hdr1_zero()
     ensures hdr1_end(0) == 0
+  {
+    reveal hdr1_end;
+  }
 
   func slot(p: Int) returns (i: Int) {
     p % logsz
@@ -113,7 +198,7 @@ module Circ {
   }
 
   // The addresses in memory, diskAddrs.
-  field daddrs: Map[Int, Int]
+  field daddrs: Map[Int, Int] where are_u64
 
   inline pred same_slots(d: Map[Int, Int], r: Map[Int, Int]) {
     forall i: Int :: {d[i]} 0 <= i && i < logsz ==> d[i] == r[i]
@@ -177,6 +262,7 @@ module Circ {
               implicit ghost as: Map[Int, Int], implicit ghost vs: Map[Int, Int])
     requires circ_inv(c) && end_is(c, e) && start_lb(c, s0)
     requires 0 <= n && e + n <= s0 + logsz
+    requires is_u64(e + n) && are_u64(xa)
     ensures end_is(c, e + n)
     atomic requires circ_state(s, e1, as, vs)
     atomic ensures circ_state(s, e1 + n, ext(as, e1, n, xa), ext(vs, e1, n, xv))
@@ -213,6 +299,7 @@ module Circ {
     // The commit point.
     val d: Map[Int, Int] := c.daddrs;
     val b: Int := hdr1_enc(e + n, d);
+    hdr1_dec(e + n, d);
     unfold circ_inv(c);
     ghost var s2: Int;
     ghost var e2: Int;
@@ -288,6 +375,7 @@ module Circ {
       start_lb(c, s)
     ensures circ_state(s, e, as, vs)
     ensures s1 == s && e1 == e && s <= e && e <= s + logsz
+    ensures is_u64(e1) && are_u64(xa)
     ensures forall p: Int :: s <= p && p < e ==> xa[p] == as[p] && xv[p] == vs[p]
     crashes circ_crash() && circ_state(s, e, as, vs)
   {
@@ -295,14 +383,16 @@ module Circ {
     s1 := Disk.read(hdr2);
     e1 := hdr1_end(b);
     val da: Map[Int, Int] := hdr1_addrs(b);
+    hdr1_u64(b);
     unfold circ_state(s, e, as, vs);
     fold circ_state(s, e, as, vs);
     ghost var r1: Map[Int, Int];
     r1 :| val_slots(r1);
     unfold val_slots(r1);
+    xa := { q: Int :: 0 };
     var p: Int := s1;
     while (p < e1)
-      invariant s1 <= p && p <= e1
+      invariant s1 <= p && p <= e1 && are_u64(da) && are_u64(xa)
       invariant forall i: Int :: 0 <= i && i < logsz ==> own(loc(lstart + i).blk, r1[i])
       invariant forall q: Int :: s1 <= q && q < p ==> xa[q] == da[slot(q)] && xv[q] == r1[slot(q)]
       crashes val_slots(r1)

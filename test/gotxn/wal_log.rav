@@ -19,7 +19,7 @@ module WalSpec {
   // Home blocks follow the circular log's LOGDISKBLOCKS blocks.
   val dstart: Int = 513
   func valid(a: Int) returns (r: Bool) {
-    dstart <= a
+    dstart <= a && Circ.is_u64(a)
   }
 
   // Perennial's log_state: the transactions 0 .. sn - 1, each one's position stp and the
@@ -196,6 +196,8 @@ module WalLog[C: WalClient] {
   import WalSpec._
   import Circ.logsz
   import Circ.ext
+  import Circ.is_u64
+  import Circ.are_u64
 
   module TS = Library.SetRA[(Int, Int)]
   module TP = Library.Auth[TS]
@@ -288,10 +290,10 @@ module WalLog[C: WalClient] {
   field circ: Ref
   field held: Bool
   field mstart: Int
-  field mem_end: Int
-  field mutable: Int
+  field mem_end: Int where is_u64
+  field mutable: Int where is_u64
   field need_flush: Bool
-  field ma: Map[Int, Int]
+  field ma: Map[Int, Int] where are_u64
   field mv: Map[Int, Int]
   field apos: Map[Int, Int]
   field disk_end: Int
@@ -360,7 +362,7 @@ module WalLog[C: WalClient] {
   // The lock with room for k more updates past the disk end.
   pred wal_room(w: Ref, k: Int) {
     exists c: Ref, em: Mem, nf: Bool, sd: Bool, nt: Int ::
-      rep_body(w, c, em, nf, sd, nt) && em.eme - em.ede + k <= logsz
+      rep_body(w, c, em, nf, sd, nt) && em.eme - em.ede + k <= logsz && is_u64(em.eme + k)
   }
 
   // The lock with the disk end at or past pos.
@@ -533,12 +535,12 @@ module WalLog[C: WalClient] {
                  ap: Map[Int, Int], k: Int, xa: Map[Int, Int], xv: Map[Int, Int])
     returns (me1: Int, ma1: Map[Int, Int], mv1: Map[Int, Int], ap1: Map[Int, Int],
              ghost xi: Map[Int, Int])
-    requires 0 <= ms && ms <= mu && mu <= me && 0 <= k
+    requires 0 <= ms && ms <= mu && mu <= me && 0 <= k && are_u64(ma)
     requires forall i: Int :: {xa[i]} 0 <= i && i < k ==> valid(xa[i])
     requires latest(ap, ms, me, ma)
     requires forall a: Int :: {ap[a]} ap[a] == -1 || ms <= ap[a]
     requires forall p: Int :: {ma[p]} mu <= p && p < me ==> ap[ma[p]] == p
-    ensures me <= me1 && me1 <= me + k && last_ix(k, xa, xi)
+    ensures me <= me1 && me1 <= me + k && last_ix(k, xa, xi) && are_u64(ma1)
     ensures latest(ap1, ms, me1, ma1)
     ensures forall a: Int :: {ap1[a]} ap1[a] == -1 || ms <= ap1[a]
     ensures forall p: Int :: {ma1[p]} mu <= p && p < me1 ==> ap1[ma1[p]] == p
@@ -557,6 +559,7 @@ module WalLog[C: WalClient] {
     var j: Int := 0;
     while (j < k)
       invariant 0 <= j && j <= k && me <= me1 && me1 <= me + j && last_ix(j, xa, xi)
+      invariant are_u64(ma1)
       invariant latest(ap, ms, me, ma)
       invariant latest(ap1, ms, me1, ma1)
       invariant forall a: Int :: {ap1[a]} ap1[a] == -1 || ms <= ap1[a]
@@ -740,28 +743,35 @@ module WalLog[C: WalClient] {
     !}
   }
 
-  // Waits for room for k updates, asking the logger to flush: MemAppend's loop.
+  // Waits for room for k updates, asking the logger to flush: MemAppend's loop. Not ok if
+  // the log's end would overflow.
   proc wait_room(w: Ref, k: Int)
+    returns (ok: Bool)
     requires is_wal(w) && wal_rep(w)
-    ensures wal_room(w, k)
+    ensures ok ? wal_room(w, k) : wal_rep(w)
   {
     unfold wal_rep(w);
     val me: Int := w.mem_end;
+    // updatesOverflowU64.
+    if (!is_u64(me + k)) {
+      fold wal_rep(w);
+      return false;
+    }
     val de: Int := w.disk_end;
     if (me - de + k <= logsz) {
       fold wal_room(w, k);
-      return;
+      return true;
     }
     // endGroupTxn, then condLogger.Wait.
     w.need_flush := true;
     fold wal_rep(w);
     release(w);
     acquire(w);
-    wait_room(w, k);
+    ok := wait_room(w, k);
   }
 
   // GoJournal's MemAppend: appends the transaction to the in-memory log, unless it is
-  // larger than the log.
+  // larger than the log or the log's end would overflow.
   proc mem_append(w: Ref, k: Int, xa: Map[Int, Int], xv: Map[Int, Int], ghost x: C.A)
     returns (pos: Int, ok: Bool, ghost tid: Int, ghost d: Int)
     requires is_wal(w) && 0 <= k && C.append_pre(w, x, k, xa, xv)
@@ -777,7 +787,11 @@ module WalLog[C: WalClient] {
       return 0, false, 0, 0;
     }
     acquire(w);
-    wait_room(w, k);
+    val room: Bool := wait_room(w, k);
+    if (!room) {
+      release(w);
+      return 0, false, 0, 0;
+    }
     unfold wal_room(w, k);
     val ms: Int := w.mstart;
     val mu: Int := w.mutable;
@@ -1078,7 +1092,7 @@ module WalLog[C: WalClient] {
     own(w.lde, de, 0.5) && own(w.lgst, lg(true, cm, de, mu, ma, mv), 0.5) &&
     own(w.circ, c, 0.2) && Circ.circ_inv(c) && Circ.start_lb(c, ms) &&
     (cm ? Circ.end_is(c, mu) && Circ.end_lb(c, mu) : Circ.end_is(c, de)) &&
-    de < mu && mu <= ms + logsz
+    de < mu && mu <= ms + logsz && is_u64(mu) && are_u64(ma)
   }
 
   // The logger's flushIfNeeded: ends the commit group if a flush is due.
