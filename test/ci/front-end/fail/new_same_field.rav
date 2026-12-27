@@ -1,0 +1,21 @@
+// Owning a field twice is inconsistent, so a `new` cannot initialize one twice, under any
+// name.
+
+field f: Int
+field g = f
+
+module Op[E: Library.Type] { field f: E }
+module A = Op[Int]
+module B = Op[Int]
+
+proc twice() {
+  val e: Ref := new(f: 1, f: 2);
+}
+
+proc renamed() {
+  val e: Ref := new(f: 1, g: 2);
+}
+
+proc instances() {
+  val e: Ref := new(A.f: 1, B.f: 2);
+}

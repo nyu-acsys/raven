@@ -756,6 +756,17 @@ let rec check ?(pretyped = false) (m : Module.t) : Module.t t =
       | _ -> Rewriter.return ())
   in
 
+  let* () =
+    let inherited =
+      List.map inherited_members ~f:(fun (_, symbol) -> Symbol.to_name symbol)
+      |> Set.of_list (module Ident)
+    in
+    let is_interface_member name =
+      Map.mem symbols_to_check name || Set.mem inherited name
+    in
+    Interfaces.check_renamed_fields ~is_interface_member ~mod_qual_ident mod_def
+  in
+
   (* Rules that depend on the whole module. *)
   let* () = check_no_abstract_members mod_decl mod_def in
   let* () = check_word_sized mod_decl mod_def in

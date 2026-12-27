@@ -1,0 +1,68 @@
+// Fields that are the same in some instance cannot be initialized by one `new`.
+
+interface FieldOf {
+  module E : Library.Type { rep type T = Int }
+  field f: Int
+}
+
+module Op[E: Library.Type] { field f: E }
+module Global { field h: Int }
+
+module Parameters[X: FieldOf, Y: FieldOf] {
+  proc make() {
+    val e: Ref := new(X.f: 1, Y.f: 2);
+  }
+}
+
+module Types[X: Library.Type] {
+  module A = Op[Int]
+  module B = Op[X]
+
+  proc make(x: X) {
+    val e: Ref := new(A.f: 1, B.f: x);
+  }
+}
+
+// An argument for X can rename a field.
+module Renaming[X: FieldOf] {
+  proc make() {
+    val e: Ref := new(X.f: 1, Global.h: 2);
+  }
+}
+
+// So can an implementation of an interface, which inherits make.
+interface Outside {
+  field a: Int
+
+  proc make() {
+    val e: Ref := new(a: 1, Global.h: 2);
+  }
+}
+
+// But it cannot make two fields of its interface the same, also across interfaces.
+interface Two {
+  field a: Int
+  field b: Int
+
+  proc make() {
+    val e: Ref := new(a: 1, b: 2);
+  }
+}
+
+interface Three : Two {
+  field c: Int
+}
+
+module Renamed : Three {
+  field a = Global.h
+  field b = Global.h
+}
+
+module Renames[X: FieldOf, Y: FieldOf] : Two {
+  field a = X.f
+  field b = Y.f
+}
+
+module Own : Two {
+  field a = b
+}

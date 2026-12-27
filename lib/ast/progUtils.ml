@@ -927,6 +927,7 @@ let resolve_generic_functor (qi : qual_ident) : (qual_ident * AstDef.Module.t) o
       | _ -> Rewriter.return None)
 
 let inst_mod_ident_prefix = "GenInst$$"
+let field_mod_ident_prefix = "FieldMod$$"
 
 (** Delimiters and escaped characters remain distinct in canonical identity keys. *)
 let canonical_module_name prefix components =
@@ -1369,7 +1370,7 @@ let get_or_intros_rep_module ~(loc : location)
     of the same type are different arguments. *)
 let field_module_name_string ~(interface_qual_ident : qual_ident) (field_qi : qual_ident)
     : string =
-  canonical_module_name "FieldMod$$"
+  canonical_module_name field_mod_ident_prefix
     [ structural_qid_key interface_qual_ident; structural_qid_key field_qi ]
 
 (** The field counterpart of [get_or_intros_rep_module]: get (or create) a module

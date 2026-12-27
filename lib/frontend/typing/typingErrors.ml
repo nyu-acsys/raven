@@ -251,6 +251,25 @@ let duplicate_unfold_binding_error loc =
   Error.type_error loc "Duplicate unfold binding target"
 
 let not_a_field_error loc = Error.type_error loc "Expected field"
+
+let duplicate_new_field_error loc field =
+  Error.type_error loc
+    (Printf.sprintf !"Field %{QualIdent#user} is initialized twice in this `new`" field)
+
+let aliasing_new_fields_error loc field other =
+  Error.type_error loc
+    (Printf.sprintf
+       !"Field %{QualIdent#user} may be the same field as %{QualIdent#user}, which this \
+         `new` also initializes"
+       field other)
+
+let renamed_fields_error loc field other =
+  Error.type_error loc
+    (Printf.sprintf
+       !"Field %{Ident} may be the same field as %{Ident}, but different fields of an \
+         interface must stay different"
+       field other)
+
 let expected_field_identifier_error loc = Error.type_error loc "Expected field identifier"
 
 let field_identifier_mismatch_error loc kind field =

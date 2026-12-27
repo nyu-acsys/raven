@@ -1,0 +1,75 @@
+// A `new` may initialize fields of the same name if their modules differ in every
+// instance of the enclosing module.
+
+interface FieldOf {
+  module E : Library.Type
+  field f: E
+}
+
+module Op[E: Library.Type] {
+  field f: E
+  module Inner { field g: Int }
+}
+
+module P : FieldOf { module E : Library.Type { rep type T = Int } }
+module Q : FieldOf { module E : Library.Type { rep type T = Int } }
+module Wrap[X: FieldOf] { field f: Int }
+
+module AtInt = Op[Int]
+module AtBool = Op[Bool]
+module WrapP = Wrap[P]
+module WrapQ = Wrap[Q]
+
+proc concrete()
+  returns (e: Ref)
+  ensures own(e.P.f, 1) && own(e.Q.f, 2)
+{
+  e := new(P.f: 1, Q.f: 2, AtInt.f: 3, AtBool.f: true, AtInt.Inner.g: 4,
+           AtBool.Inner.g: 5, WrapP.f: 6, WrapQ.f: 7);
+}
+
+module Generic[X: FieldOf, Y: Library.Type] {
+  module Fst : Library.Type { rep type T = Int }
+  module Snd : Library.Type { rep type T = Y }
+  module OpFst = Op[Fst]
+  module OpSnd = Op[Snd]
+  module OpMap = Op[Map[Int, Y]]
+  module OpInt = Op[Int]
+
+  // No argument for X has the field of the instance.
+  field f: X.E
+
+  proc make(x: X.E, y: Y, m: Map[Int, Y])
+    returns (e: Ref)
+    ensures own(e.X.f, x) && own(e.f, x)
+  {
+    e := new(X.f: x, f: x);
+    val d: Ref := new(OpFst.f: 1, OpSnd.f: y, OpMap.f: m, OpInt.f: 2);
+  }
+}
+
+// Different fields of an interface are different in each implementation.
+interface Pair {
+  field a: Int
+  field b: Int
+
+  proc make()
+    returns (e: Ref)
+    ensures own(e.a, 1) && own(e.b, 2)
+  {
+    e := new(a: 1, b: 2, AtBool.f: false);
+  }
+}
+
+module Renamed : Pair {
+  field a = AtInt.f
+}
+
+module Client[X: Pair] {
+  proc make()
+    returns (e: Ref)
+    ensures own(e.X.a, 1) && own(e.X.b, 2)
+  {
+    e := new(X.a: 1, X.b: 2);
+  }
+}

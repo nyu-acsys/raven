@@ -1180,6 +1180,46 @@ let inherit_member ~(m : Module.t) ~parent_status ~parent_is_interface parent_id
            { mod_def with mod_def = remove_generated_datatype_members mod_def.mod_def })
   | symbol -> annotate_error_msg symbol
 
+(** Checks that the module [mod_qual_ident] with members [mod_def] does not make two
+    fields of its interfaces, named by [is_interface_member], the same: code that knows
+    only the interfaces relies on their being different. *)
+let check_renamed_fields ~is_interface_member ~mod_qual_ident mod_def =
+  let open Rewriter.Syntax in
+  let field_def = function
+    | Module.SymbolDef (FieldDef field) when is_interface_member field.field_name ->
+        Some field
+    | _ -> None
+  in
+  let fields = List.filter_map mod_def ~f:field_def in
+  if List.for_all fields ~f:(fun field -> Option.is_none field.field_alias) then
+    Rewriter.return ()
+  else
+    let* fields =
+      Rewriter.List.map fields ~f:(fun field ->
+          let name = QualIdent.append mod_qual_ident field.field_name in
+          let field_type =
+            match field.field_type with App (Fld, [ typ ], _) -> typ | typ -> typ
+          in
+          let+ field_type = TypeExpr.expand_type_expr field_type in
+          (field, (Option.value field.field_alias ~default:name, field_type)))
+    in
+    let+ table = Rewriter.get_table in
+    let check_against earlier ((field, named) as current) =
+      List.iter (List.rev earlier) ~f:(fun (other, other_named) ->
+          match FieldAliasing.relate table other_named named with
+          | Distinct -> ()
+          | Same | Possibly_same ->
+              let renamed, other =
+                if Option.is_some field.Module.field_alias then (field, other)
+                else (other, field)
+              in
+              renamed_fields_error renamed.field_loc renamed.field_name
+                other.Module.field_name);
+      current :: earlier
+    in
+    let _ = List.fold fields ~init:[] ~f:check_against in
+    ()
+
 let inherit_within expected = function
   | Module.SymbolDef
       (CallDef

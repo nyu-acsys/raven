@@ -1136,6 +1136,23 @@ and check_resource_use (use_desc : Stmt.use_desc) call_decl stmt_loc disam_tbl u
       },
     disam_tbl )
 
+(** Owning the same field twice is inconsistent, so the fields that a `new` initializes
+    must differ, in every instance of the enclosing modules. *)
+and check_new_fields_distinct fields =
+  let open Rewriter.Syntax in
+  let* fields =
+    Rewriter.List.map fields ~f:(fun (name, typ) ->
+        let+ typ = TypeExpr.expand_type_expr typ in
+        (name, typ))
+  in
+  let+ table = Rewriter.get_table in
+  FieldAliasing.find_overlap table fields
+  |> Option.iter ~f:(fun (other, field, relation) ->
+      let loc = QualIdent.to_loc field in
+      match relation with
+      | FieldAliasing.Same -> duplicate_new_field_error loc field
+      | Possibly_same | Distinct -> aliasing_new_fields_error loc field other)
+
 (** An allocation. *)
 and check_new (new_desc : Stmt.new_desc) (stmt_loc : location)
     (disam_tbl : DisambiguationTbl.t) ~(is_ghost_scope : bool) :
@@ -1167,9 +1184,14 @@ and check_new (new_desc : Stmt.new_desc) (stmt_loc : location)
         Rewriter.Option.map expr_opt ~f:(fun expr ->
             disambiguate_and_check_expr expr field_type disam_tbl)
       in
-      (field_name, expr_opt)
+      ((field_name, expr_opt), field_type)
     in
-    let+ new_args = Rewriter.List.map new_desc.new_args ~f:check_field_init in
+    let* checked = Rewriter.List.map new_desc.new_args ~f:check_field_init in
+    let+ () =
+      List.map checked ~f:(fun ((name, _), typ) -> (name, typ))
+      |> check_new_fields_distinct
+    in
+    let new_args = List.map checked ~f:fst in
 
     let new_desc = Stmt.{ new_desc with new_lhs = new_qual_ident; new_args } in
 
